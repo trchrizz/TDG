@@ -3,12 +3,10 @@ import * as THREE from "three";
 // Generic instanced manager. Keeps a stable instance index per entity id so
 // per-frame updates are just matrix + color writes — no Three.js object
 // allocation inside the frame loop.
-
-export class InstancedManager<T> {
+export class InstancedManager {
   mesh: THREE.InstancedMesh;
   private indexById = new Map<number, number>();
   private freeList: number[] = [];
-  private countByColor: Map<string, number> = new Map();
 
   constructor(
     public geometry: THREE.BufferGeometry,
@@ -31,10 +29,11 @@ export class InstancedManager<T> {
     if (slot === undefined) {
       slot = this.freeList.length ? this.freeList.pop()! : this.mesh.count;
       this.indexById.set(id, slot);
-      if (slot >= this.mesh.maxCount) throw new Error("InstancedManager overflow");
+      const maxCount = (this.mesh as unknown as { maxCount: number }).maxCount;
+      if (slot >= maxCount) throw new Error("InstancedManager overflow");
       this.mesh.count = Math.max(this.mesh.count, slot + 1);
     }
-    const m = this.mesh.matrixArray[slot];
+    const m = this.mesh.instanceMatrix.array as Float32Array;
     m[12] = position.x;
     m[13] = position.y;
     m[14] = position.z ?? 0;
@@ -68,6 +67,6 @@ export function boxGeometry(s = 1) {
   return new THREE.BoxGeometry(s, s, s);
 }
 
-export function sphereGeometry(r = 0.35, seg = 12) {
+export function sphereGeometry(r = 0.35) {
   return new THREE.IcosahedronGeometry(r, 0);
 }

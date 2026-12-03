@@ -1,41 +1,40 @@
 // Projectile flight and impact: home toward the target, then deal damage.
 // AOE payloads splash damage to all enemies near the impact point.
 import { world, Position, Velocity, Projectile, Enemy, Health, Status, Movable } from "../world.ts";
-import { getContext } from "../ctxRef.ts";
 
 world.defineSystem(
   (entities) => {
-    const ctx = getContext();
     for (const p of entities) {
       const proj = p.get(Projectile);
       const pos = p.get(Position);
       const target = proj.targetId != null ? world.getEntity(proj.targetId) : null;
+      let dx = 0;
+      let dy = 0;
       const hit = target != null && target.has(Enemy);
 
       if (hit) {
         const epos = target!.get(Position);
-        let dx = epos.x - pos.x;
-        let dy = epos.y - pos.y;
+        dx = epos.x - pos.x;
+        dy = epos.y - pos.y;
         const dist = Math.hypot(dx, dy);
         if (dist < 0.4) {
-          resolveImpact(p, proj, epos, ctx);
+          resolveImpact(proj, epos);
           p.delete();
           continue;
         }
         dx /= dist;
         dy /= dist;
       } else {
-        // Retarget or drift if the target vanished.
         if (target == null) {
           p.delete();
           continue;
         }
         const epos = target.get(Position);
-        let dx = epos.x - pos.x;
-        let dy = epos.y - pos.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        dx /= dist;
-        dy /= dist;
+        dx = epos.x - pos.x;
+        dy = epos.y - pos.y;
+        const d = Math.hypot(dx, dy) || 1;
+        dx /= d;
+        dy /= d;
       }
       const vel = p.get(Velocity);
       vel.dx = dx * proj.speed;
@@ -45,7 +44,7 @@ world.defineSystem(
   { with: [Position, Velocity, Projectile, Movable] }
 );
 
-function resolveImpact(p: any, proj: any, impact: { x: number; y: number }, ctx: ReturnType<typeof getContext>) {
+function resolveImpact(proj: any, impact: { x: number; y: number }) {
   if (proj.kind === "aoe" && proj.splashRadius > 0) {
     // Splash: damage every enemy within the radius.
     const r = proj.splashRadius;

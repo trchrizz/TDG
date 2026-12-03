@@ -21,16 +21,16 @@ export class Game {
   private scene!: Scene;
   private renderer!: AnyRenderer;
   private threeScene!: THREE.Scene;
-  private camera = new CameraController(this.canvas);
-  private enemies!: InstancedManager<any>;
-  private projectiles!: InstancedManager<any>;
-  private towers!: InstancedManager<any>;
+  public camera = new CameraController(this.canvas);
+  private enemies!: InstancedManager;
+  private projectiles!: InstancedManager;
+  private towers!: InstancedManager;
   private bg = new THREE.Color(0x0b1020);
   private running = false;
 
   constructor(private canvas: HTMLCanvasElement) {}
 
-  async start(mapId: string) {
+  async start(_mapId: string) {
     this.renderer = await createRenderer(this.canvas);
 
     // Obtain a THREE.Scene regardless of backend.
@@ -43,7 +43,6 @@ export class Game {
     this.scene = buildScene(
       getContext().map,
       this.bg,
-      new THREE.Color(0x3a5a40),
       new THREE.Color(0x8a7a5a)
     );
     this.threeScene.add(this.scene.root);

@@ -1,6 +1,6 @@
 // Tower targeting: acquire the best enemy within range based on the tower's
 // targeting mode. Uses a shared spatial hash for O(1) candidate queries.
-import { world, Position, Tower, Health } from "../world.ts";
+import { world, Position, Tower, Health, Enemy } from "../world.ts";
 import { getContext } from "../ctxRef.ts";
 import { SpatialHash } from "../spatial.ts";
 
@@ -31,12 +31,10 @@ world.defineSystem(
 
 world.defineSystem(
   (entities) => {
-    const ctx = getContext();
     hash.setPositions(px, py);
     for (const tower of entities) {
       const t = tower.get(Tower);
       const pos = tower.get(Position);
-      let n = 0;
       candidates.length = 0;
       hash.query(pos.x, pos.y, t.range, candidates);
       let best: number | null = null;

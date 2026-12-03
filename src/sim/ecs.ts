@@ -28,26 +28,23 @@ export class Entity {
   constructor(private world: ECSWorld, public id: EntityId) {}
 
   add(comp: ComponentDef, value?: any): this {
-    const d = this.world.componentMap.get(comp.id)!;
-    d.store.set(this.id, value === undefined ? d.factory() : value);
-    this.world.invalidate();
+    this.world.addComponent(comp, this.id, value);
     return this;
   }
 
   get(comp: ComponentDef): any {
-    return this.world.componentMap.get(comp.id)!.store.get(this.id);
+    return this.world.getComponent(comp, this.id);
   }
 
   has(comp: ComponentDef): boolean {
-    return this.world.componentMap.get(comp.id)!.store.has(this.id);
+    return this.world.hasComponent(comp, this.id);
   }
 
   delete(compOrNothing?: ComponentDef): this {
     if (compOrNothing === undefined) {
       this.world.removeEntity(this.id);
     } else {
-      this.world.componentMap.get(compOrNothing.id)!.store.delete(this.id);
-      this.world.invalidate();
+      this.world.deleteComponent(compOrNothing, this.id);
     }
     return this;
   }
@@ -67,8 +64,9 @@ export class ECSWorld {
   private dirty = true;
   private cachedQuery: Map<number, Entity[]> = new Map();
 
-  defineComponent<T>(id: string, factory: () => T): ComponentDef {
-    const def: ComponentDef = { id: this.nextCompId++, factory: factory as () => any, store: new Map() };
+  defineComponent<T>(id: string, factory?: () => T): ComponentDef {
+    const f = factory ?? (() => null);
+    const def: ComponentDef = { id: this.nextCompId++, factory: f as () => any, store: new Map() };
     // Tag for debugging; the numeric id is what queries key on.
     Object.defineProperty(def, "name", { value: id, enumerable: false });
     this.invalidate();
@@ -122,6 +120,27 @@ export class ECSWorld {
     for (const comp of this.componentMap.values()) comp.store.clear();
     this.cachedQuery.clear();
     this.dirty = true;
+  }
+
+  // --- internals (used by Entity) ---
+
+  addComponent(comp: ComponentDef, id: EntityId, value?: any) {
+    const d = this.componentMap.get(comp.id)!;
+    d.store.set(id, value === undefined ? d.factory() : value);
+    this.invalidate();
+  }
+
+  getComponent(comp: ComponentDef, id: EntityId): any {
+    return this.componentMap.get(comp.id)!.store.get(id);
+  }
+
+  hasComponent(comp: ComponentDef, id: EntityId): boolean {
+    return this.componentMap.get(comp.id)!.store.has(id);
+  }
+
+  deleteComponent(comp: ComponentDef, id: EntityId) {
+    this.componentMap.get(comp.id)!.store.delete(id);
+    this.invalidate();
   }
 
   // --- internals ---

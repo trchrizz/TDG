@@ -119,11 +119,14 @@ export class CameraController {
       -(clientY / height) * 2 + 1
     );
     const ray = new THREE.Raycaster();
-    ray.origin.copy(this.camera.position);
-    ray.direction.set(ndc.x, ndc.y, 0.5).unproject(this.camera).sub(this.camera.position).normalize();
-    if (Math.abs(ray.direction.y) < 0.0001) return null;
-    const t = -ray.origin.y / ray.direction.y;
-    const p = ray.origin.clone().addScaledVector(ray.direction, t);
+    const dir = new THREE.Vector3(ndc.x, ndc.y, 0.5)
+      .unproject(this.camera)
+      .sub(this.camera.position)
+      .normalize();
+    ray.set(this.camera.position, dir);
+    if (Math.abs(dir.y) < 0.0001) return null;
+    const t = -this.camera.position.y / dir.y;
+    const p = this.camera.position.clone().addScaledVector(dir, t);
     return { x: p.x, y: p.z };
   }
 }
