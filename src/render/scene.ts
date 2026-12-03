@@ -15,8 +15,6 @@ export interface Scene {
   };
 }
 
-const TILE = 1; // world units per tile
-
 export function buildScene(map: MapDef, groundColor: THREE.Color, pathColor: THREE.Color): Scene {
   const root = new THREE.Group();
   const w = map.width;
@@ -46,12 +44,12 @@ export function buildScene(map: MapDef, groundColor: THREE.Color, pathColor: THR
       const idx = row * w + col;
       if (map.tiles[idx] === 1) {
         const shape = new THREE.Shape();
-        shape.moveTo(-0.5, -0.5);
-        shape.lineTo(0.5, -0.5);
-        shape.lineTo(0.5, 0.5);
-        shape.lineTo(-0.5, 0.5);
-        shape.closePath();
-        shape.translate(col + 0.5, row + 0.5);
+        const ox = col + 0.5;
+        const oy = row + 0.5;
+        shape.moveTo(ox - 0.5, oy - 0.5);
+        shape.lineTo(ox + 0.5, oy - 0.5);
+        shape.lineTo(ox + 0.5, oy + 0.5);
+        shape.lineTo(ox - 0.5, oy + 0.5);
         pathShapes.push(shape);
       }
     }

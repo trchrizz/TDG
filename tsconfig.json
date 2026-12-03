@@ -17,7 +17,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "noUncheckedSideEffectImport": true
+    "noUncheckedSideEffectImports": true
   },
-  "include": ["src", "vite-config.d.ts"]
+  "include": ["src"]
 }

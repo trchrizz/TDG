@@ -75,3 +75,4 @@ Pre-Wave Path Telegraphing: During the build phase, animate subtle moving chevro
 Tap-Twice Placement on Mobile: On touch devices, tapping a tile should place a translucent ghost preview with its range ring first, requiring a second tap (or confirm button) to spend gold—while PC players can hover to preview and click once to build.
 
 Query-Flagged Debug Overlay (?debug=1): Gate a lightweight debug panel behind a URL parameter that exposes renderer.info.render.calls, active entity counts, flow-field direction vectors, wave-skipping controls, and game-speed overrides (5x / 10x) for fast visual verification.
+

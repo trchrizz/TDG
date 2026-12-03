@@ -1,7 +1,7 @@
 // Wave spawning: emit enemies on schedule and detect wave completion.
-import { world, Position, Velocity, Enemy, Health, Movable } from "../world.ts";
+import { world, Position, Velocity, Enemy, Health, Movable, Dead } from "../world.ts";
 import { getContext } from "../ctxRef.ts";
-import { ENEMY_DEFS } from "../data/types.ts";
+import { ENEMY_DEFS } from "../../data/types.ts";
 
 world.defineSystem(
   (_entities, { dt }) => {

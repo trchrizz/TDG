@@ -97,7 +97,7 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     range: 3.5,
     cooldown: 1.2,
     targeting: "first",
-    payload: { type: "projectile", damage: 12, radius: 0, speed: 24, radius: 0.8 },
+    payload: { type: "projectile", damage: 12, speed: 24, radius: 0.8 },
     meshRecipe: "cannon",
     color: [0.35, 0.55, 0.8],
     upgradeTiers: [

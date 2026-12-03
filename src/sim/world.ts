@@ -4,7 +4,7 @@
 // values each frame; the sim never imports Three.js so it can be unit-tested
 // and run deterministically on a fixed timestep.
 
-import { createWorld, ECSWorld, ComponentDef, Entity } from "./ecs.ts";
+import { createWorld, ECSWorld } from "./ecs.ts";
 import { TOWER_DEFS } from "../data/types.ts";
 
 export const world: ECSWorld = createWorld();
@@ -32,12 +32,19 @@ export function towerStats(defId: string, tier: number) {
     projectileSpeed: payload.speed ?? 0,
     splashRadius: payload.radius ?? 0,
     status: payload.status
-      ? {
-          kind: payload.status.type,
-          factor: payload.status.factor,
-          damagePerSecond: payload.status.damagePerSecond,
-          duration: payload.status.duration,
-        }
+      ? payload.status.type === "burn"
+        ? {
+            kind: "burn" as const,
+            factor: 0,
+            damagePerSecond: payload.status.damagePerSecond,
+            duration: payload.status.duration,
+          }
+        : {
+            kind: "slow" as const,
+            factor: payload.status.factor,
+            damagePerSecond: 0,
+            duration: payload.status.duration,
+          }
       : undefined,
   };
 }

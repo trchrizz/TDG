@@ -4,7 +4,8 @@ import { TOWER_DEFS } from "../data/types.ts";
 
 export interface HUDHandlers {
   onStartWave: () => void;
-  onPlace: (defId: string) => void;
+  onChoose: (defId: string) => void;
+  onPlace: (defId: string, col: number, row: number) => void;
   onSpeed: (s: 1 | 2 | 3) => void;
   onUpgrade: () => void;
   onSell: () => void;
@@ -16,7 +17,7 @@ export class HUD {
   private livesEl: HTMLElement;
   private waveEl: HTMLElement;
   private statusEl: HTMLElement;
-  private selectedId: string | null = null;
+  private chosenId: string | null = null;
 
   constructor(private handlers: HUDHandlers) {
     this.root = document.createElement("div");
@@ -33,21 +34,21 @@ export class HUD {
       <button id="nextwave">Next Wave</button>
     `;
     document.getElementById("hud")!.appendChild(this.root);
-    this.goldEl = this.root.querySelector("#gold")!;
-    this.livesEl = this.root.querySelector("#lives")!;
-    this.waveEl = this.root.querySelector("#wave")!;
-    this.statusEl = this.root.querySelector("#status")!;
+    this.goldEl = this.root.querySelector<HTMLElement>("#gold")!;
+    this.livesEl = this.root.querySelector<HTMLElement>("#lives")!;
+    this.waveEl = this.root.querySelector<HTMLElement>("#wave")!;
+    this.statusEl = this.root.querySelector<HTMLElement>("#status")!;
 
     this.renderBuildBar();
     this.renderSpeedControls();
-    this.root.querySelector("#nextwave")!.addEventListener("click", () => this.handlers.onStartWave());
+    this.root.querySelector<HTMLElement>("#nextwave")!.addEventListener("click", () => this.handlers.onStartWave());
   }
 
   update(ctx: { gold: number; lives: number; waveIndex: number; betweenWaves: boolean }) {
     this.goldEl.textContent = `Gold: ${ctx.gold}`;
     this.livesEl.textContent = `Lives: ${ctx.lives}`;
     this.waveEl.textContent = `Wave: ${ctx.waveIndex}`;
-    this.root.querySelector("#nextwave")!.style.display = ctx.betweenWaves ? "" : "none";
+    this.root.querySelector<HTMLElement>("#nextwave")!.style.display = ctx.betweenWaves ? "" : "none";
   }
 
   setMessage(msg: string) {
@@ -55,25 +56,25 @@ export class HUD {
   }
 
   select(defId: string | null) {
-    this.selectedId = defId;
+    this.chosenId = defId;
     this.renderBuildBar();
   }
 
   private renderBuildBar() {
-    const bar = this.root.querySelector("#buildbar")!;
+    const bar = this.root.querySelector<HTMLElement>("#buildbar")!;
     bar.innerHTML = "";
     for (const def of Object.values(TOWER_DEFS)) {
       const btn = document.createElement("button");
       btn.className = "tower-btn";
-      if (this.selectedId === def.id) btn.classList.add("selected");
+      if (this.chosenId === def.id) btn.classList.add("selected");
       btn.textContent = `${def.displayName} (${def.cost})`;
-      btn.addEventListener("click", () => this.handlers.onPlace(def.id));
+      btn.addEventListener("click", () => this.handlers.onChoose(def.id));
       bar.appendChild(btn);
     }
   }
 
   private renderSpeedControls() {
-    const box = this.root.querySelector("#speedcontrols")!;
+    const box = this.root.querySelector<HTMLElement>("#speedcontrols")!;
     box.innerHTML = "Speed: ";
     for (const s of [1, 2, 3] as const) {
       const btn = document.createElement("button");

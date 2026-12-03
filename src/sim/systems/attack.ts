@@ -1,10 +1,8 @@
 // Tower combat: fire projectiles / beams at the acquired target when ready.
-import { world, Position, Velocity, Tower, Projectile, Enemy, Health, Status } from "../world.ts";
-import { getContext } from "../ctxRef.ts";
+import { world, Position, Velocity, Tower, Projectile, Enemy, Health, Status, Movable } from "../world.ts";
 
 world.defineSystem(
   (entities) => {
-    const ctx = getContext();
     for (const tower of entities) {
       const t = tower.get(Tower);
       if (t.cooldownTimer > 0 || t.targetId == null) continue;
@@ -27,13 +25,12 @@ world.defineSystem(
 
       if (t.kind === "beam") {
         // Instant hit.
-        applyHit(target, t.damage, t.status, ctx);
+        applyHit(target, t.damage, t.status);
         t.cooldownTimer = t.cooldown;
         continue;
       }
 
       // Spawn a projectile for projectile / aoe payloads.
-      const id = ctx.nextId++;
       const p = world.createEntity();
       p.add(Position, { x: tpos.x, y: tpos.y });
       p.add(Velocity, { dx: dx * t.projectileSpeed, dy: dy * t.projectileSpeed });
@@ -52,7 +49,7 @@ world.defineSystem(
   { with: [Tower, Movable] }
 );
 
-function applyHit(target: any, damage: number, status: any, ctx: ReturnType<typeof getContext>) {
+function applyHit(target: any, damage: number, status: any) {
   if (!target || !target.has(Health)) return;
   const hp = target.get(Health);
   hp.current -= damage;

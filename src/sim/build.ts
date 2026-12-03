@@ -15,11 +15,11 @@ export function canPlaceAt(ctx: ReturnType<typeof getContext>, col: number, row:
   const idx = row * ctx.map.width + col;
   const kind = ctx.map.tiles[idx];
   if (kind !== 0) return false; // path or obstacle
-  return towerAt(ctx, col, row) == null;
+  return towerAt(col, row) == null;
 }
 
 // Find an existing tower entity occupying a tile (for sell / upgrade).
-export function towerAt(ctx: ReturnType<typeof getContext>, col: number, row: number): any {
+export function towerAt(col: number, row: number): any {
   for (const t of world.query(Tower, Movable)) {
     const pos = t.get(Position);
     if (Math.floor(pos.x) === col && Math.floor(pos.y) === row) return t;
@@ -38,9 +38,8 @@ export function placeTower(
   if (!canPlaceAt(ctx, col, row)) {
     return { ok: false, reason: ctx.gold < def.cost ? "not-enough-gold" : "invalid-tile" };
   }
-  if (towerAt(ctx, col, row)) return { ok: false, reason: "occupied" };
+  if (towerAt(col, row)) return { ok: false, reason: "occupied" };
   const stats = towerStats(defId, 0);
-  const id = ctx.nextId++;
   const e = world.createEntity();
   e.add(Position, { x: col + 0.5, y: row + 0.5 });
   e.add(Health, { current: def.cost * 2, max: def.cost * 2 });
