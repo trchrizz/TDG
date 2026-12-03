@@ -35,9 +35,8 @@ export function placeTower(
 ): PlacementResult {
   const def = TOWER_DEFS[defId];
   if (!def) return { ok: false, reason: "unknown-tower" };
-  if (!canPlaceAt(ctx, col, row)) {
-    return { ok: false, reason: ctx.gold < def.cost ? "not-enough-gold" : "invalid-tile" };
-  }
+  if (ctx.gold < def.cost) return { ok: false, reason: "not-enough-gold" };
+  if (!canPlaceAt(ctx, col, row)) return { ok: false, reason: "invalid-tile" };
   if (towerAt(col, row)) return { ok: false, reason: "occupied" };
   const stats = towerStats(defId, 0);
   const e = world.createEntity();

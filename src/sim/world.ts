@@ -1,15 +1,8 @@
-// bitECS (beastecs) world for the headless simulation.
-//
-// Entity state lives in small component structs. The render layer reads these
-// values each frame; the sim never imports Three.js so it can be unit-tested
-// and run deterministically on a fixed timestep.
-
 import { createWorld, ECSWorld } from "./ecs.ts";
 import { TOWER_DEFS } from "../data/types.ts";
 
 export const world: ECSWorld = createWorld();
 
-// Resolve a tower's computed combat stats from its def and upgrade tier.
 export function towerStats(defId: string, tier: number) {
   const def = TOWER_DEFS[defId];
   if (!def) throw new Error(`Unknown tower def: ${defId}`);
@@ -55,16 +48,15 @@ export const Position = world.defineComponent<{ x: number; y: number }>("Positio
 export const Velocity = world.defineComponent<{ dx: number; dy: number }>("Velocity");
 export const Health = world.defineComponent<{ current: number; max: number }>("Health");
 
-// Enemy-specific.
 export const Enemy = world.defineComponent<{
   defId: string;
   waypointIndex: number;
   reward: number;
   damage: number;
   statusResistance: number;
+  speed: number;
 }>("Enemy");
 
-// Status effects applied to enemies.
 export const Status = world.defineComponent<{
   kind: "slow" | "burn";
   factor: number;
@@ -72,13 +64,12 @@ export const Status = world.defineComponent<{
   remaining: number;
 }>("Status");
 
-// Tower-specific. `range`/`cooldown`/`damage` are computed from the def + tier.
 export const Tower = world.defineComponent<{
   defId: string;
   tier: number;
   cooldownTimer: number;
   targetId: number | null;
-  recoil: number; // spring lerp amount for juice
+  recoil: number;
   range: number;
   cooldown: number;
   damage: number;
@@ -88,7 +79,6 @@ export const Tower = world.defineComponent<{
   status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
 }>("Tower");
 
-// Projectile-specific.
 export const Projectile = world.defineComponent<{
   targetId: number | null;
   speed: number;
@@ -98,21 +88,20 @@ export const Projectile = world.defineComponent<{
   status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
 }>("Projectile");
 
-// Markers.
 export const Movable = world.defineComponent<null>("Movable");
 export const Dead = world.defineComponent<null>("Dead");
 export const SpawnPoint = world.defineComponent<{ mapId: string }>("SpawnPoint");
 
-// --- Systems --------------------------------------------------------------
+// --- Early-Tick Systems ---------------------------------------------------
 
 // Advance every movable entity along its velocity vector.
 world.defineSystem(
-  (entities) => {
+  (entities, { dt }) => {
     for (const e of entities) {
       const pos = e.get(Position);
       const vel = e.get(Velocity);
-      pos.x += vel.dx;
-      pos.y += vel.dy;
+      pos.x += vel.dx * dt;
+      pos.y += vel.dy * dt;
     }
   },
   { with: [Position, Velocity] }
@@ -143,25 +132,6 @@ world.defineSystem(
     }
   },
   { with: [Status, Health] }
-);
-
-// Mark anything whose health dropped to zero as dead.
-world.defineSystem(
-  (entities) => {
-    for (const e of entities) {
-      const hp = e.get(Health);
-      if (hp.current <= 0) e.add(Dead, null);
-    }
-  },
-  { with: [Health, Movable] }
-);
-
-// Remove dead entities from the world.
-world.defineSystem(
-  (entities) => {
-    for (const e of entities) e.delete();
-  },
-  { with: [Dead] }
 );
 
 export function resetWorld() {

@@ -51,6 +51,7 @@ function spawnEnemy(ctx: ReturnType<typeof getContext>, defId: string) {
     reward: def.reward,
     damage: def.damage,
     statusResistance: def.statusResistance ?? 0,
+    speed: def.speed,
   });
   e.add(Movable, null);
 }
