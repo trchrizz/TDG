@@ -1,0 +1,20 @@
+{
+  "name": "tdg",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A fast, extensible browser tower defense game with a headless sim and a Three.js render layer.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}
