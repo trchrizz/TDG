@@ -1,9 +1,8 @@
-// Enemy pathing: walk along the precomputed waypoint spline.
-import { world, Position, Velocity, Enemy, Movable, Health } from "../world.ts";
+import { world, Position, Velocity, Enemy, Movable, Status, Dead } from "../world.ts";
 import { getContext } from "../ctxRef.ts";
 
 world.defineSystem(
-  (entities) => {
+  (entities, { dt }) => {
     const ctx = getContext();
     const wps = ctx.map.waypoints;
     const last = wps.length - 1;
@@ -14,22 +13,33 @@ world.defineSystem(
       const wpIdx = wps[en.waypointIndex];
       const tx = ctx.tileCenterX[wpIdx];
       const ty = ctx.tileCenterY[wpIdx];
-      let dx = tx - pos.x;
-      let dy = ty - pos.y;
+      const dx = tx - pos.x;
+      const dy = ty - pos.y;
       const dist = Math.hypot(dx, dy);
-      if (dist < 0.06) {
+
+      let speed = en.speed;
+      if (e.has(Status)) {
+        const s = e.get(Status);
+        if (s.kind === "slow") speed *= Math.max(0.1, 1 - s.factor);
+      }
+
+      const step = speed * dt;
+      if (dist <= Math.max(0.06, step)) {
+        pos.x = tx;
+        pos.y = ty;
+        vel.dx = 0;
+        vel.dy = 0;
         en.waypointIndex++;
         if (en.waypointIndex > last) {
-          // Reached the base.
           ctx.lives = Math.max(0, ctx.lives - en.damage);
           ctx.onEnemyReachesEnd();
-          e.get(Health).current = 0; // despawn system handles removal
+          e.add(Dead, null);
         }
       } else {
-        vel.dx = (dx / dist) * en.speed;
-        vel.dy = (dy / dist) * en.speed;
+        vel.dx = (dx / dist) * speed;
+        vel.dy = (dy / dist) * speed;
       }
     }
   },
-  { with: [Position, Velocity, Enemy, Movable] }
+  { with: [Position, Velocity, Enemy, Movable], without: [Dead] }
 );

@@ -68,7 +68,10 @@ export class SpatialHash {
     for (let i = 0; i < n; i++) {
       const dx = this._px[out[i]] - x;
       const dy = this._py[out[i]] - y;
-      if (dx * dx + dy * dy > r2) out[i] = out[--n];
+      if (dx * dx + dy * dy > r2) {
+        out[i] = out[--n];
+        i--;
+      }
     }
     out.length = n;
   }

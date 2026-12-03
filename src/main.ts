@@ -3,25 +3,27 @@ import "./sim/systems"; // registers all sim systems
 import { buildContext, startWave } from "./sim/context.ts";
 import { startSim, setSpeed } from "./sim/runner.ts";
 import { placeTower, upgradeTower, sellTower, towerAt } from "./sim/build.ts";
-import { getContext } from "./sim/ctxRef.ts";
+import { getContext, setContext } from "./sim/ctxRef.ts";
 import { Tower } from "./sim/world.ts";
 import { Game } from "./render/game.ts";
 import { HUD } from "./ui/hud.ts";
 
 const MAP_ID = "plain-01";
 
-const canvas = document.createElement("canvas");
-document.getElementById("app")!.appendChild(canvas);
+async function init() {
+  const canvas = document.createElement("canvas");
+  document.getElementById("app")!.appendChild(canvas);
 
-const ctx = buildContext(MAP_ID, { gold: 200, lives: 20 });
+  const ctx = buildContext(MAP_ID, { gold: 200, lives: 20 });
+  setContext(ctx);
 
-const game = new Game(canvas);
-await game.start(MAP_ID);
+  const game = new Game(canvas);
+  await game.start(MAP_ID);
 
-let chosen: string | null = null;
-let selected: any = null;
+  let chosen: string | null = null;
+  let selected: any = null;
 
-const hud = new HUD({
+  const hud = new HUD({
   onStartWave: () => {
     if (ctx.betweenWaves) startWave(ctx);
   },
@@ -51,7 +53,7 @@ const hud = new HUD({
 });
 
 game.camera.onTap = (e) => {
-  const grid = game.camera.pickGrid(e.clientX, e.clientY, canvas.clientWidth, canvas.clientHeight);
+  const grid = game.camera.pickGrid(e.clientX, e.clientY);
   if (!grid) return;
   const col = Math.floor(grid.x);
   const row = Math.floor(grid.y);
@@ -85,6 +87,9 @@ tick();
 
 // Expose for debugging in the console.
 (window as any).tdg = { ctx, game, startWave, getContext };
+}
+
+init();
 
 function reason(r?: string) {
   switch (r) {

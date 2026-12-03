@@ -218,7 +218,7 @@ export const MAPS: Record<string, MapDef> = {
         (col === 13 && row >= 3 && row <= 8);
       return onPath ? 1 : 0;
     }),
-    waypoints: [0, 32, 50, 66, 130, 142, 114, 101, 103],
+    waypoints: [2, 50, 61, 141, 128],
     startWave: {
       groups: [
         { defId: "grunt", count: 8, spacing: 0.8 },

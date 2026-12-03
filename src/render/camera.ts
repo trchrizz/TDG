@@ -1,87 +1,99 @@
 import * as THREE from "three";
 
-// Unified camera + pointer input: pan (1 finger/mouse), zoom (wheel/pinch),
-// and tap-to-grid raycasting against the flat y=0 plane.
 export class CameraController {
-  camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
-  private target = new THREE.Vector3();
-  private distance = 24;
-  private pitch = 1.15; // radians above horizontal
+  camera = new THREE.PerspectiveCamera(48, 1, 0.1, 200);
+  private target = new THREE.Vector3(8, 0, 6);
+  private distance = 20;
+  private pitch = 1.05;
   private yaw = Math.PI / 4;
-  private isPanning = false;
   private last = { x: 0, y: 0 };
   private pointers = new Map<number, { x: number; y: number }>();
+  private lastPinch = 0;
+
+  onTap?: (e: PointerEvent) => void;
 
   constructor(private domElement: HTMLElement) {
     this.update();
     this.bind();
   }
 
+  focus(x: number, z: number) {
+    this.target.set(x, 0, z);
+    this.update();
+  }
+
   private bind() {
     this.domElement.addEventListener("pointerdown", this.onPointerDown);
     this.domElement.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
+    window.addEventListener("pointercancel", this.onPointerUp);
     this.domElement.addEventListener("wheel", this.onWheel, { passive: false });
-    window.addEventListener("touchstart", this.onTouchStart, { passive: false });
-    window.addEventListener("touchmove", this.onTouchMove, { passive: false });
-    window.addEventListener("touchend", this.onTouchEnd);
-  }
-
-  private norm(e: PointerEvent) {
-    return { x: e.clientX, y: e.clientY };
+    // Bind touch events ONLY to the canvas so #hud buttons remain clickable on mobile.
+    this.domElement.addEventListener("touchstart", this.onTouchStart, { passive: false });
+    this.domElement.addEventListener("touchmove", this.onTouchMove, { passive: false });
+    this.domElement.addEventListener("touchend", this.onTouchEnd);
   }
 
   private onPointerDown = (e: PointerEvent) => {
-    this.pointers.set(e.pointerId, this.norm(e));
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     this.last = { x: e.clientX, y: e.clientY };
-    this.isPanning = true;
   };
+
   private onPointerMove = (e: PointerEvent) => {
-    if (!this.isPanning) return;
+    if (!this.pointers.has(e.pointerId) || this.pointers.size !== 1) return;
     const dx = e.clientX - this.last.x;
     const dy = e.clientY - this.last.y;
     this.pan(dx, dy);
     this.last = { x: e.clientX, y: e.clientY };
-    this.pointers.set(e.pointerId, this.norm(e));
   };
+
   private onPointerUp = (e: PointerEvent) => {
-    const p = this.pointers.get(e.pointerId);
+    const start = this.pointers.get(e.pointerId);
     this.pointers.delete(e.pointerId);
-    if (p && Math.abs(e.clientX - p.x) < 8 && this.pointers.size === 0) {
+    if (
+      start &&
+      Math.hypot(e.clientX - start.x, e.clientY - start.y) < 8 &&
+      this.pointers.size === 0
+    ) {
       this.onTap?.(e);
     }
-    this.isPanning = this.pointers.size > 0;
+    if (this.pointers.size === 1) {
+      const remaining = this.pointers.values().next().value!;
+      this.last = { x: remaining.x, y: remaining.y };
+    }
   };
+
   private onWheel = (e: WheelEvent) => {
     e.preventDefault();
-    this.distance = Math.max(8, Math.min(60, this.distance * (1 + e.deltaY * 0.001)));
+    this.distance = Math.max(8, Math.min(55, this.distance * (1 + e.deltaY * 0.001)));
     this.update();
   };
 
-  // Touch pinch-to-zoom + two-finger pan.
-  private lastPinch = 0;
   private onTouchStart = (e: TouchEvent) => {
     e.preventDefault();
     if (e.touches.length === 2) {
       const [a, b] = [e.touches[0], e.touches[1]];
       this.lastPinch = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      this.last = { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
     }
   };
+
   private onTouchMove = (e: TouchEvent) => {
     e.preventDefault();
     if (e.touches.length === 2) {
       const [a, b] = [e.touches[0], e.touches[1]];
       const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
       const mid = { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
-      if (this.lastPinch) {
-        this.distance = Math.max(8, Math.min(60, this.distance * (this.lastPinch / d)));
+      if (this.lastPinch > 0 && d > 0) {
+        this.distance = Math.max(8, Math.min(55, this.distance * (this.lastPinch / d)));
         this.update();
       }
       this.lastPinch = d;
-      this.pan((mid.x - this.last.x) * 0.5, (mid.y - this.last.y) * 0.5);
+      this.pan(mid.x - this.last.x, mid.y - this.last.y);
       this.last = mid;
     }
   };
+
   private onTouchEnd = (e: TouchEvent) => {
     if (e.touches.length < 2) this.lastPinch = 0;
   };
@@ -95,9 +107,8 @@ export class CameraController {
     this.update();
   }
 
-  onTap?: (e: PointerEvent) => void;
-
   resize(w: number, h: number) {
+    if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -112,21 +123,21 @@ export class CameraController {
     this.camera.lookAt(this.target);
   }
 
-  // Raycast the flat y=0 plane (faster than mesh raycasting).
-  pickGrid(clientX: number, clientY: number, width: number, height: number) {
-    const ndc = new THREE.Vector2(
-      (clientX / width) * 2 - 1,
-      -(clientY / height) * 2 + 1
-    );
-    const ray = new THREE.Raycaster();
-    const dir = new THREE.Vector3(ndc.x, ndc.y, 0.5)
+  pickGrid(clientX: number, clientY: number) {
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    const dir = new THREE.Vector3(ndcX, ndcY, 0.5)
       .unproject(this.camera)
       .sub(this.camera.position)
       .normalize();
-    ray.set(this.camera.position, dir);
     if (Math.abs(dir.y) < 0.0001) return null;
     const t = -this.camera.position.y / dir.y;
-    const p = this.camera.position.clone().addScaledVector(dir, t);
-    return { x: p.x, y: p.z };
+    if (t < 0) return null;
+    return {
+      x: this.camera.position.x + dir.x * t,
+      y: this.camera.position.z + dir.z * t,
+    };
   }
 }

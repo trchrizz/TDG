@@ -5,3 +5,4 @@ import "./targeting.ts";
 import "./attack.ts";
 import "./projectile.ts";
 import "./waveSpawner.ts";
+import "./cleanup.ts";

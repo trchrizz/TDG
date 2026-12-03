@@ -1,21 +1,3 @@
-// A tiny, allocation-conscious ECS (SoA-ish) for the headless sim.
-//
-// The plan allows "bitECS or custom SoA arrays". A minimal custom ECS keeps
-// the sim dependency-free, deterministic, and gives exact control over the
-// query/step path so 500+ enemies stay under the per-tick budget.
-//
-// API (intentionally close to bitECS):
-//   const world = createWorld();
-//   const Pos = world.defineComponent("Position", () => ({ x: 0, y: 0 }));
-//   const e = world.createEntity();
-//   e.add(Pos, { x: 1, y: 1 });
-//   e.get(Pos); e.has(Pos); e.delete(Pos); e.delete(); e.id;
-//   world.query(Pos, Vel);            // -> iterable of matching entities
-//   world.getEntity(id);
-//   world.defineSystem(fn, { with: [Pos, Vel], without: [Dead] });
-//   world.step(dt);                   // runs systems in registration order
-//   world.clear();
-
 export type EntityId = number;
 
 interface ComponentDef {
@@ -59,6 +41,7 @@ interface SystemDef {
 export class ECSWorld {
   private nextCompId = 0;
   private nextEntityId = 1;
+  private alive = new Set<EntityId>();
   private componentMap = new Map<number, ComponentDef>();
   private systems: SystemDef[] = [];
   private dirty = true;
@@ -67,56 +50,64 @@ export class ECSWorld {
   defineComponent<T>(id: string, factory?: () => T): ComponentDef {
     const f = factory ?? (() => null);
     const def: ComponentDef = { id: this.nextCompId++, factory: f as () => any, store: new Map() };
-    // Tag for debugging; the numeric id is what queries key on.
     Object.defineProperty(def, "name", { value: id, enumerable: false });
+    this.componentMap.set(def.id, def);
     this.invalidate();
     return def;
   }
 
   createEntity(): Entity {
     const id = this.nextEntityId++;
+    this.alive.add(id);
     return new Entity(this, id);
   }
 
   getEntity(id: EntityId): Entity | undefined {
-    for (const comp of this.componentMap.values()) {
-      if (comp.store.has(id)) return new Entity(this, id);
-    }
-    return undefined;
+    return this.alive.has(id) ? new Entity(this, id) : undefined;
   }
 
   removeEntity(id: EntityId) {
+    this.alive.delete(id);
     this.invalidate();
     for (const comp of this.componentMap.values()) comp.store.delete(id);
   }
 
-  // Query entities that have ALL of `comps` and NONE of `without`.
+  // Query entities that have ALL of `comps`.
   query(...comps: ComponentDef[]): Entity[] {
     if (this.dirty) this.rebuildQueries();
     return this.match(comps);
   }
 
-  defineSystem(fn: (entities: Iterable<Entity>, ctx: { dt: number }) => void, opts: { with?: ComponentDef[]; without?: ComponentDef[] } = {}): void {
+  defineSystem(
+    fn: (entities: Iterable<Entity>, ctx: { dt: number }) => void,
+    opts: { with?: ComponentDef[]; without?: ComponentDef[] } = {}
+  ): void {
     this.systems.push({
       fn,
-      with: opts.with ?? [],
-      without: opts.without ?? [],
+      with: opts.with ? [...opts.with] : [],
+      without: opts.without ? [...opts.without] : [],
     });
   }
 
   step(dt: number) {
     for (const sys of this.systems) {
       const entities = this.match(sys.with);
-      let filtered: Entity[] | null = null;
-      if (sys.without.length) {
-        filtered = [];
-        for (const e of entities) if (!this.hasAll(e, sys.without)) filtered.push(e);
+      if (entities.length > 0 && sys.without.length > 0) {
+        let write = 0;
+        for (let i = 0; i < entities.length; i++) {
+          const e = entities[i];
+          if (!this.hasAny(e.id, sys.without)) {
+            entities[write++] = e;
+          }
+        }
+        entities.length = write;
       }
-      sys.fn(filtered ?? entities, { dt });
+      sys.fn(entities, { dt });
     }
   }
 
   clear() {
+    this.alive.clear();
     for (const comp of this.componentMap.values()) comp.store.clear();
     this.cachedQuery.clear();
     this.dirty = true;
@@ -145,22 +136,29 @@ export class ECSWorld {
 
   // --- internals ---
 
-  private hasAll(e: Entity, comps: ComponentDef[]): boolean {
-    for (const c of comps) if (!e.has(c)) return false;
-    return true;
+  private hasAny(id: EntityId, comps: ComponentDef[]): boolean {
+    for (let i = 0; i < comps.length; i++) {
+      if (comps[i].store.has(id)) return true;
+    }
+    return false;
   }
 
   private match(comps: ComponentDef[]): Entity[] {
-    if (comps.length === 0) return [];
-    // Start from the smallest component store, intersect with the rest.
-    comps = [...comps].sort((a, b) => a.store.size - b.store.size);
-    const first = comps[0].store;
-    const rest = comps.slice(1);
+    const len = comps.length;
+    if (len === 0) return [];
+    let smallest = comps[0];
+    for (let i = 1; i < len; i++) {
+      if (comps[i].store.size < smallest.store.size) smallest = comps[i];
+    }
+    const first = smallest.store;
+    if (first.size === 0) return [];
+
     const out: Entity[] = [];
     for (const id of first.keys()) {
       let ok = true;
-      for (let i = 0; i < rest.length; i++) {
-        if (!rest[i].store.has(id)) {
+      for (let i = 0; i < len; i++) {
+        const c = comps[i];
+        if (c !== smallest && !c.store.has(id)) {
           ok = false;
           break;
         }

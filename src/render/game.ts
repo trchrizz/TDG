@@ -13,39 +13,37 @@ import {
   Dead,
 } from "../sim/world.ts";
 import { getContext } from "../sim/ctxRef.ts";
-import { ENEMY_DEFS, TOWER_DEFS } from "../data/types.ts";
+import { ENEMY_DEFS, TOWER_DEFS, MAPS } from "../data/types.ts";
 
-// Wires the sim to the GPU: reads entity state each frame and writes it into
-// instanced meshes. Milestone 1 uses plain colored boxes (graybox).
 export class Game {
   private scene!: Scene;
   private renderer!: AnyRenderer;
   private threeScene!: THREE.Scene;
-  public camera = new CameraController(this.canvas);
+  public camera: CameraController;
   private enemies!: InstancedManager;
   private projectiles!: InstancedManager;
   private towers!: InstancedManager;
   private bg = new THREE.Color(0x0b1020);
-  private running = false;
+  private activeEnemyIds = new Set<number>();
+  private activeProjIds = new Set<number>();
+  private activeTowerIds = new Set<number>();
 
-  constructor(private canvas: HTMLCanvasElement) {}
+  constructor(private canvas: HTMLCanvasElement) {
+    this.camera = new CameraController(this.canvas);
+  }
 
-  async start(_mapId: string) {
-    this.renderer = await createRenderer(this.canvas);
-
-    // Obtain a THREE.Scene regardless of backend.
-    const gpuScene = (this.renderer as any).scene as THREE.Scene | undefined;
-    this.threeScene = gpuScene ?? new THREE.Scene();
-
+  async start(mapId = "plain-01") {
+    this.renderer = createRenderer(this.canvas);
+    this.threeScene = new THREE.Scene();
+    this.threeScene.background = this.bg;
     this.threeScene.fog = makeFog(this.bg);
-    this.threeScene.add(makeLights());
 
-    this.scene = buildScene(
-      getContext().map,
-      this.bg,
-      new THREE.Color(0x8a7a5a)
-    );
+    const map = MAPS[mapId] ?? getContext().map;
+    this.threeScene.add(makeLights(map.width / 2, map.height / 2));
+
+    this.scene = buildScene(map);
     this.threeScene.add(this.scene.root);
+    this.camera.focus(map.width / 2, map.height / 2);
 
     this.enemies = new InstancedManager(
       sphereGeometry(0.32),
@@ -62,54 +60,68 @@ export class Game {
       2048
     );
     this.towers = new InstancedManager(
-      boxGeometry(0.6),
+      boxGeometry(0.65),
       new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.15 }),
       512
     );
-    this.threeScene.add(this.enemies.mesh);
-    this.threeScene.add(this.projectiles.mesh);
-    this.threeScene.add(this.towers.mesh);
+    this.threeScene.add(this.enemies.mesh, this.projectiles.mesh, this.towers.mesh);
 
     this.bindResize();
-    this.running = true;
-    this.loop();
   }
 
   private bindResize() {
-    const onResize = () => {
-      const w = this.canvas.clientWidth;
-      const h = this.canvas.clientHeight;
-      const pr = Math.min(window.devicePixelRatio, 2);
-      this.canvas.width = w * pr;
-      this.canvas.height = h * pr;
+    const syncSize = () => {
+      const w = this.canvas.clientWidth || window.innerWidth;
+      const h = this.canvas.clientHeight || window.innerHeight;
+      if (w <= 0 || h <= 0) return;
       this.camera.resize(w, h);
       this.renderer.setSize(w, h, false);
     };
-    onResize();
-    window.addEventListener("resize", onResize);
+    syncSize();
+    new ResizeObserver(syncSize).observe(this.canvas);
+    window.addEventListener("resize", syncSize);
   }
 
-  private loop = () => {
-    if (!this.running) return;
-    requestAnimationFrame(this.loop);
-    this.renderFrame();
-  };
-
   renderFrame() {
+    this.activeEnemyIds.clear();
     for (const e of world.query(Enemy, Movable, Position)) {
       if (e.has(Dead)) continue;
+      this.activeEnemyIds.add(e.id);
       const pos = e.get(Position);
-      const en = e.get(Enemy);
-      const def = ENEMY_DEFS[en.defId];
-      this.enemies.add(e.id, pos, new THREE.Color(def.color[0], def.color[1], def.color[2]));
+      const def = ENEMY_DEFS[e.get(Enemy).defId];
+      this.enemies.upsert(
+        e.id,
+        { x: pos.x, y: 0.35, z: pos.z ?? pos.y },
+        new THREE.Color(def.color[0], def.color[1], def.color[2])
+      );
     }
+    this.enemies.syncActive(this.activeEnemyIds);
+
+    this.activeProjIds.clear();
     for (const p of world.query(Projectile, Movable, Position)) {
-      this.projectiles.add(p.id, p.get(Position), new THREE.Color(1, 0.9, 0.6));
+      this.activeProjIds.add(p.id);
+      const pos = p.get(Position);
+      this.projectiles.upsert(
+        p.id,
+        { x: pos.x, y: 0.45, z: pos.z ?? pos.y },
+        new THREE.Color(1, 0.9, 0.6)
+      );
     }
-    for (const t of world.query(Tower, Movable, Position)) {
+    this.projectiles.syncActive(this.activeProjIds);
+
+    // Towers do not have Movable; query Tower + Position directly.
+    this.activeTowerIds.clear();
+    for (const t of world.query(Tower, Position)) {
+      this.activeTowerIds.add(t.id);
+      const pos = t.get(Position);
       const def = TOWER_DEFS[t.get(Tower).defId];
-      this.towers.add(t.id, t.get(Position), new THREE.Color(def.color[0], def.color[1], def.color[2]));
+      this.towers.upsert(
+        t.id,
+        { x: pos.x, y: 0.35, z: pos.z ?? pos.y },
+        new THREE.Color(def.color[0], def.color[1], def.color[2])
+      );
     }
+    this.towers.syncActive(this.activeTowerIds);
 
     this.renderer.render(this.threeScene, this.camera.camera);
   }
