@@ -1,0 +1,162 @@
+// bitECS (beastecs) world for the headless simulation.
+//
+// Entity state lives in small component structs. The render layer reads these
+// values each frame; the sim never imports Three.js so it can be unit-tested
+// and run deterministically on a fixed timestep.
+
+import { createWorld, ECSWorld, ComponentDef, Entity } from "./ecs.ts";
+import { TOWER_DEFS } from "../data/types.ts";
+
+export const world: ECSWorld = createWorld();
+
+// Resolve a tower's computed combat stats from its def and upgrade tier.
+export function towerStats(defId: string, tier: number) {
+  const def = TOWER_DEFS[defId];
+  if (!def) throw new Error(`Unknown tower def: ${defId}`);
+  let range = def.range;
+  let cooldown = def.cooldown;
+  let damage = def.payload.damage;
+  for (let i = 0; i < tier; i++) {
+    const up = def.upgradeTiers?.[i];
+    if (!up) break;
+    range *= up.rangeMultiplier;
+    cooldown *= up.cooldownMultiplier;
+    damage *= up.damageMultiplier;
+  }
+  const payload = def.payload;
+  return {
+    range,
+    cooldown,
+    damage,
+    kind: payload.type,
+    projectileSpeed: payload.speed ?? 0,
+    splashRadius: payload.radius ?? 0,
+    status: payload.status
+      ? {
+          kind: payload.status.type,
+          factor: payload.status.factor,
+          damagePerSecond: payload.status.damagePerSecond,
+          duration: payload.status.duration,
+        }
+      : undefined,
+  };
+}
+
+// --- Components -----------------------------------------------------------
+
+export const Position = world.defineComponent<{ x: number; y: number }>("Position");
+export const Velocity = world.defineComponent<{ dx: number; dy: number }>("Velocity");
+export const Health = world.defineComponent<{ current: number; max: number }>("Health");
+
+// Enemy-specific.
+export const Enemy = world.defineComponent<{
+  defId: string;
+  waypointIndex: number;
+  reward: number;
+  damage: number;
+  statusResistance: number;
+}>("Enemy");
+
+// Status effects applied to enemies.
+export const Status = world.defineComponent<{
+  kind: "slow" | "burn";
+  factor: number;
+  damagePerSecond: number;
+  remaining: number;
+}>("Status");
+
+// Tower-specific. `range`/`cooldown`/`damage` are computed from the def + tier.
+export const Tower = world.defineComponent<{
+  defId: string;
+  tier: number;
+  cooldownTimer: number;
+  targetId: number | null;
+  recoil: number; // spring lerp amount for juice
+  range: number;
+  cooldown: number;
+  damage: number;
+  kind: "projectile" | "beam" | "aoe";
+  projectileSpeed: number;
+  splashRadius: number;
+  status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
+}>("Tower");
+
+// Projectile-specific.
+export const Projectile = world.defineComponent<{
+  targetId: number | null;
+  speed: number;
+  damage: number;
+  radius: number;
+  kind: "projectile" | "beam" | "aoe";
+  status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
+}>("Projectile");
+
+// Markers.
+export const Movable = world.defineComponent<null>("Movable");
+export const Dead = world.defineComponent<null>("Dead");
+export const SpawnPoint = world.defineComponent<{ mapId: string }>("SpawnPoint");
+
+// --- Systems --------------------------------------------------------------
+
+// Advance every movable entity along its velocity vector.
+world.defineSystem(
+  (entities) => {
+    for (const e of entities) {
+      const pos = e.get(Position);
+      const vel = e.get(Velocity);
+      pos.x += vel.dx;
+      pos.y += vel.dy;
+    }
+  },
+  { with: [Position, Velocity] }
+);
+
+// Tick down cooldowns on towers.
+world.defineSystem(
+  (entities, { dt }) => {
+    for (const e of entities) {
+      const t = e.get(Tower);
+      if (t.cooldownTimer > 0) t.cooldownTimer = Math.max(0, t.cooldownTimer - dt);
+    }
+  },
+  { with: [Tower] }
+);
+
+// Tick status effects on enemies.
+world.defineSystem(
+  (entities, { dt }) => {
+    for (const e of entities) {
+      const s = e.get(Status);
+      s.remaining -= dt;
+      if (s.kind === "burn") {
+        const hp = e.get(Health);
+        hp.current -= s.damagePerSecond * dt;
+      }
+      if (s.remaining <= 0) e.delete(Status);
+    }
+  },
+  { with: [Status, Health] }
+);
+
+// Mark anything whose health dropped to zero as dead.
+world.defineSystem(
+  (entities) => {
+    for (const e of entities) {
+      const hp = e.get(Health);
+      if (hp.current <= 0) e.add(Dead, null);
+    }
+  },
+  { with: [Health, Movable] }
+);
+
+// Remove dead entities from the world.
+world.defineSystem(
+  (entities) => {
+    for (const e of entities) e.delete();
+  },
+  { with: [Dead] }
+);
+
+export function resetWorld() {
+  world.clear();
+}

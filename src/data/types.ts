@@ -1,0 +1,229 @@
+// Data-driven content schemas.
+//
+// Everything the game renders or simulates is described by these composable
+// descriptors. Adding a new tower or enemy means writing a new descriptor —
+// never touching core sim or render code.
+
+export type Targeting = "first" | "strongest" | "closest" | "last";
+
+export type PayloadKind = "projectile" | "beam" | "aoe";
+
+export interface Payload {
+  type: PayloadKind;
+  damage: number;
+  // Shared / splash radius depending on payload type.
+  radius?: number;
+  // Projectile flight speed (world units / second). Only for `projectile`.
+  speed?: number;
+  // Status effect applied on hit (optional).
+  status?: StatusEffect;
+}
+
+export type StatusEffect =
+  | { type: "slow"; factor: number; duration: number }
+  | { type: "burn"; damagePerSecond: number; duration: number };
+
+export interface TowerDef {
+  id: string;
+  displayName: string;
+  cost: number;
+  range: number;
+  cooldown: number; // seconds between shots
+  targeting: Targeting;
+  payload: Payload;
+  // Maps to a procedural mesh builder in render/meshes.ts.
+  meshRecipe: string;
+  // Color used for the kitbashed geometry (vertex colors, no textures).
+  color: [number, number, number];
+  upgradeTiers?: {
+    cost: number;
+    rangeMultiplier: number;
+    cooldownMultiplier: number;
+    damageMultiplier: number;
+  }[];
+}
+
+export interface EnemyDef {
+  id: string;
+  displayName: string;
+  // Reward paid to the player when the enemy dies.
+  reward: number;
+  // Health pool.
+  health: number;
+  // Walk speed along the path (world units / second).
+  speed: number;
+  // Damage dealt to the base when the enemy reaches the end.
+  damage: number;
+  // Status resistance (0 = fully susceptible, 1 = immune).
+  statusResistance?: number;
+  meshRecipe: string;
+  color: [number, number, number];
+}
+
+export interface WaveEntry {
+  // Spawn this many enemies of `defId`, spaced `spacing` seconds apart.
+  defId: string;
+  count: number;
+  spacing: number;
+}
+
+export interface WaveDef {
+  groups: WaveEntry[];
+}
+
+export interface MapTile {
+  // 0 = buildable ground, 1 = path/impassable, 2 = decorative/obstacle.
+  kind: 0 | 1 | 2;
+}
+
+export interface MapDef {
+  id: string;
+  displayName: string;
+  // Grid dimensions in tiles.
+  width: number;
+  height: number;
+  // Row-major grid of tile kinds.
+  tiles: number[];
+  // Waypoint tile indices (row * width + col) the enemies follow, in order.
+  waypoints: number[];
+  startWave: WaveDef;
+}
+
+export const TOWER_DEFS: Record<string, TowerDef> = {
+  cannon: {
+    id: "cannon",
+    displayName: "Cannon",
+    cost: 50,
+    range: 3.5,
+    cooldown: 1.2,
+    targeting: "first",
+    payload: { type: "projectile", damage: 12, radius: 0, speed: 24, radius: 0.8 },
+    meshRecipe: "cannon",
+    color: [0.35, 0.55, 0.8],
+    upgradeTiers: [
+      { cost: 75, rangeMultiplier: 1.15, cooldownMultiplier: 0.9, damageMultiplier: 1.4 },
+      { cost: 150, rangeMultiplier: 1.2, cooldownMultiplier: 0.85, damageMultiplier: 1.6 },
+    ],
+  },
+  sniper: {
+    id: "sniper",
+    displayName: "Sniper",
+    cost: 90,
+    range: 7,
+    cooldown: 2.2,
+    targeting: "strongest",
+    payload: { type: "projectile", damage: 40, radius: 0, speed: 40 },
+    meshRecipe: "sniper",
+    color: [0.75, 0.3, 0.4],
+    upgradeTiers: [
+      { cost: 120, rangeMultiplier: 1.2, cooldownMultiplier: 0.92, damageMultiplier: 1.5 },
+      { cost: 260, rangeMultiplier: 1.25, cooldownMultiplier: 0.9, damageMultiplier: 1.8 },
+    ],
+  },
+  splash: {
+    id: "splash",
+    displayName: "Bomber",
+    cost: 80,
+    range: 4,
+    cooldown: 1.8,
+    targeting: "closest",
+    payload: { type: "aoe", damage: 8, radius: 1.6, speed: 18 },
+    meshRecipe: "bomber",
+    color: [0.8, 0.7, 0.3],
+    upgradeTiers: [
+      { cost: 100, rangeMultiplier: 1.1, cooldownMultiplier: 0.9, damageMultiplier: 1.3 },
+      { cost: 200, rangeMultiplier: 1.15, cooldownMultiplier: 0.88, damageMultiplier: 1.6 },
+    ],
+  },
+  frost: {
+    id: "frost",
+    displayName: "Frost",
+    cost: 70,
+    range: 3,
+    cooldown: 1.0,
+    targeting: "closest",
+    payload: {
+      type: "projectile",
+      damage: 3,
+      speed: 28,
+      status: { type: "slow", factor: 0.5, duration: 1.5 },
+    },
+    meshRecipe: "frost",
+    color: [0.4, 0.75, 0.85],
+    upgradeTiers: [
+      { cost: 90, rangeMultiplier: 1.1, cooldownMultiplier: 0.85, damageMultiplier: 1.2 },
+      { cost: 180, rangeMultiplier: 1.15, cooldownMultiplier: 0.8, damageMultiplier: 1.4 },
+    ],
+  },
+};
+
+export const ENEMY_DEFS: Record<string, EnemyDef> = {
+  grunt: {
+    id: "grunt",
+    displayName: "Grunt",
+    reward: 5,
+    health: 20,
+    speed: 2.2,
+    damage: 1,
+    meshRecipe: "blob",
+    color: [0.75, 0.35, 0.35],
+  },
+  runner: {
+    id: "runner",
+    displayName: "Runner",
+    reward: 7,
+    health: 12,
+    speed: 4.2,
+    damage: 1,
+    meshRecipe: "blob",
+    color: [0.85, 0.6, 0.25],
+  },
+  tank: {
+    id: "tank",
+    displayName: "Tank",
+    reward: 18,
+    health: 90,
+    speed: 1.4,
+    damage: 3,
+    statusResistance: 0.5,
+    meshRecipe: "blob",
+    color: [0.45, 0.6, 0.4],
+  },
+  boss: {
+    id: "boss",
+    displayName: "Boss",
+    reward: 60,
+    health: 600,
+    speed: 1.2,
+    damage: 10,
+    meshRecipe: "blob",
+    color: [0.6, 0.25, 0.7],
+  },
+};
+
+export const MAPS: Record<string, MapDef> = {
+  "plain-01": {
+    id: "plain-01",
+    displayName: "Open Fields",
+    width: 16,
+    height: 12,
+    // Build a simple looping path through a 16x12 grid.
+    tiles: /* prettier-ignore */ new Array(16 * 12).fill(0).map((_, i) => {
+      const col = i % 16;
+      const row = Math.floor(i / 16);
+      // Horizontal corridors at rows 3 and 8, vertical connectors at cols 2 and 13.
+      const onPath =
+        (row === 3 || row === 8) ||
+        (col === 2 && row <= 3) ||
+        (col === 13 && row >= 3 && row <= 8);
+      return onPath ? 1 : 0;
+    }),
+    waypoints: [0, 32, 50, 66, 130, 142, 114, 101, 103],
+    startWave: {
+      groups: [
+        { defId: "grunt", count: 8, spacing: 0.8 },
+        { defId: "runner", count: 4, spacing: 0.5 },
+      ],
+    },
+  },
+};

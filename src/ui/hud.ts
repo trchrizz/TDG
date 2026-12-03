@@ -1,0 +1,86 @@
+// Minimal DOM HUD overlay. Milestone 2 swaps this for Preact + Zustand.
+// Shows run stats, a build bar, speed toggle, and the "next wave" button.
+import { TOWER_DEFS } from "../data/types.ts";
+
+export interface HUDHandlers {
+  onStartWave: () => void;
+  onPlace: (defId: string) => void;
+  onSpeed: (s: 1 | 2 | 3) => void;
+  onUpgrade: () => void;
+  onSell: () => void;
+}
+
+export class HUD {
+  private root: HTMLElement;
+  private goldEl: HTMLElement;
+  private livesEl: HTMLElement;
+  private waveEl: HTMLElement;
+  private statusEl: HTMLElement;
+  private selectedId: string | null = null;
+
+  constructor(private handlers: HUDHandlers) {
+    this.root = document.createElement("div");
+    this.root.id = "hud-root";
+    this.root.innerHTML = `
+      <div id="stats">
+        <span id="gold">Gold: 0</span>
+        <span id="lives">Lives: 0</span>
+        <span id="wave">Wave: 0</span>
+      </div>
+      <div id="status"></div>
+      <div id="buildbar"></div>
+      <div id="speedcontrols"></div>
+      <button id="nextwave">Next Wave</button>
+    `;
+    document.getElementById("hud")!.appendChild(this.root);
+    this.goldEl = this.root.querySelector("#gold")!;
+    this.livesEl = this.root.querySelector("#lives")!;
+    this.waveEl = this.root.querySelector("#wave")!;
+    this.statusEl = this.root.querySelector("#status")!;
+
+    this.renderBuildBar();
+    this.renderSpeedControls();
+    this.root.querySelector("#nextwave")!.addEventListener("click", () => this.handlers.onStartWave());
+  }
+
+  update(ctx: { gold: number; lives: number; waveIndex: number; betweenWaves: boolean }) {
+    this.goldEl.textContent = `Gold: ${ctx.gold}`;
+    this.livesEl.textContent = `Lives: ${ctx.lives}`;
+    this.waveEl.textContent = `Wave: ${ctx.waveIndex}`;
+    this.root.querySelector("#nextwave")!.style.display = ctx.betweenWaves ? "" : "none";
+  }
+
+  setMessage(msg: string) {
+    this.statusEl.textContent = msg;
+  }
+
+  select(defId: string | null) {
+    this.selectedId = defId;
+    this.renderBuildBar();
+  }
+
+  private renderBuildBar() {
+    const bar = this.root.querySelector("#buildbar")!;
+    bar.innerHTML = "";
+    for (const def of Object.values(TOWER_DEFS)) {
+      const btn = document.createElement("button");
+      btn.className = "tower-btn";
+      if (this.selectedId === def.id) btn.classList.add("selected");
+      btn.textContent = `${def.displayName} (${def.cost})`;
+      btn.addEventListener("click", () => this.handlers.onPlace(def.id));
+      bar.appendChild(btn);
+    }
+  }
+
+  private renderSpeedControls() {
+    const box = this.root.querySelector("#speedcontrols")!;
+    box.innerHTML = "Speed: ";
+    for (const s of [1, 2, 3] as const) {
+      const btn = document.createElement("button");
+      btn.textContent = `${s}x`;
+      btn.dataset.speed = String(s);
+      btn.addEventListener("click", () => this.handlers.onSpeed(s));
+      box.appendChild(btn);
+    }
+  }
+}
