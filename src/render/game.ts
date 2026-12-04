@@ -35,7 +35,7 @@ export class Game {
   private towers = new Map<string, InstancedManager>();
   private sharedTowerMaterial!: THREE.MeshStandardMaterial;
   private frostMaterial!: THREE.MeshPhysicalMaterial;
-  private bg = new THREE.Color(0x0b1020);
+  private bg = new THREE.Color(0x162238);
   private activeEnemyIds = new Set<number>();
   private activeProjIds = new Set<number>();
   private activeTowerIds = new Map<string, Set<number>>();
@@ -415,7 +415,7 @@ export class Game {
     // 3. Particles
     this.particles.update(dt);
 
-    // Towers do not have Movable; query Tower + Position directly.
+    // 4. Towers
     for (const set of this.activeTowerIds.values()) set.clear();
     for (const t of world.query(Tower, Position)) {
       const tw = t.get(Tower);
@@ -424,15 +424,12 @@ export class Game {
       const recipe = def.meshRecipe;
       const manager = this.towers.get(recipe);
       if (!manager) continue;
-      // Lazily create the per-recipe set so the first tower of a type doesn't
-      // hit undefined.add() (the map is seeded on first use, not at construction).
       let set = this.activeTowerIds.get(recipe);
       if (!set) {
         set = new Set<number>();
         this.activeTowerIds.set(recipe, set);
       }
       set.add(t.id);
-      // Recoil squash: 1 + recoil * 0.15 gives instant firing feedback.
       const scale = 1 + tw.recoil * 0.15;
       manager.upsert(
         t.id,
@@ -446,6 +443,11 @@ export class Game {
     }
 
     this.updatePlacementIndicators();
+
+    // Gently rotate and hover the goal crystal above its shrine.
+    this.scene.base.rotation.y = this.simTime * 1.4;
+    this.scene.base.position.y = 0.48 + Math.sin(this.simTime * 3) * 0.05;
+    this.scene.update?.(this.simTime);
 
     this.renderer.render(this.threeScene, this.camera.camera);
   }
