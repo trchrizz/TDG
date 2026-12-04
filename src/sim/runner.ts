@@ -4,7 +4,7 @@
 // from requestAnimationFrame. Game speed (1x/2x/3x) simply steps the sim
 // multiple times per render frame for deterministic results.
 import { world } from "./world.ts";
-import { setContext } from "./ctxRef.ts";
+import { getContext, setContext } from "./ctxRef.ts";
 import type { GameContext } from "./context.ts";
 
 const DT = 1 / 60;
@@ -26,6 +26,12 @@ export function startSim(ctx: GameContext, renderFn: () => void) {
 
 function frame() {
   if (!running) return;
+  // Game over: lives are exhausted. Stop stepping but leave the final frame
+  // rendered so the player can see the loss and hit Restart.
+  if (getContext().lives <= 0) {
+    running = false;
+    return;
+  }
   requestAnimationFrame(frame);
   const now = performance.now();
   acc += ((now - last) / 1000) * speed;
@@ -44,6 +50,10 @@ function frame() {
 
 export function setSpeed(s: 1 | 2 | 3) {
   speed = s;
+}
+
+export function stopSim() {
+  running = false;
 }
 
 export function isRunning() {

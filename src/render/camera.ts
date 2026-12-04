@@ -11,6 +11,7 @@ export class CameraController {
   private lastPinch = 0;
 
   onTap?: (e: PointerEvent) => void;
+  onHover?: (e: PointerEvent) => void;
 
   constructor(private domElement: HTMLElement) {
     this.update();
@@ -40,6 +41,7 @@ export class CameraController {
   };
 
   private onPointerMove = (e: PointerEvent) => {
+    this.onHover?.(e);
     if (!this.pointers.has(e.pointerId) || this.pointers.size !== 1) return;
     const dx = e.clientX - this.last.x;
     const dy = e.clientY - this.last.y;

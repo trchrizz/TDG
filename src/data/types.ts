@@ -211,11 +211,14 @@ export const MAPS: Record<string, MapDef> = {
     tiles: /* prettier-ignore */ new Array(16 * 12).fill(0).map((_, i) => {
       const col = i % 16;
       const row = Math.floor(i / 16);
-      // Horizontal corridors at rows 3 and 8, vertical connectors at cols 2 and 13.
+      // Horizontal corridors between the connectors, vertical connectors at cols 2 and 13.
+      // Row 3 runs cols 2->13, row 8 runs cols 13->0 (base). Corridors are clipped so
+      // no brown tiles spill past where the monsters actually turn.
       const onPath =
-        (row === 3 || row === 8) ||
         (col === 2 && row <= 3) ||
-        (col === 13 && row >= 3 && row <= 8);
+        (col === 13 && row >= 3 && row <= 8) ||
+        (row === 3 && col >= 2 && col <= 13) ||
+        (row === 8 && col >= 0 && col <= 13);
       return onPath ? 1 : 0;
     }),
     waypoints: [2, 50, 61, 141, 128],

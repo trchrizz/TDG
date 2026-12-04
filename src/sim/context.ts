@@ -63,13 +63,21 @@ export function buildContext(mapId: string, opts: { gold?: number; lives?: numbe
 export function startWave(ctx: GameContext) {
   ctx.waveIndex++;
   const def = ctx.map.startWave;
+  // Escalate: each wave is 25% larger than the previous one.
+  const scale = 1 + (ctx.waveIndex - 1) * 0.25;
   ctx.waveGroups = def.groups.map((g) => ({
     defId: g.defId,
-    count: g.count,
+    count: Math.round(g.count * scale),
     spacing: g.spacing,
     spawned: 0,
     timer: 0,
   }));
   ctx.waveActive = true;
   ctx.betweenWaves = false;
+}
+
+// Gold awarded when a wave is fully cleared. Grows with the wave index so
+// later waves reward the escalating difficulty.
+export function waveClearBonus(ctx: GameContext): number {
+  return 20 + ctx.waveIndex * 5;
 }

@@ -9,6 +9,7 @@ export interface HUDHandlers {
   onSpeed: (s: 1 | 2 | 3) => void;
   onUpgrade: () => void;
   onSell: () => void;
+  onRestart: () => void;
 }
 
 export class HUD {
@@ -18,6 +19,7 @@ export class HUD {
   private waveEl: HTMLElement;
   private statusEl: HTMLElement;
   private chosenId: string | null = null;
+  private restartEl: HTMLElement;
 
   constructor(private handlers: HUDHandlers) {
     this.root = document.createElement("div");
@@ -30,25 +32,36 @@ export class HUD {
       </div>
       <div id="status"></div>
       <div id="buildbar"></div>
-      <div id="speedcontrols"></div>
+    <div id="speedcontrols"></div>
       <button id="nextwave">Next Wave</button>
+      <button id="restart">Restart</button>
     `;
     document.getElementById("hud")!.appendChild(this.root);
     this.goldEl = this.root.querySelector<HTMLElement>("#gold")!;
     this.livesEl = this.root.querySelector<HTMLElement>("#lives")!;
     this.waveEl = this.root.querySelector<HTMLElement>("#wave")!;
     this.statusEl = this.root.querySelector<HTMLElement>("#status")!;
+    this.restartEl = this.root.querySelector<HTMLElement>("#restart")!;
+    this.restartEl.addEventListener("click", () => this.handlers.onRestart());
 
     this.renderBuildBar();
     this.renderSpeedControls();
     this.root.querySelector<HTMLElement>("#nextwave")!.addEventListener("click", () => this.handlers.onStartWave());
   }
 
-  update(ctx: { gold: number; lives: number; waveIndex: number; betweenWaves: boolean }) {
+  update(ctx: {
+    gold: number;
+    lives: number;
+    waveIndex: number;
+    betweenWaves: boolean;
+    gameOver: boolean;
+  }) {
     this.goldEl.textContent = `Gold: ${ctx.gold}`;
     this.livesEl.textContent = `Lives: ${ctx.lives}`;
     this.waveEl.textContent = `Wave: ${ctx.waveIndex}`;
-    this.root.querySelector<HTMLElement>("#nextwave")!.style.display = ctx.betweenWaves ? "" : "none";
+    const nextWave = this.root.querySelector<HTMLElement>("#nextwave")!;
+    nextWave.style.display = ctx.betweenWaves && !ctx.gameOver ? "" : "none";
+    this.restartEl.style.display = ctx.gameOver ? "" : "none";
   }
 
   setMessage(msg: string) {
