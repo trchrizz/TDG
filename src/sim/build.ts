@@ -86,10 +86,13 @@ export function upgradeTower(ctx: ReturnType<typeof getContext>, tower: any): Pl
 export function sellTower(ctx: ReturnType<typeof getContext>, tower: any): PlacementResult {
   const t = tower.get(Tower);
   const def = TOWER_DEFS[t.defId];
-  // Refund original cost minus upgrade spend, rounded.
+  // Refund original cost plus upgrade spend. Full refund while no wave is in
+  // progress (the pre-wave refund window); once a wave starts the refund drops
+  // to 70% so impulsive sells during combat cost something.
   let refunded = def.cost;
   for (let i = 0; i < t.tier; i++) refunded += def.upgradeTiers?.[i]?.cost ?? 0;
-  refunded = Math.floor(refunded * 0.6);
+  const refundFactor = ctx.betweenWaves ? 1.0 : 0.7;
+  refunded = Math.floor(refunded * refundFactor);
   ctx.gold += refunded;
   ctx.onGoldChange(ctx.gold);
   tower.delete();
