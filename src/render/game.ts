@@ -27,6 +27,9 @@ export class Game {
   private threeScene!: THREE.Scene;
   public camera: CameraController;
   private enemies!: InstancedManager;
+  // Tiny billboard HP bars: dark backing plate + colored fill.
+  private hpBg!: InstancedManager;
+  private hpFg!: InstancedManager;
   // One InstancedMesh per projectile visual: cannon shells, tumbling bombs,
   // sniper bullets, and jagged frost lightning.
   private projectiles!: InstancedManager;
@@ -50,7 +53,29 @@ export class Game {
   private tmpQuat = new THREE.Quaternion();
   private tmpScale = new THREE.Vector3();
   private tmpVec = new THREE.Vector3();
+  private tmpVec2 = new THREE.Vector3();
+  private tmpVec3 = new THREE.Vector3();
   private readonly UP_Y = new THREE.Vector3(0, 1, 0);
+
+  // HP color ramp: green (full) -> yellow -> orange -> red (nearly dead).
+  private readonly hpStops: Array<[number, THREE.Color]> = [
+    [1.0, new THREE.Color(0x3ade5f)],
+    [0.6, new THREE.Color(0xfacc15)],
+    [0.3, new THREE.Color(0xfb923c)],
+    [0.0, new THREE.Color(0xef4444)],
+  ];
+  private hpColor(ratio: number): THREE.Color {
+    const s = this.hpStops;
+    for (let i = 0; i < s.length - 1; i++) {
+      const hi = s[i][0];
+      const lo = s[i + 1][0];
+      if (ratio <= hi && ratio >= lo) {
+        const t = hi === lo ? 0 : (hi - ratio) / (hi - lo);
+        return this.tmpColor.copy(s[i][1]).lerp(s[i + 1][1], t);
+      }
+    }
+    return this.tmpColor.set(0xef4444);
+  }
   private readonly WHITE = new THREE.Color(1, 1, 1);
   private readonly EMPTY_IDS = new Set<number>();
   // Per-tower turret state: smoothed yaw, the direction it last shot in
@@ -74,6 +99,10 @@ export class Game {
   private enemyFlash = new Map<number, number>();
   private simTime = 0;
   private lastFrame = 0;
+  // Life-flame / beacon deterioration tracking (render-side).
+  private maxLives = 20;
+  private prevLives = 20;
+  private flameOut = false;
 
   // Placement indicator: tile highlight + range ring (Milestone 2 item 3).
   private tileMesh!: THREE.Mesh;
@@ -106,12 +135,36 @@ export class Game {
     this.scene = buildScene(map);
     this.threeScene.add(this.scene.root);
     this.camera.focus(map.width / 2, map.height / 2);
+    this.maxLives = Math.max(1, getContext().lives);
+    this.prevLives = this.maxLives;
+    this.flameOut = false;
 
     this.enemies = new InstancedManager(
       sphereGeometry(0.32),
       new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.1 }),
       2048
     );
+    // HP bars: left-anchored unit plane for the fill (scaled by hp ratio),
+    // plain plane for the dark backing. Unlit so the color ramp reads clearly.
+    const hpFillGeo = new THREE.PlaneGeometry(1, 1);
+    hpFillGeo.translate(0.5, 0, 0);
+    this.hpFg = new InstancedManager(
+      hpFillGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      2048
+    );
+    // Unit plane — the world size (0.64 x 0.15) comes from the instance
+    // scale only, matching how the fill plane works. (Baking the size into
+    // the geometry AND scaling would double-shrink the plate.)
+    this.hpBg = new InstancedManager(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ color: 0x0b1020, transparent: true, opacity: 0.85 }),
+      2048
+    );
+    for (const m of [this.hpFg, this.hpBg]) {
+      m.mesh.castShadow = false;
+      m.mesh.receiveShadow = false;
+    }
     // Cannon: dark iron cannonball.
     this.projectiles = new InstancedManager(
       sphereGeometry(0.09),
@@ -251,6 +304,8 @@ export class Game {
     glowManager.mesh.receiveShadow = false;
     this.threeScene.add(
       this.enemies.mesh,
+      this.hpBg.mesh,
+      this.hpFg.mesh,
       this.projectiles.mesh,
       this.bombs.mesh,
       this.tracers.mesh,
@@ -502,6 +557,16 @@ export class Game {
     }
 
     // 1. Enemies
+    // Billboard quaternion for the hp bars + screen-right vector so the fill
+    // drains from the right edge toward the left.
+    const camQ = this.camera.camera.quaternion;
+    const screenRight = this.tmpVec2.set(1, 0, 0).applyQuaternion(camQ);
+    // View direction (away from camera). The dark backing plate is pushed
+    // slightly along it so it sits BEHIND the colored fill — otherwise the
+    // transparent backing renders after the opaque fill (transparent pass)
+    // and at equal depth paints its black over the fill.
+    const camFwd = this.tmpVec3.set(0, 0, -1).applyQuaternion(camQ);
+
     this.activeEnemyIds.clear();
     for (const e of world.query(Enemy, Movable, Position)) {
       if (e.has(Dead)) continue;
@@ -530,6 +595,19 @@ export class Game {
         { x: pos.x, y: 0.35, z },
         this.enemyColor(e, def)
       );
+
+      // Tiny hp bar floating over the head, billboarded to the camera.
+      const hpE = e.get(Health);
+      const ratio = Math.max(0, Math.min(1, hpE.current / Math.max(1, hpE.max)));
+      this.tmpVec.set(pos.x, 0.82, z).addScaledVector(camFwd, 0.015);
+      this.tmpScale.set(0.64, 0.15, 1);
+      this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
+      this.hpBg.place(e.id, this.tmpVec, this.tmpMat4, this.WHITE);
+      // Fill grows from the left edge of the backing plate, right in front.
+      this.tmpVec.addScaledVector(camFwd, -0.015).addScaledVector(screenRight, -0.25);
+      this.tmpScale.set(Math.max(0.0001, 0.5 * ratio), 0.07, 1);
+      this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
+      this.hpFg.place(e.id, this.tmpVec, this.tmpMat4, this.hpColor(ratio));
     }
     this.enemies.syncActive(this.activeEnemyIds);
 
@@ -601,20 +679,20 @@ export class Game {
         switch (meta.visual) {
           case "bomb": {
             // Big fireball: dense hot core + slow rising embers + a thin
-            // shockwave sized to the splash radius.
+            // shockwave (slightly inside the splash radius so it reads tight).
             this.particles.burst(meta.x, 0.4, meta.z, 5, 0.55, 1, 0.5, 0.12, 22);
             this.particles.burst(meta.x, 0.55, meta.z, 2, 0.85, 1, 0.8, 0.4, 10);
             this.rings.spawn(
               meta.x, 0.09, meta.z,
-              Math.max(1, meta.radius), 0.38,
+              Math.max(1, meta.radius) * 0.82, 0.38,
               1, 0.62, 0.25
             );
             break;
           }
           case "frost": {
-            // Ice nova: blue shard spray + wide frost ring + fast inner
+            // Ice nova: big blue shard spray + wide frost ring + fast inner
             // "crack" ring for a layered freeze impact.
-            this.particles.burst(meta.x, 0.45, meta.z, 3.2, 0.4, 0.45, 0.8, 1, 16);
+            this.particles.burst(meta.x, 0.45, meta.z, 3.2, 0.4, 0.45, 0.8, 1, 16, 1.6);
             this.rings.spawn(meta.x, 0.09, meta.z, 1.15, 0.42, 0.45, 0.85, 1);
             this.rings.spawn(meta.x, 0.09, meta.z, 0.5, 0.22, 0.7, 0.95, 1);
             break;
@@ -674,6 +752,49 @@ export class Game {
       // local +Z), smoothed with a max turn rate. After losing the target the
       // turret HOLDS its last firing direction for IDLE_HOLD seconds, then a
       // gentle sway fades in, centered on that direction.
+      // The frost spire is a fixed beacon: its crystal/halo read best from a
+      // single angle, so it never turns.
+      if (recipe === "frost") {
+        this.tmpQuat.identity();
+        this.tmpVec.set(wx, 0.02, wz);
+        this.tmpScale.set(scale, scale, scale);
+        this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+        this.activeTowerEnts.add(t.id);
+
+        const tierBoost0 = 1 + tw.tier * 0.14;
+        this.tmpColor.setRGB(
+          Math.min(1.5, def.color[0] * tierBoost0),
+          Math.min(1.5, def.color[1] * tierBoost0),
+          Math.min(1.5, def.color[2] * tierBoost0)
+        );
+        manager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
+        if (tw.tier > 0) {
+          const key0 = `${recipe}|${tw.tier}`;
+          const tierManager0 = this.towers.get(key0);
+          if (tierManager0) {
+            tierManager0.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.WHITE);
+            track(key0);
+          }
+        }
+        const anchor0 = TOWER_GLOW_ANCHORS[recipe];
+        const glow0 = this.towers.get("glow");
+        if (anchor0 && glow0) {
+          const pulse0 = 0.75 + 0.25 * Math.sin(this.simTime * 3.1 + (t.id % 7));
+          this.tmpVec.set(anchor0[0], anchor0[1] * scale + 0.02, anchor0[2]);
+          const gs0 = pulse0 * (1 + tw.recoil * 1.2);
+          this.tmpScale.set(gs0, gs0, gs0);
+          this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+          this.tmpColor.setRGB(
+            Math.min(2, def.color[0] * 1.6),
+            Math.min(2, def.color[1] * 1.6),
+            Math.min(2, def.color[2] * 1.6)
+          );
+          glow0.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
+          track("glow");
+        }
+        continue;
+      }
+
       const targetEnt = tw.targetId != null ? world.getEntity(tw.targetId) : null;
       const hasTarget = !!(targetEnt && targetEnt.has(Position) && !targetEnt.has(Dead));
       let yaw = this.towerYaw.get(t.id);
@@ -749,8 +870,9 @@ export class Game {
     for (const [key, mgr] of this.towers) {
       mgr.syncActive(this.activeTowerIds.get(key) ?? this.EMPTY_IDS);
     }
-    // Prune turret state for towers that no longer exist (sold/restarted).
-    for (const id of this.towerYaw.keys()) {
+
+    // Prune particle state for towers that no longer exist.
+    for (const id of [...this.towerYaw.keys()]) {
       if (!this.activeTowerEnts.has(id)) {
         this.towerYaw.delete(id);
         this.towerHoldYaw.delete(id);
@@ -758,14 +880,65 @@ export class Game {
       }
     }
 
+    // 4b. Sync hp bars with live enemies.
+    this.hpBg.syncActive(this.activeEnemyIds);
+    this.hpFg.syncActive(this.activeEnemyIds);
+
     this.updatePlacementIndicators();
 
-    // Gently rotate and hover the goal crystal above its shrine.
-    this.scene.base.rotation.y = this.simTime * 1.4;
-    this.scene.base.position.y = 0.48 + Math.sin(this.simTime * 3) * 0.05;
+    // --- Life flame & beacon deterioration -------------------------------
+    // The shrine flame IS the run's lives: it burns bright at full health,
+    // dims + cracks as monsters leak through, and the beacon breaks and the
+    // flame goes out when the last life is lost. Restart relights it.
+    const ctx = getContext();
+    const ratio = Math.max(0, Math.min(1, ctx.lives / this.maxLives));
+    const shrine = this.scene.shrine;
+    const shrinePos = this.scene.base.parent?.position;
 
-    // Occasional floating golden mote around the goal crystal (uses existing pool).
-    if (Math.random() < dt * 4) {
+    // A leak: dark rubble puff at the beacon + crack reveal happens below.
+    if (ctx.lives < this.prevLives && shrinePos) {
+      this.particles.burst(shrinePos.x, 0.5, shrinePos.z, 2.5, 0.4, 0.35, 0.33, 0.38, 8);
+    }
+    this.prevLives = ctx.lives;
+
+    const lit = ratio > 0;
+    const flick = 0.85 + 0.15 * Math.sin(this.simTime * 13) + 0.06 * Math.sin(this.simTime * 29);
+    for (const f of shrine.flames) f.visible = lit;
+    if (lit) {
+      const s = 0.35 + 0.65 * ratio; // flame shrinks as lives drain
+      shrine.flames[0].scale.set(s, s * flick, s);
+      shrine.flames[1].scale.set(s, s * (2 - flick), s);
+    }
+    shrine.light.intensity = lit ? (1.6 + 0.5 * flick) * (0.25 + 0.75 * ratio) : 0;
+
+    const crystalMat = shrine.crystal.material as THREE.MeshStandardMaterial;
+    crystalMat.emissiveIntensity = lit ? 0.25 + 1.15 * ratio : 0;
+
+    // Cracks appear proportionally to damage; at 0 lives the beacon "breaks":
+    // crystal slumps, one last shatter, flame out for good.
+    const cracksOn = Math.ceil((1 - ratio) * shrine.cracks.length);
+    for (let i = 0; i < shrine.cracks.length; i++) {
+      shrine.cracks[i].visible = i < cracksOn;
+    }
+    if (lit) {
+      this.flameOut = false;
+      shrine.crystal.rotation.z = 0;
+      shrine.crystal.position.y = 0.48;
+    } else if (!this.flameOut) {
+      this.flameOut = true;
+      shrine.crystal.rotation.z = 0.5;
+      shrine.crystal.position.y = 0.34;
+      if (shrinePos) {
+        this.particles.burst(shrinePos.x, 0.6, shrinePos.z, 4, 0.8, 0.6, 0.62, 0.7, 24);
+      }
+    }
+
+    // Gently rotate (and hover, while lit) the goal crystal above its shrine.
+    this.scene.base.rotation.y = this.simTime * 1.4;
+    if (lit) this.scene.base.position.y = 0.48 + Math.sin(this.simTime * 3) * 0.05;
+
+    // Occasional floating golden mote around the goal crystal (only while lit).
+    if (lit && Math.random() < dt * 4) {
       const bp = this.scene.base.parent?.position;
       if (bp) {
         const ang = Math.random() * Math.PI * 2;
