@@ -85,6 +85,8 @@ export const Projectile = world.defineComponent<{
   damage: number;
   radius: number;
   kind: "projectile" | "beam" | "aoe";
+  // Render-layer visual: "shell" | "bomb" | "bullet" | "frost".
+  visual: string;
   tracer: boolean; // render as a stretched bolt (sniper/frost) vs a sphere
   status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
 }>("Projectile");

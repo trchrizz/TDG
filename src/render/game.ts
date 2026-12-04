@@ -1,10 +1,10 @@
 import * as THREE from "three";
 import { createRenderer, AnyRenderer } from "./renderer.ts";
 import { buildScene, makeLights, makeFog, type Scene } from "./scene.ts";
-import { applyStudioEnvironment, makeCrystalMaterial } from "./procedural.ts";
+import { applyStudioEnvironment, makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import { CameraController } from "./camera.ts";
-import { InstancedManager, sphereGeometry, tracerGeometry, ParticleManager } from "./batches.ts";
-import { buildTowerMesh } from "./meshes.ts";
+import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry, ParticleManager, RingFX } from "./batches.ts";
+import { buildTowerMesh, buildTierMesh, TOWER_GLOW_ANCHORS } from "./meshes.ts";
 import {
   world,
   Position,
@@ -27,15 +27,41 @@ export class Game {
   private threeScene!: THREE.Scene;
   public camera: CameraController;
   private enemies!: InstancedManager;
+  // One InstancedMesh per projectile visual: cannon shells, tumbling bombs,
+  // sniper bullets, and jagged frost lightning.
   private projectiles!: InstancedManager;
+  private bombs!: InstancedManager;
   private tracers!: InstancedManager;
+  private frostBolts!: InstancedManager;
+  private rings!: RingFX;
   private particles!: ParticleManager;
-  private tracerGeo!: THREE.BufferGeometry;
-  private tracerMat!: THREE.MeshStandardMaterial;
+
   private towers = new Map<string, InstancedManager>();
   private sharedTowerMaterial!: THREE.MeshStandardMaterial;
   private frostMaterial!: THREE.MeshPhysicalMaterial;
+  private tierGoldMaterial!: THREE.MeshStandardMaterial;
+  private tierRadiantMaterial!: THREE.MeshStandardMaterial;
+  private glowMaterial!: THREE.MeshBasicMaterial;
   private bg = new THREE.Color(0x162238);
+  // Reused scratch objects so tower tinting/placement allocates no per-frame
+  // garbage (full TRS placement powers idle turret sway + tier attachments).
+  private tmpColor = new THREE.Color();
+  private tmpMat4 = new THREE.Matrix4();
+  private tmpQuat = new THREE.Quaternion();
+  private tmpScale = new THREE.Vector3();
+  private tmpVec = new THREE.Vector3();
+  private readonly UP_Y = new THREE.Vector3(0, 1, 0);
+  private readonly WHITE = new THREE.Color(1, 1, 1);
+  private readonly EMPTY_IDS = new Set<number>();
+  // Per-tower turret state: smoothed yaw, the direction it last shot in
+  // (idle sway centers on it), and time since it lost its target.
+  private towerYaw = new Map<number, number>();
+  private towerHoldYaw = new Map<number, number>();
+  private towerIdleT = new Map<number, number>();
+  private activeTowerEnts = new Set<number>();
+  // Seconds a turret keeps its last firing direction before idling.
+  private static readonly IDLE_HOLD = 2.5;
+  private static readonly TURN_RATE = 9; // rad/s max turret turn speed
   private activeEnemyIds = new Set<number>();
   private activeProjIds = new Set<number>();
   private activeTowerIds = new Map<string, Set<number>>();
@@ -44,7 +70,7 @@ export class Game {
   // detect enemy deaths and projectile impacts to spawn particle bursts.
   private prevEnemyMeta = new Map<number, { x: number; z: number; r: number; g: number; b: number }>();
   private prevEnemyHealth = new Map<number, number>();
-  private prevProjMeta = new Map<number, { x: number; z: number; isSlow: boolean }>();
+  private prevProjMeta = new Map<number, { x: number; z: number; visual: string; radius: number }>();
   private enemyFlash = new Map<number, number>();
   private simTime = 0;
   private lastFrame = 0;
@@ -86,48 +112,105 @@ export class Game {
       new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.1 }),
       2048
     );
+    // Cannon: dark iron cannonball.
     this.projectiles = new InstancedManager(
-      sphereGeometry(0.12),
+      sphereGeometry(0.09),
       new THREE.MeshStandardMaterial({
-        emissive: 0xffdd88,
-        emissiveIntensity: 1.2,
-        roughness: 0.4,
+        color: 0x4a4e57,
+        metalness: 0.85,
+        roughness: 0.35,
       }),
-      2048
+      1024
     );
-    // Pooled burst particles: 1 draw call for all impacts/deaths.
-    this.particles = new ParticleManager(
-      new THREE.TetrahedronGeometry(0.09, 0),
+    // Bomber: round black-powder bomb with fuse + ember (vertex-colored).
+    this.bombs = new InstancedManager(
+      bombGeometry(),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.4 }),
+      1024
+    );
+    // Sniper: slim fast bullet bolt, additive white-gold.
+    this.tracers = new InstancedManager(
+      bulletGeometry(0.5),
       new THREE.MeshStandardMaterial({
-        emissive: 0xffcc66,
-        emissiveIntensity: 1.0,
-        roughness: 0.5,
+        emissive: 0xfff2cc,
+        emissiveIntensity: 1.6,
+        color: 0xffffff,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+      }),
+      512
+    );
+    this.tracers.mesh.frustumCulled = false;
+    this.tracers.mesh.castShadow = false;
+    // Frost: jagged icy-blue lightning, additive + flickering brightness.
+    this.frostBolts = new InstancedManager(
+      frostBoltGeometry(0.6),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+      512
+    );
+    this.frostBolts.mesh.frustumCulled = false;
+    this.frostBolts.mesh.castShadow = false;
+    // Pooled burst particles: 1 draw call for all impacts/deaths. Unlit
+    // additive material so the per-instance color IS the effect color (fire
+    // stays orange, frost stays blue) and sparks glow against the terrain.
+    this.particles = new ParticleManager(
+      new THREE.TetrahedronGeometry(0.13, 0),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
       }),
       1024
     );
     this.particles.mesh.castShadow = false;
-    // Tapered bolt geometry + additive material for tracer projectiles.
-    this.tracerGeo = tracerGeometry(0.6);
-    this.tracerMat = new THREE.MeshStandardMaterial({
-      emissive: 0xffffff,
-      emissiveIntensity: 1.4,
-      color: 0xffffff,
-      blending: THREE.AdditiveBlending,
-      transparent: true,
-      depthWrite: false,
-    });
-    this.tracers = new InstancedManager(this.tracerGeo, this.tracerMat, 512);
-    this.tracers.mesh.frustumCulled = false;
-    this.tracers.mesh.castShadow = false;
-    // One InstancedMesh per tower recipe, sharing a single material so all
-    // four tower types render in 4 draw calls total (vertex colors per instance).
+    // Expanding shockwave rings for explosions / frost nova / shell thumps.
+    this.rings = new RingFX(32);
+    // One InstancedMesh per tower recipe,
+    // four tower types render in 4 draw calls total. Vertex colors bake the
+    // stone/metal/trim detail; per-instance colors apply the faction tint on
+    // top. Flat shading + a bump map keep the faceted look crisp.
     this.sharedTowerMaterial = new THREE.MeshStandardMaterial({
-      roughness: 0.65,
-      metalness: 0.15,
+      vertexColors: true,
+      roughness: 0.6,
+      metalness: 0.18,
+      flatShading: true,
+      envMapIntensity: 1.1,
+      bumpMap: makeNoiseTexture(128, 22, 2),
+      bumpScale: 0.008,
     });
     // Frost towers get a mobile-safe glazed-crystal material (clearcoat +
     // iridescence, no multi-pass transmission cost).
     this.frostMaterial = makeCrystalMaterial(0x9ad4ff);
+    this.frostMaterial.vertexColors = true;
+    this.frostMaterial.flatShading = true;
+    // Tier attachments: Lv2 reads as warm polished GOLD, Lv3 as emissive
+    // RADIANT platinum so max-level towers visibly glow.
+    this.tierGoldMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      metalness: 0.85,
+      roughness: 0.32,
+      flatShading: true,
+      envMapIntensity: 1.4,
+    });
+    this.tierRadiantMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      metalness: 0.65,
+      roughness: 0.28,
+      flatShading: true,
+      envMapIntensity: 1.2,
+      emissive: 0xff5a1f,
+      emissiveIntensity: 0.45,
+    });
+    // Manager keys: "cannon" (base), "cannon|1", "cannon|2" (tier parts),
+    // and "glow" (one shared additive orb mesh for every tower's muzzle glow).
     for (const recipe of ["cannon", "sniper", "bomber", "frost"]) {
       this.towers.set(
         recipe,
@@ -137,12 +220,43 @@ export class Game {
           256
         )
       );
+      for (let tier = 1; tier <= 2; tier++) {
+        const geo = buildTierMesh(recipe, tier);
+        if (!geo) continue;
+        this.towers.set(
+          `${recipe}|${tier}`,
+          new InstancedManager(
+            geo,
+            tier === 1 ? this.tierGoldMaterial : this.tierRadiantMaterial,
+            256
+          )
+        );
+      }
     }
+    // Pulsing muzzle/core glow: additive unlit orbs, tinted per tower def
+    // color, flaring on recoil. Single draw call for all towers.
+    this.glowMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.towers.set(
+      "glow",
+      new InstancedManager(new THREE.IcosahedronGeometry(0.085, 1), this.glowMaterial, 256)
+    );
+    const glowManager = this.towers.get("glow")!;
+    glowManager.mesh.castShadow = false;
+    glowManager.mesh.receiveShadow = false;
     this.threeScene.add(
       this.enemies.mesh,
       this.projectiles.mesh,
+      this.bombs.mesh,
       this.tracers.mesh,
+      this.frostBolts.mesh,
       this.particles.mesh,
+      this.rings.mesh,
       ...[...this.towers.values()].map((m) => m.mesh)
     );
 
@@ -220,6 +334,32 @@ export class Game {
     this.selectedRange = 0;
   }
 
+  // Smoothly rotate `yaw` toward `desired` along the shortest arc, at most
+  // `maxStep` radians this call.
+  private turnToward(yaw: number, desired: number, maxStep: number): number {
+    let d = desired - yaw;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    return yaw + Math.max(-maxStep, Math.min(maxStep, d));
+  }
+
+  // Upgrade feedback: golden sparkle burst on the tile + a floating "+1"
+  // label that rises and fades (CSS animation; removed when it ends).
+  spawnLevelPop(col: number, row: number) {
+    this.particles.burst(col + 0.5, 0.7, row + 0.5, 2.8, 0.7, 1.0, 0.85, 0.35);
+    const hud = document.getElementById("hud");
+    if (!hud) return;
+    const el = document.createElement("div");
+    el.className = "tierpop";
+    el.textContent = "+1";
+    this.tmpVec.set(col + 0.5, 1.1, row + 0.5).project(this.camera.camera);
+    const cw = this.canvas.clientWidth || window.innerWidth;
+    const ch = this.canvas.clientHeight || window.innerHeight;
+    el.style.setProperty("--tx", `${((this.tmpVec.x * 0.5 + 0.5) * cw).toFixed(1)}px`);
+    el.style.setProperty("--ty", `${((-this.tmpVec.y * 0.5 + 0.5) * ch).toFixed(1)}px`);
+    hud.appendChild(el);
+    setTimeout(() => el.remove(), 1050);
+  }
+
   private updatePlacementIndicators() {
     // Tile highlight follows the hover tile.
     if (this.hoverCol >= 0) {
@@ -257,6 +397,21 @@ export class Game {
       const r = Math.max(0.5, range);
       this.rangeRing.scale.set(r, r, r);
     }
+
+    // Floating upgrade/sell panel: pin it above the selected tower by
+    // projecting its world position to screen space every frame, so it tracks
+    // the tower while the camera pans/zooms. (Preact toggles its content.)
+    const el = document.getElementById("floatpanel");
+    if (el && this.selectedCol >= 0) {
+      this.tmpVec
+        .set(this.selectedCol + 0.5, 1.25, this.selectedRow + 0.5)
+        .project(this.camera.camera);
+      const cw = this.canvas.clientWidth || window.innerWidth;
+      const ch = this.canvas.clientHeight || window.innerHeight;
+      const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
+      const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch;
+      el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -100%)`;
+    }
   }
 
   private bindResize() {
@@ -290,30 +445,46 @@ export class Game {
     return color;
   }
 
-  // Render a tracer projectile as a stretched, velocity-oriented bolt.
-  private renderTracer(id: number, pos: { x: number; y: number; z?: number }, vel: { dx: number; dy: number }) {
-    const dir = new THREE.Vector3(vel.dx, 0, vel.dy);
+  // Render a velocity-oriented bolt (sniper bullet / frost lightning) in the
+  // given manager. `flicker` adds a high-frequency brightness/stiffness
+  // shimmer for the frost arc; bolts stretch with speed.
+  private renderBolt(
+    mgr: InstancedManager,
+    id: number,
+    pos: { x: number; z: number },
+    vel: { dx: number; dy: number },
+    y: number,
+    r: number, g: number, b: number,
+    flicker = false
+  ) {
+    const dir = this.tmpVec.set(vel.dx, 0, vel.dy);
     const speed = dir.length();
-    const pos3 = new THREE.Vector3(pos.x, 0.45, pos.z ?? pos.y);
-    if (speed < 1e-4) {
-      this.tracers.place(id, pos3, new THREE.Matrix4().compose(pos3, new THREE.Quaternion(), new THREE.Vector3(1, 0.25, 1)), new THREE.Color(1, 0.9, 0.6));
-      return;
+    const pos3 = new THREE.Vector3(pos.x, y, pos.z);
+    let q = this.tmpQuat.identity();
+    let boltLen = 0.35;
+    if (speed > 1e-4) {
+      dir.normalize();
+      const axis = new THREE.Vector3().crossVectors(this.UP_Y, dir);
+      if (axis.lengthSq() > 1e-6) {
+        axis.normalize();
+        q = new THREE.Quaternion().setFromAxisAngle(
+          axis,
+          Math.acos(Math.max(-1, Math.min(1, this.UP_Y.dot(dir))))
+        );
+      }
+      boltLen = Math.min(1.0, Math.max(0.3, speed * 0.06));
     }
-    dir.normalize();
-    const up = new THREE.Vector3(0, 1, 0);
-    const axis = new THREE.Vector3().crossVectors(up, dir);
-    let q = new THREE.Quaternion();
-    if (axis.lengthSq() > 1e-6) {
-      axis.normalize();
-      q.setFromAxisAngle(axis, Math.acos(Math.max(-1, Math.min(1, up.dot(dir)))));
+    // Frost arcs shimmer: brightness + girth jitter every few frames.
+    let thick = 1;
+    let bright = 1;
+    if (flicker) {
+      const f = Math.sin(this.simTime * 41 + id * 3.7) * 0.5 + 0.5;
+      thick = 0.75 + f * 0.5;
+      bright = 0.7 + f * 0.6;
     }
-    const boltLen = Math.min(1.0, Math.max(0.3, speed * 0.06));
-    this.tracers.place(
-      id,
-      pos3,
-      new THREE.Matrix4().compose(pos3, q, new THREE.Vector3(1, boltLen, 1)),
-      new THREE.Color(1, 0.9, 0.6)
-    );
+    this.tmpScale.set(thick, boltLen, thick);
+    this.tmpMat4.compose(pos3, q, this.tmpScale);
+    mgr.place(id, pos3, this.tmpMat4, this.tmpColor.setRGB(r * bright, g * bright, b * bright));
   }
 
   renderFrame() {
@@ -372,7 +543,9 @@ export class Game {
       }
     }
 
-    // 2. Projectiles & Tracers
+    // 2. Projectiles — each tower's payload gets its own visual:
+    // cannon = iron shell, bomber = tumbling bomb, sniper = bullet bolt,
+    // frost = flickering icy lightning.
     this.activeProjIds.clear();
     for (const p of world.query(Projectile, Movable, Position)) {
       this.activeProjIds.add(p.id);
@@ -384,39 +557,94 @@ export class Game {
       this.prevProjMeta.set(p.id, {
         x: pos.x,
         z,
-        isSlow: proj.status?.kind === "slow",
+        visual: proj.visual,
+        radius: proj.radius,
       });
 
-      if (proj.tracer) {
-        this.renderTracer(p.id, pos, vel);
-      } else {
-        this.projectiles.upsert(
-          p.id,
-          { x: pos.x, y: 0.45, z },
-          new THREE.Color(1, 0.9, 0.6)
-        );
+      switch (proj.visual) {
+        case "bomb": {
+          // Tumble through the air: yaw spin + rocking roll, fuse spark up.
+          const spin = this.simTime * 6 + p.id;
+          this.tmpQuat.setFromAxisAngle(this.UP_Y, spin);
+          const qz = new THREE.Quaternion().setFromAxisAngle(
+            new THREE.Vector3(0, 0, 1),
+            Math.sin(spin * 0.7) * 0.9
+          );
+          this.tmpQuat.premultiply(qz);
+          this.tmpScale.set(1, 1, 1);
+          this.tmpVec.set(pos.x, 0.5, z);
+          this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+          this.bombs.place(p.id, this.tmpVec, this.tmpMat4, this.WHITE);
+          break;
+        }
+        case "bullet":
+          this.renderBolt(this.tracers, p.id, { x: pos.x, z }, vel, 0.45, 1, 0.95, 0.75);
+          break;
+        case "frost":
+          this.renderBolt(this.frostBolts, p.id, { x: pos.x, z }, vel, 0.55, 0.55, 0.85, 1, true);
+          break;
+        default:
+          // Cannon shell: dark iron ball on a flat arc height.
+          this.projectiles.upsert(p.id, { x: pos.x, y: 0.45, z }, this.WHITE);
+          break;
       }
     }
     this.projectiles.syncActive(this.activeProjIds);
+    this.bombs.syncActive(this.activeProjIds);
     this.tracers.syncActive(this.activeProjIds);
+    this.frostBolts.syncActive(this.activeProjIds);
 
-    // Spawn impact burst when a projectile disappears from the active set.
+    // Impact VFX when a projectile disappears from the active set — each
+    // tower's payload gets its own signature hit effect.
     for (const [id, meta] of this.prevProjMeta) {
       if (!this.activeProjIds.has(id)) {
-        if (meta.isSlow) {
-          this.particles.burst(meta.x, 0.45, meta.z, 2.5, 0.25, 0.45, 0.85, 1.0);
-        } else {
-          this.particles.burst(meta.x, 0.45, meta.z, 2.5, 0.25, 1, 0.9, 0.6);
+        switch (meta.visual) {
+          case "bomb": {
+            // Big fireball: dense hot core + slow rising embers + a thin
+            // shockwave sized to the splash radius.
+            this.particles.burst(meta.x, 0.4, meta.z, 5, 0.55, 1, 0.5, 0.12, 22);
+            this.particles.burst(meta.x, 0.55, meta.z, 2, 0.85, 1, 0.8, 0.4, 10);
+            this.rings.spawn(
+              meta.x, 0.09, meta.z,
+              Math.max(1, meta.radius), 0.38,
+              1, 0.62, 0.25
+            );
+            break;
+          }
+          case "frost": {
+            // Ice nova: blue shard spray + wide frost ring + fast inner
+            // "crack" ring for a layered freeze impact.
+            this.particles.burst(meta.x, 0.45, meta.z, 3.2, 0.4, 0.45, 0.8, 1, 16);
+            this.rings.spawn(meta.x, 0.09, meta.z, 1.15, 0.42, 0.45, 0.85, 1);
+            this.rings.spawn(meta.x, 0.09, meta.z, 0.5, 0.22, 0.7, 0.95, 1);
+            break;
+          }
+          case "bullet": {
+            // Crack: tiny fast spark puff, no ring.
+            this.particles.burst(meta.x, 0.45, meta.z, 2.2, 0.18, 1, 0.95, 0.7, 6);
+            break;
+          }
+          default: {
+            // Cannon thump: dust cloud + a few sparks + thin ground ring.
+            this.particles.burst(meta.x, 0.35, meta.z, 1.8, 0.5, 0.72, 0.66, 0.58, 10);
+            this.particles.burst(meta.x, 0.4, meta.z, 3, 0.22, 1, 0.72, 0.3, 5);
+            this.rings.spawn(meta.x, 0.09, meta.z, 0.7, 0.22, 0.95, 0.88, 0.75);
+            break;
+          }
         }
         this.prevProjMeta.delete(id);
       }
     }
 
-    // 3. Particles
+    // 3. Particles & shockwaves
     this.particles.update(dt);
+    this.rings.update(dt);
 
-    // 4. Towers
+    // 4. Towers (base mesh + tier attachments + muzzle glow).
+    // Every part of a tower shares one TRS matrix so attachments stay glued
+    // through idle sway and recoil squash.
     for (const set of this.activeTowerIds.values()) set.clear();
+    this.activeTowerEnts.clear();
     for (const t of world.query(Tower, Position)) {
       const tw = t.get(Tower);
       const pos = t.get(Position);
@@ -424,22 +652,110 @@ export class Game {
       const recipe = def.meshRecipe;
       const manager = this.towers.get(recipe);
       if (!manager) continue;
-      let set = this.activeTowerIds.get(recipe);
-      if (!set) {
-        set = new Set<number>();
-        this.activeTowerIds.set(recipe, set);
+
+      const track = (key: string) => {
+        let set = this.activeTowerIds.get(key);
+        if (!set) {
+          set = new Set<number>();
+          this.activeTowerIds.set(key, set);
+        }
+        set.add(t.id);
+      };
+      track(recipe);
+
+      const wx = pos.x;
+      const wz = pos.z ?? pos.y;
+
+      // Scale combines a slight upgrade growth + firing recoil squash.
+      const tierScale = 1 + tw.tier * 0.06;
+      const scale = tierScale + tw.recoil * 0.15;
+
+      // Aim: swing the turret toward the current target (barrels point along
+      // local +Z), smoothed with a max turn rate. After losing the target the
+      // turret HOLDS its last firing direction for IDLE_HOLD seconds, then a
+      // gentle sway fades in, centered on that direction.
+      const targetEnt = tw.targetId != null ? world.getEntity(tw.targetId) : null;
+      const hasTarget = !!(targetEnt && targetEnt.has(Position) && !targetEnt.has(Dead));
+      let yaw = this.towerYaw.get(t.id);
+      if (hasTarget) {
+        const tp = targetEnt!.get(Position);
+        const desiredYaw = Math.atan2(tp.x - wx, (tp.z ?? tp.y) - wz);
+        if (yaw === undefined) yaw = desiredYaw;
+        yaw = this.turnToward(yaw, desiredYaw, Game.TURN_RATE * dt);
+        this.towerHoldYaw.set(t.id, yaw);
+        this.towerIdleT.set(t.id, 0);
+      } else {
+        const idle = (this.towerIdleT.get(t.id) ?? 0) + dt;
+        this.towerIdleT.set(t.id, idle);
+        const base = this.towerHoldYaw.get(t.id) ?? 0;
+        // Sway amplitude ramps in smoothly after the idle hold delay.
+        const ramp = Math.min(1, Math.max(0, (idle - Game.IDLE_HOLD) / 0.8));
+        const desiredYaw = base + Math.sin(this.simTime * 1.25 + (t.id % 10) * 0.73) * 0.13 * ramp;
+        yaw = yaw === undefined ? desiredYaw : this.turnToward(yaw, desiredYaw, Game.TURN_RATE * dt);
+        this.towerHoldYaw.set(t.id, base);
       }
-      set.add(t.id);
-      const scale = 1 + tw.recoil * 0.15;
-      manager.upsert(
-        t.id,
-        { x: pos.x, y: 0.35, z: pos.z ?? pos.y },
-        new THREE.Color(def.color[0], def.color[1], def.color[2]),
-        scale
+      this.towerYaw.set(t.id, yaw);
+      this.tmpQuat.setFromAxisAngle(this.UP_Y, yaw);
+      this.tmpVec.set(wx, 0.02, wz);
+      this.tmpScale.set(scale, scale, scale);
+      this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+      this.activeTowerEnts.add(t.id);
+
+      // Brighten tint slightly for each upgrade tier.
+      const tierBoost = 1 + tw.tier * 0.14;
+      this.tmpColor.setRGB(
+        Math.min(1.5, def.color[0] * tierBoost),
+        Math.min(1.5, def.color[1] * tierBoost),
+        Math.min(1.5, def.color[2] * tierBoost)
       );
+      manager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
+
+      // Tier attachments (Lv2 gold / Lv3 radiant), same transform.
+      if (tw.tier > 0) {
+        const key = `${recipe}|${tw.tier}`;
+        const tierManager = this.towers.get(key);
+        if (tierManager) {
+          tierManager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.WHITE);
+          track(key);
+        }
+      }
+
+      // Pulsing muzzle glow, flaring with recoil. Anchor is in tower-local
+      // space, so sway-rotate and scale it like every other part.
+      const anchor = TOWER_GLOW_ANCHORS[recipe];
+      const glowManager = this.towers.get("glow");
+      if (anchor && glowManager) {
+        const pulse = 0.75 + 0.25 * Math.sin(this.simTime * 3.1 + (t.id % 7));
+        const flare = 1 + tw.recoil * 1.6;
+        this.tmpVec
+          .set(anchor[0], anchor[1], anchor[2])
+          .applyQuaternion(this.tmpQuat)
+          .multiplyScalar(scale);
+        this.tmpVec.x += wx;
+        this.tmpVec.y += 0.02;
+        this.tmpVec.z += wz;
+        const gs = pulse * (1 + tw.recoil * 1.2);
+        this.tmpScale.set(gs, gs, gs);
+        this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+        this.tmpColor.setRGB(
+          Math.min(2, def.color[0] * 1.6 * flare),
+          Math.min(2, def.color[1] * 1.6 * flare),
+          Math.min(2, def.color[2] * 1.6 * flare)
+        );
+        glowManager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
+        track("glow");
+      }
     }
-    for (const [recipe, set] of this.activeTowerIds) {
-      this.towers.get(recipe)!.syncActive(set);
+    for (const [key, mgr] of this.towers) {
+      mgr.syncActive(this.activeTowerIds.get(key) ?? this.EMPTY_IDS);
+    }
+    // Prune turret state for towers that no longer exist (sold/restarted).
+    for (const id of this.towerYaw.keys()) {
+      if (!this.activeTowerEnts.has(id)) {
+        this.towerYaw.delete(id);
+        this.towerHoldYaw.delete(id);
+        this.towerIdleT.delete(id);
+      }
     }
 
     this.updatePlacementIndicators();
@@ -447,6 +763,28 @@ export class Game {
     // Gently rotate and hover the goal crystal above its shrine.
     this.scene.base.rotation.y = this.simTime * 1.4;
     this.scene.base.position.y = 0.48 + Math.sin(this.simTime * 3) * 0.05;
+
+    // Occasional floating golden mote around the goal crystal (uses existing pool).
+    if (Math.random() < dt * 4) {
+      const bp = this.scene.base.parent?.position;
+      if (bp) {
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 0.15 + Math.random() * 0.25;
+        this.particles.spawn(
+          bp.x + Math.cos(ang) * rad,
+          0.35,
+          bp.z + Math.sin(ang) * rad,
+          0,
+          0.65,
+          0,
+          0.7,
+          1.0,
+          0.85,
+          0.3
+        );
+      }
+    }
+
     this.scene.update?.(this.simTime);
 
     this.renderer.render(this.threeScene, this.camera.camera);

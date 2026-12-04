@@ -7,8 +7,8 @@ function makeRng(seed = 701) {
   return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
 }
 
-// Exported so scene.ts can build interior pine trees and boulders with the
-// same vertex-colored, merge-friendly geometry pipeline.
+// Exported so scene.ts and river.ts can build vertex-colored, merge-friendly
+// geometry with zero textures.
 export function colorizeGeometry(
   geo: THREE.BufferGeometry,
   colorAt: (x: number, y: number, z: number) => THREE.Color
@@ -33,40 +33,48 @@ function makePeak(
   radius: number,
   height: number,
   radialSegs: number,
-  rand: () => number
+  rand: () => number,
+  snowLineY = 2.05
 ): THREE.BufferGeometry {
-  const cone = new THREE.ConeGeometry(radius, height, radialSegs, 4);
+  const cone = new THREE.ConeGeometry(radius, height, radialSegs, 5);
   const pos = cone.attributes.position;
-  // Give each radial angle a consistent ridge/valley multiplier so ridges run top-to-bottom.
-  const ridgeWeights = Array.from({ length: radialSegs }, () => 0.72 + rand() * 0.52);
+  const ridgeWeights = Array.from({ length: radialSegs }, () => 0.78 + rand() * 0.42);
+  const snowPhase = rand() * Math.PI * 2;
 
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    const hNorm = (y + height * 0.5) / height; // 0 at base, 1 at tip
+    const hNorm = (y + height * 0.5) / height;
     if (hNorm < 0.96) {
       const angle = Math.atan2(z, x);
       const sector = Math.floor(((angle + Math.PI) / (Math.PI * 2)) * radialSegs) % radialSegs;
       const ridge = ridgeWeights[sector];
-      const jitter = 0.9 + rand() * 0.2;
+      const jitter = 0.92 + rand() * 0.16;
       pos.setX(i, x * ridge * jitter);
       pos.setZ(i, z * ridge * jitter);
     }
   }
   cone.translate(0, height * 0.5, 0);
 
-  const cBase = new THREE.Color(0x3a4356);
+  const cBase = new THREE.Color(0x364052);
   const cRock = new THREE.Color(0x647087);
-  const cSnow = new THREE.Color(0xf1f5f9);
+  const cSnowEdge = new THREE.Color(0xdbeafe);
+  const cSnow = new THREE.Color(0xf8fafc);
   const tmp = new THREE.Color();
 
-  return colorizeGeometry(cone, (_x, y) => {
-    const t = Math.max(0, Math.min(1, y / Math.max(0.1, height)));
-    if (t < 0.62) {
-      tmp.lerpColors(cBase, cRock, t / 0.62);
+  return colorizeGeometry(cone, (x, y, z) => {
+    const angle = Math.atan2(z, x);
+    const localSnowStart = snowLineY + Math.sin(angle * 3 + snowPhase) * 0.18;
+    const rockEnd = Math.min(localSnowStart, height * 0.65);
+
+    if (y < rockEnd) {
+      tmp.lerpColors(cBase, cRock, Math.max(0, y / Math.max(0.1, rockEnd)));
+    } else if (y < localSnowStart) {
+      tmp.copy(cRock);
     } else {
-      tmp.lerpColors(cRock, cSnow, (t - 0.62) / 0.38);
+      const snowT = Math.min(1, (y - localSnowStart) / 0.5);
+      tmp.lerpColors(cSnowEdge, cSnow, snowT);
     }
     return tmp;
   });
@@ -105,7 +113,7 @@ export function buildBackMountainsAndCave(
   const h = map.height;
   const rand = makeRng(4242);
 
-  // Spawn & base coordinates so mountains frame both without overlapping them.
+  // Spawn & base coordinates so front mountains frame both without overlapping them.
   const wp0 = map.waypoints[0];
   const wp1 = map.waypoints[1] ?? wp0;
   const spawnX = (wp0 % w) + 0.5;
@@ -130,55 +138,132 @@ export function buildBackMountainsAndCave(
     caveZ = spawnZ - Math.sign(dirZ || 1) * 0.25;
   }
 
-  // 1. Clustered mountain massifs along North (z < 0) and West (x < 0) rims.
-  //    Interior pine trees are spawned by scene.ts on buildable grass tiles.
   const mountainParts: THREE.BufferGeometry[] = [];
+  const cShelfTop = new THREE.Color(0x334155);
+  const cShelfBot = new THREE.Color(0x1e293b);
 
-  const addMassif = (cx: number, cz: number, mainR: number, mainH: number) => {
-    if (Math.hypot(cx - spawnX, cz - spawnZ) < 1.65) return;
-    if (Math.hypot(cx - baseX, cz - baseZ) < 1.35) return;
-    // Keep a clearing where the river exits the North rim so peaks don't plug the spring.
-    if (riverColsAtNorth) {
-      for (const rCol of riverColsAtNorth) {
-        if (Math.hypot(cx - (rCol + 0.5), cz - 0) < 1.35) return;
+  // Rocky cliff shelf flush with x = 0 and z = 0 supporting both mountain tiers.
+  const northShelf = new THREE.BoxGeometry(w + 4.6, 0.9, 4.1);
+  northShelf.translate(w / 2 - 2.05, -0.46, -2.05);
+  mountainParts.push(colorizeGeometry(northShelf, (_x, y) => (y > -0.35 ? cShelfTop : cShelfBot)));
+
+  const westShelf = new THREE.BoxGeometry(4.1, 0.9, h + 0.6);
+  westShelf.translate(-2.05, -0.46, h / 2 - 0.3);
+  mountainParts.push(colorizeGeometry(westShelf, (_x, y) => (y > -0.35 ? cShelfTop : cShelfBot)));
+
+  // Distance from a point (x, z) outside the board to the playable [0..w] x [0..h] rect.
+  const distToBoard = (x: number, z: number): number => {
+    const dx = x < 0 ? -x : x > w ? x - w : 0;
+    const dz = z < 0 ? -z : z > h ? z - h : 0;
+    return Math.hypot(dx, dz);
+  };
+
+  // Max radial bulge of makePeak is ~1.22 * radius; allow up to 0.5 units (half a tile)
+  // overlap onto the outer edge so mountains seat firmly onto the board border.
+  const MAX_EDGE_OVERLAP = 0.5;
+  const isWithinEdgeOverlap = (x: number, z: number, radius: number): boolean => {
+    const maxFootprint = radius * 1.22;
+    return distToBoard(x, z) >= maxFootprint - MAX_EDGE_OVERLAP;
+  };
+
+  const addMassif = (
+    cx: number,
+    cz: number,
+    mainR: number,
+    mainH: number,
+    checkFrontClearings: boolean
+  ) => {
+    if (!isWithinEdgeOverlap(cx, cz, mainR)) return;
+
+    if (checkFrontClearings) {
+      if (Math.hypot(cx - spawnX, cz - spawnZ) < 1.65) return;
+      if (Math.hypot(cx - baseX, cz - baseZ) < 1.45) return;
+      if (riverColsAtNorth) {
+        for (const rCol of riverColsAtNorth) {
+          if (Math.hypot(cx - (rCol + 0.5), cz - 0) < 1.45) return;
+        }
       }
     }
 
-    // Primary peak
-    const main = makePeak(mainR, mainH, 7, rand);
+    const main = makePeak(mainR, mainH, 8, rand, 2.05);
     main.rotateY(rand() * Math.PI * 2);
     main.translate(cx, -0.05, cz);
     mountainParts.push(main);
 
-    // 2 overlapping secondary shoulder peaks for broad massif silhouettes
+    // 2 wide overlapping shoulder peaks (also capped at 0.5 tile edge overlap)
     for (let s = 0; s < 2; s++) {
       const ang = rand() * Math.PI * 2;
-      const dist = mainR * (0.45 + rand() * 0.35);
+      const dist = mainR * (0.4 + rand() * 0.25);
       const sx = cx + Math.cos(ang) * dist;
       const sz = cz + Math.sin(ang) * dist;
-      if (Math.hypot(sx - spawnX, sz - spawnZ) < 1.55) continue;
-      if (Math.hypot(sx - baseX, sz - baseZ) < 1.25) continue;
+      const subR = mainR * (0.65 + rand() * 0.16);
 
-      const sub = makePeak(mainR * (0.55 + rand() * 0.2), mainH * (0.45 + rand() * 0.25), 6, rand);
+      if (!isWithinEdgeOverlap(sx, sz, subR)) continue;
+      if (checkFrontClearings) {
+        if (Math.hypot(sx - spawnX, sz - spawnZ) < 1.55) continue;
+        if (Math.hypot(sx - baseX, sz - baseZ) < 1.35) continue;
+      }
+
+      const sub = makePeak(subR, mainH * (0.55 + rand() * 0.2), 7, rand, 2.05);
       sub.rotateY(rand() * Math.PI * 2);
       sub.translate(sx, -0.05, sz);
       mountainParts.push(sub);
     }
   };
 
-  // North ridge clusters
-  for (let x = -0.7; x <= w + 0.3; x += 1.65) {
-    addMassif(x + (rand() - 0.5) * 0.4, -0.65 + (rand() - 0.5) * 0.25, 1.35 + rand() * 0.45, 2.2 + rand() * 1.8);
+  // Front North foothills (~0.35–0.45 tile overlap onto the North edge)
+  for (let x = -0.9; x <= w + 0.1; x += 1.45) {
+    const r = 1.1 + rand() * 0.25;
+    addMassif(
+      x + (rand() - 0.5) * 0.3,
+      -(r * 1.22 - 0.42) - rand() * 0.1,
+      r,
+      1.65 + rand() * 0.85,
+      true
+    );
   }
-  // West ridge clusters
-  for (let z = 0.6; z <= h + 0.3; z += 1.65) {
-    addMassif(-0.65 + (rand() - 0.5) * 0.25, z + (rand() - 0.5) * 0.4, 1.35 + rand() * 0.45, 2.2 + rand() * 1.8);
+  // Front West foothills (~0.35–0.45 tile overlap onto the West edge)
+  for (let z = 0.7; z <= h + 0.1; z += 1.45) {
+    const r = 1.1 + rand() * 0.25;
+    addMassif(
+      -(r * 1.22 - 0.42) - rand() * 0.1,
+      z + (rand() - 0.5) * 0.3,
+      r,
+      1.65 + rand() * 0.85,
+      true
+    );
   }
 
-  // Gatekeeper peaks flanking the cave entrance without blocking the road
+  // Back North higher snow-capped range nested right behind the front foothills
+  for (let x = -2.0; x <= w - 0.2; x += 1.75) {
+    const r = 1.85 + rand() * 0.35;
+    addMassif(
+      x + (rand() - 0.5) * 0.35,
+      -(r * 1.22 - 0.12) - rand() * 0.18,
+      r,
+      3.3 + rand() * 1.35,
+      false
+    );
+  }
+  // Back West higher snow-capped range
+  for (let z = -0.2; z <= h - 0.2; z += 1.75) {
+    const r = 1.85 + rand() * 0.35;
+    addMassif(
+      -(r * 1.22 - 0.12) - rand() * 0.18,
+      z + (rand() - 0.5) * 0.35,
+      r,
+      3.3 + rand() * 1.35,
+      false
+    );
+  }
+
+  // Grand snow-capped corner summit in the North-West
+  addMassif(-2.05, -2.05, 2.55, 4.6, false);
+
+  // Gatekeeper peaks framing the cave entrance snugly
   for (const side of [-1, 1]) {
-    const flank = makePeak(1.15, 2.75, 7, rand);
-    const offset = new THREE.Vector3(side * 1.25, -0.05, -0.35).applyAxisAngle(
+    const flank = makePeak(1.15, 2.55, 7, rand, 2.05);
+    const offset = new THREE.Vector3(side * 1.35, -0.05, -1.25).applyAxisAngle(
       new THREE.Vector3(0, 1, 0),
       caveYaw
     );
@@ -210,7 +295,6 @@ export function buildBackMountainsAndCave(
   const cWood = new THREE.Color(0x4a321f);
   const caveParts: THREE.BufferGeometry[] = [];
 
-  // Horseshoe stone arch framing the opening at z = -0.05 (inner opening radius = 0.50).
   const archStones = 11;
   const archR = 0.58;
   for (let i = 0; i < archStones; i++) {
@@ -222,8 +306,6 @@ export function buildBackMountainsAndCave(
     caveParts.push(colorizeGeometry(stone, (_x, y) => (y > 0.45 ? cStoneLight : cStoneDark)));
   }
 
-  // Overarching cliff brow ABOVE the opening (y >= 0.72) and solid rock wall BEHIND z = -0.85
-  // so the tunnel interior [z = -0.85 .. 0] remains completely hollow!
   const brow = new THREE.DodecahedronGeometry(0.88, 1);
   brow.scale(1.25, 0.65, 0.85);
   brow.translate(0, 0.98, -0.35);
@@ -233,7 +315,6 @@ export function buildBackMountainsAndCave(
   backWall.translate(0, 0.55, -1.05);
   caveParts.push(colorizeGeometry(backWall, () => cStoneDark));
 
-  // Timber mine-shaft beams inside the stone arch
   for (const side of [-1, 1]) {
     const post = new THREE.BoxGeometry(0.11, 0.62, 0.14);
     post.translate(side * 0.44, 0.31, -0.08);
@@ -254,7 +335,6 @@ export function buildBackMountainsAndCave(
   caveMesh.receiveShadow = true;
   caveGroup.add(caveMesh);
 
-  // Pitch-black recessed tunnel opening so enemies emerge from deep shadow.
   const tunnel = new THREE.Mesh(
     new THREE.BoxGeometry(0.84, 0.62, 0.82),
     new THREE.MeshBasicMaterial({ color: 0x030508 })
@@ -262,7 +342,6 @@ export function buildBackMountainsAndCave(
   tunnel.position.set(0, 0.31, -0.44);
   caveGroup.add(tunnel);
 
-  // Twin glowing amber brazier crystals + warm spill light at the cave mouth.
   const crystalGeo = new THREE.OctahedronGeometry(0.09, 0);
   const crystalMat = new THREE.MeshStandardMaterial({
     color: 0xffb347,

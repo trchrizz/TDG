@@ -40,6 +40,14 @@ world.defineSystem(
         damage: t.damage,
         radius: t.splashRadius,
         kind: t.kind,
+        // Per-tower projectile visual for the render layer.
+        visual:
+          t.defId === "cannon" ? "shell"
+          : t.defId === "splash" ? "bomb"
+          : t.defId === "sniper" ? "bullet"
+          : t.defId === "frost" ? "frost"
+          : t.kind === "aoe" ? "bomb"
+          : "shell",
         tracer: t.defId === "sniper" || t.defId === "frost",
         status: t.status,
       });

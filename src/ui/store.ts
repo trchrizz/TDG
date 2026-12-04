@@ -16,6 +16,7 @@ export interface HUDHandlers {
   onSpeed: (s: Speed) => void;
   onUpgrade: () => void;
   onSell: () => void;
+  onUpgradeHover: (hovering: boolean) => void;
   onRestart: () => void;
 }
 
@@ -23,6 +24,11 @@ export interface SelectedTower {
   defId: string;
   tier: number;
   range: number;
+  // Next upgrade cost / resulting range (null when at max tier).
+  nextCost: number | null;
+  nextRange: number | null;
+  // Sell refund under the current between-waves window.
+  refund: number;
 }
 
 export interface UIState {
@@ -60,6 +66,7 @@ const noopHandlers: HUDHandlers = {
   onSpeed: () => {},
   onUpgrade: () => {},
   onSell: () => {},
+  onUpgradeHover: () => {},
   onRestart: () => {},
 };
 

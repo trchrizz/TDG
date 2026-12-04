@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 export class InstancedManager {
   mesh: THREE.InstancedMesh;
@@ -159,9 +160,10 @@ export class ParticleManager {
   // Burst of N particles radiating outward in a hemisphere.
   burst(
     x: number, y: number, z: number,
-    speed: number, life: number, r: number, g: number, b: number
+    speed: number, life: number, r: number, g: number, b: number,
+    count = 10
   ) {
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
       const up = 0.4 + Math.random() * 0.6;
       const sp = speed * (0.5 + Math.random() * 0.5);
@@ -242,4 +244,166 @@ export function sphereGeometry(r = 0.35) {
 // Tapered bolt for tracer projectiles (sniper / frost), oriented along +Y.
 export function tracerGeometry(len = 0.6) {
   return new THREE.CylinderGeometry(0.02, 0.07, len, 6);
+}
+
+// Thin sliver bullet for the sniper: longer, sleeker than a tracer bolt.
+export function bulletGeometry(len = 0.5) {
+  return new THREE.CylinderGeometry(0.012, 0.03, len, 5);
+}
+
+// --- Shockwave rings ----------------------------------------------------
+
+interface Ring {
+  x: number; y: number; z: number;
+  life: number; maxLife: number;
+  maxR: number;
+  r: number; g: number; b: number;
+}
+
+// Pooled expanding shockwave rings (1 draw call). Additive blending means
+// fading the instance color to black fades the ring out — no per-ring
+// materials needed. Rings ease-out grow to maxR then vanish.
+export class RingFX {
+  mesh: THREE.InstancedMesh;
+  private rings: Ring[] = [];
+  private tmpColor = new THREE.Color();
+
+  constructor(public maxInstances = 32) {
+    // Thin band (7% of radius) so shockwaves read as crisp energy, not hoops.
+    const geo = new THREE.RingGeometry(0.93, 1, 32);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.mesh = new THREE.InstancedMesh(geo, mat, maxInstances);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.count = 0;
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = false;
+    this.mesh.receiveShadow = false;
+  }
+
+  spawn(x: number, y: number, z: number, maxR: number, life: number, r: number, g: number, b: number) {
+    if (this.rings.length >= this.maxInstances) this.rings.shift();
+    this.rings.push({ x, y, z, life, maxLife: life, maxR, r, g, b });
+  }
+
+  update(dt: number) {
+    if (this.rings.length === 0) {
+      this.mesh.count = 0;
+      return;
+    }
+    const m = this.mesh.instanceMatrix.array as Float32Array;
+    let write = 0;
+    for (let i = 0; i < this.rings.length; i++) {
+      const ring = this.rings[i];
+      ring.life -= dt;
+      if (ring.life <= 0) continue;
+
+      const t = ring.life / ring.maxLife; // 1 -> 0
+      const elapsed = 1 - t;
+      // Ease-out growth: snaps open fast, settles at the edge.
+      const rad = ring.maxR * (1 - (1 - elapsed) * (1 - elapsed));
+
+      const o = write * 16;
+      m[o + 0] = rad;  m[o + 1] = 0;    m[o + 2] = 0;    m[o + 3] = 0;
+      m[o + 4] = 0;    m[o + 5] = 1;    m[o + 6] = 0;    m[o + 7] = 0;
+      m[o + 8] = 0;    m[o + 9] = 0;    m[o + 10] = rad; m[o + 11] = 0;
+      m[o + 12] = ring.x;
+      m[o + 13] = ring.y;
+      m[o + 14] = ring.z;
+      m[o + 15] = 1;
+
+      this.mesh.setColorAt(write, this.tmpColor.setRGB(ring.r * t, ring.g * t, ring.b * t));
+      this.rings[write++] = ring;
+    }
+    this.rings.length = write;
+    this.mesh.count = write;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+
+  clear() {
+    this.rings.length = 0;
+    this.mesh.count = 0;
+  }
+
+  dispose() {
+    this.mesh.geometry.dispose();
+    (this.mesh.material as THREE.Material).dispose();
+    this.mesh.dispose();
+  }
+}
+
+// Paint a flat vertex color onto a (non-indexed) geometry.
+function paint(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const gg = g.toNonIndexed();
+  const count = gg.attributes.position.count;
+  const colors = new Float32Array(count * 3);
+  const c = new THREE.Color(hex);
+  for (let i = 0; i < count; i++) {
+    colors[i * 3 + 0] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
+  }
+  gg.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return gg;
+}
+
+// Round black powder bomb: dark iron ball, grey fuse stub, ember spark tip.
+// Vertex-colored so one material covers all three parts.
+export function bombGeometry(): THREE.BufferGeometry {
+  const body = new THREE.SphereGeometry(0.13, 10, 8);
+  const band = new THREE.TorusGeometry(0.128, 0.018, 5, 12);
+  band.rotateX(Math.PI / 2);
+  const fuse = new THREE.CylinderGeometry(0.018, 0.026, 0.09, 5);
+  fuse.translate(0, 0.16, 0);
+  const spark = new THREE.SphereGeometry(0.032, 6, 4);
+  spark.translate(0, 0.215, 0);
+  return mergeGeometries(
+    [paint(body, 0x2b2e35), paint(band, 0x4a4438), paint(fuse, 0x8a8f98), paint(spark, 0xffa640)],
+    false
+  )!;
+}
+
+// Jagged zig-zag lightning bolt along +Y for the frost tower. A random walk
+// of thin tapered cylinder segments with lateral jitter reads as a frost
+// crackle; deterministic so every reload looks the same.
+export function frostBoltGeometry(len = 0.6, segments = 5): THREE.BufferGeometry {
+  let seed = 777;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+
+  // Walk from -len/2 to +len/2 with lateral jitter on X/Z.
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const jx = i === 0 || i === segments ? 0 : (rand() - 0.5) * 0.14;
+    const jz = i === 0 || i === segments ? 0 : (rand() - 0.5) * 0.14;
+    pts.push(new THREE.Vector3(jx, -len / 2 + t * len, jz));
+  }
+
+  const up = new THREE.Vector3(0, 1, 0);
+  const parts: THREE.BufferGeometry[] = [];
+  const mid = new THREE.Vector3();
+  const dir = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const one = new THREE.Vector3(1, 1, 1);
+  const m = new THREE.Matrix4();
+  for (let i = 0; i < segments; i++) {
+    dir.subVectors(pts[i + 1], pts[i]);
+    const segLen = dir.length();
+    dir.normalize();
+    // Taper slightly toward the tip (last segment).
+    const r = i === segments - 1 ? 0.012 : 0.02;
+    const g = new THREE.CylinderGeometry(r, r * 1.2, segLen, 4);
+    q.setFromUnitVectors(up, dir);
+    mid.addVectors(pts[i], pts[i + 1]).multiplyScalar(0.5);
+    m.compose(mid, q, one);
+    g.applyMatrix4(m);
+    parts.push(g);
+  }
+  return mergeGeometries(parts, false)!;
 }
