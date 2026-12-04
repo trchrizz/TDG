@@ -76,3 +76,49 @@ Tap-Twice Placement on Mobile: On touch devices, tapping a tile should place a t
 
 Query-Flagged Debug Overlay (?debug=1): Gate a lightweight debug panel behind a URL parameter that exposes renderer.info.render.calls, active entity counts, flow-field direction vectors, wave-skipping controls, and game-speed overrides (5x / 10x) for fast visual verification.
 
+
+
+---
+
+# Next Steps — Where We Are & What's Next
+
+## Done so far
+- **Milestone 1** (headless sim + graybox grid): complete.
+- **Step 2** (all 5 items): complete — system order/kill rewards, ECS hot-path fix, range ring + tile preview + recoil, multi-wave scaling + game over/restart, and distinct procedural tower silhouettes. Type-checked and building.
+
+## Recommended order for the remaining work
+
+### Milestone 2 — Unified Camera & Touch/Mouse Placement (refinement)
+The camera already pans/zooms and taps-to-grid. Next:
+1. **Tap-Twice Placement on Mobile** — first tap places a translucent ghost + range ring, second tap (or confirm) spends gold; PC keeps hover + single-click.
+2. **100% Pre-Wave Refund Window** — sell newly placed towers for a full refund until the next wave starts (drops to 70–80% after), reducing mobile mis-tap frustration.
+3. **Preact + Zustand HUD** (currently vanilla DOM in `src/ui/hud.ts`) — crisp menus that update only on discrete UI events.
+
+### Milestone 3 — Procedural Art Pass (build on Step 2 item 5)
+1. Diorama board base + decorative rocks merged via `mergeGeometries()` (1 draw call).
+2. Directional shadow frustum locked to the grid + warm/cool hemisphere bounce.
+3. Hit-flash instance colors (`setColorAt`) + status tints (slow/burn) on enemies.
+4. Pooled burst particles (InstancedMesh icosahedrons scaling to zero) + turret recoil already wired.
+5. Pre-wave path telegraphing (moving chevrons/pulses along the upcoming wave's path).
+
+### Milestone 4 — Mobile Profiling & Data Expansion
+1. Dynamic quality tier: auto-disable real-time shadows when avg frame time > 22 ms.
+2. Clamp pixel ratio (`min(devicePixelRatio, 2)`), half-res bloom if added.
+3. Scale content in `src/data/` (more towers, enemies, maps).
+
+### Save System (from "Recommended Save Setup")
+1. Split meta-save (`meta_v1`) from run snapshot (`active_run_v1`).
+2. Direct ArrayBuffer/IndexedDB binary serialization of bitECS TypedArray slices.
+3. `navigator.storage?.persist()` on startup; schema versioning + migrations.
+4. Copy/Import Save Code (compressed Base64) for PC ↔ mobile transfer.
+
+### Hardening & Polish (from "Mobile Browser & PWA Hardening", "High-FPS Audio", "Dev Tooling")
+1. **PWA**: `vite-plugin-pwa` precache manifest for offline boot.
+2. **Browser defaults**: `touch-action: none`, `overscroll-behavior: none`, `user-select: none`; `100dvh` root; `env(safe-area-inset-*)` padding; `navigator.wakeLock` during waves; auto-pause + save on `visibilitychange`.
+3. **Audio**: SFX polyphony cap (max 3 overlapping instances / 80 ms) + pitch jitter (0.92–1.08).
+4. **Instanced floating popups**: draw damage/gold numbers onto an offscreen 2D canvas texture atlas, render via a pooled camera-facing quad InstancedMesh (no DOM reflow).
+5. **Headless determinism**: seeded PRNG (mulberry32) in `src/sim/`, no `Math.random()` in sim; Vitest balance tests (1,000 simulated matches).
+6. **Debug overlay** gated behind `?debug=1`: `renderer.info.render.calls`, entity counts, wave-skip + 5x/10x speed overrides.
+
+## Suggested immediate next item
+**Milestone 2 → Tap-Twice Mobile Placement** (builds directly on the range ring + tile preview from Step 2 item 3), then **100% pre-wave refund window**, then the **Preact/Zustand HUD**.

@@ -113,6 +113,8 @@ world.defineSystem(
     for (const e of entities) {
       const t = e.get(Tower);
       if (t.cooldownTimer > 0) t.cooldownTimer = Math.max(0, t.cooldownTimer - dt);
+      // Decay firing recoil so the render layer can squash the turret on shot.
+      t.recoil = Math.max(0, t.recoil - dt * 6);
     }
   },
   { with: [Tower] }

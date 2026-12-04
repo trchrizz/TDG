@@ -1,1 +1,52 @@
-Now that placement and waves are running, these are the highest-impact improvements across the simulation and render layers you shared:1. Fix System Execution Order & Centralize Kill Rewards (src/sim/world.ts, src/sim/systems/index.ts, src/sim/movement.ts)Why it matters: world.ts registers Health <= 0 and Dead removal at module load—before systems/index.ts imports movement.ts, targeting.ts, attack.ts, projectile.ts, and waveSpawner.ts. As a result, entities marked Dead are not deleted until the next tick, and burn status damage in world.ts can kill an enemy without awarding Enemy.reward.   Fix:In movement.ts, mark leaked enemies dead directly (e.add(Dead, null)) instead of setting Health.current = 0 so towers cannot target enemies that already reached the base.   Move the Health <= 0 check (which awards ctx.gold += e.get(Enemy).reward when !e.has(Dead) and then adds Dead) and the Dead deletion system into a cleanup.ts module imported last in src/sim/systems/index.ts.   2. Eliminate Hot-Path Allocations in src/sim/ecs.tsWhy it matters: ECSWorld.getEntity(id) scans every component Map and allocates new Entity(this, id) on every call (run by every tower every tick in attack.ts), while match() copies and sorts the component array ([...comps].sort(...)) on every system step.   Fix:Track private alive = new Set<EntityId>() on ECSWorld (populated in createEntity(), removed in removeEntity(), cleared in clear()) so getEntity(id) checks this.alive.has(id) in $O(1)$.Sort opts.with once inside defineSystem() rather than copying and sorting inside match() 60 times per second.3. Add Range Ring, Tile Placement Preview & Firing Recoil (src/render/game.ts, src/sim/world.ts)Tile Cursor + Range Indicator: Add a single RingGeometry mesh (scaled by def.range) and a square tile-highlight mesh in game.ts. Update their position on pointermove (PC hover) and when a tower is selected or tapped (mobile), tinting the tile green when canPlaceAt(ctx, col, row) is true and red when blocked.   Activate Tower Recoil: attack.ts already sets t.recoil = 1 on shot and Tower stores recoil, but nothing decays or renders it yet. Decay t.recoil = Math.max(0, t.recoil - dt * 6) in world.ts's tower cooldown system and apply 1 + t.recoil * 0.15 to vertical scale in game.ts for instant firing feedback with zero extra draw calls.   4. Multi-Wave Scaling & Game Over State (src/sim/context.ts, src/sim/runner.ts, src/ui/hud.ts)Wave Scaling: startWave(ctx) currently repeats the identical ctx.map.startWave every wave. Scale group enemy counts (Math.round(g.count * (1 + (ctx.waveIndex - 1) * 0.25))) and award a wave-clear gold bonus in onWaveCleared so waves escalate naturally.   Game Over & Restart: When ctx.lives <= 0, stop stepping in runner.ts and show a Restart button in hud.ts that calls resetWorld(), rebuilds ctx, and resets the wave counter.   5. Distinct Procedural Tower Silhouettes (src/render/meshes.ts)TOWER_DEFS already assigns each tower a meshRecipe ("cannon", "sniper", "bomber", "frost"), while game.ts renders all towers through a single boxGeometry(0.65).   Group towers by def.meshRecipe into 4 InstancedManager pools built with BufferGeometryUtils.mergeGeometries() from Three.js primitives (cylinder base + barrel for Cannon/Sniper, wide dome for Bomber, octahedron spire for Frost) so all 4 tower types are visually distinct in 4 draw calls total.   Which piece would you like to implement first—the range ring + placement preview, procedural tower meshes, or wave scaling + game-over flow?
+# Step 2 — Simulation & Render Improvements
+
+All 5 items below are **implemented, type-checked (`npx tsc --noEmit` clean), and building (`npx vite build` succeeds)**.
+
+---
+
+## 1. Fix System Execution Order & Centralize Kill Rewards — ✅ DONE
+
+**Files:** `src/sim/systems/cleanup.ts` (new), `src/sim/systems/index.ts`, `src/sim/systems/movement.ts`, `src/sim/world.ts`
+
+- `movement.ts` marks leaked enemies `Dead` directly (`e.add(Dead, null)`) instead of setting `Health.current = 0`, so towers can't target enemies that already reached the base.
+- `cleanup.ts` (imported **last** in `systems/index.ts`) holds the `Health <= 0` check — awards `ctx.gold += e.get(Enemy).reward` once when `!e.has(Dead)`, then adds `Dead` — plus the `Dead` purge system.
+
+## 2. Eliminate Hot-Path Allocations in `src/sim/ecs.ts` — ✅ DONE
+
+- `ECSWorld` tracks a private `alive = new Set<EntityId>()` (populated in `createEntity()`, removed in `removeEntity()`, cleared in `clear()`), so `getEntity(id)` is O(1) via `alive.has(id)`.
+- `match()` no longer copies/sorts the component array; `with`/`without` opts are spread once inside `defineSystem()`.
+
+## 3. Add Range Ring, Tile Placement Preview & Firing Recoil — ✅ DONE
+
+**Files:** `src/render/game.ts`, `src/sim/world.ts`, `src/render/camera.ts`, `src/main.ts`
+
+- **Tile highlight** (`tileMesh`): a flat `BoxGeometry` just above the ground, tinted **green** when `canPlaceAt(ctx, col, row)` is true and **red** when blocked.
+- **Range ring** (`rangeRing`): a flat `RingGeometry` whose outer radius scales to the tower `range`. Priority: selected tower's own ring, else the ring follows the hover tile when a tower is chosen for placement.
+- **Recoil decay** in `world.ts`'s tower cooldown system: `t.recoil = Math.max(0, t.recoil - dt * 6)`.
+- **Recoil render** in `game.ts`: towers upsert with `scale = 1 + recoil * 0.15` for instant firing feedback, zero extra draw calls.
+- `camera.ts` gained an `onHover` pointer-move hook; `main.ts` wires `setHover`, `setPlacement`, `clearPlacement`, `setSelectedTile`, `clearSelected`.
+
+## 4. Multi-Wave Scaling & Game Over State — ✅ DONE
+
+**Files:** `src/sim/context.ts`, `src/sim/runner.ts`, `src/ui/hud.ts`, `src/main.ts`
+
+- **Wave scaling** in `startWave()`: each group's count is scaled by `Math.round(g.count * (1 + (ctx.waveIndex - 1) * 0.25))` (wave 2 = +25%, wave 3 = +50%, …).
+- **Wave-clear bonus** via new `waveClearBonus(ctx)` = `20 + ctx.waveIndex * 5`, awarded in `ctx.onWaveCleared` (wired in `main.ts`).
+- **Game over**: `runner.ts` stops stepping when `ctx.lives <= 0` (final frame stays rendered) and exports `stopSim()`.
+- **Restart**: `hud.ts` gained a Restart button (shown only on game over); `main.ts` `restart()` stops the sim, `resetWorld()`, rebuilds a fresh ctx (gold 200 / lives 20), resets placement/selection, and resumes.
+
+## 5. Distinct Procedural Tower Silhouettes — ✅ DONE
+
+**Files:** `src/render/meshes.ts` (new), `src/render/game.ts`
+
+- New `buildTowerMesh(recipe)` builds each tower from Three.js primitives and merges them with `mergeGeometries()` (from `three/examples/jsm/utils/BufferGeometryUtils.js`):
+  - **cannon**: fat octagonal base + wider turret + short thick cone barrel
+  - **sniper**: tall thin base + tall thin turret + long thin barrel
+  - **bomber**: wide short base + dome + short fat barrel
+  - **frost**: small base + octahedron crystal spire
+  - fallback box for unknown recipes
+- `game.ts` now uses a per-recipe `Map<string, InstancedManager>` (cannon/sniper/bomber/frost), all sharing one `MeshStandardMaterial`. Colors are still applied per-instance via `setColorAt`, so all four tower types render in **4 draw calls total**.
+
+---
+
+### Status: Step 2 complete. Next → Milestone 3+ in `Docs/Plan.md`.
