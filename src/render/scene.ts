@@ -1,14 +1,13 @@
 import * as THREE from "three";
 import type { MapDef } from "../data/types.ts";
 import { makeNoiseTexture } from "./procedural.ts";
+import { buildBackMountainsAndCave, makePineTree, colorizeGeometry } from "./mountains.ts";
+import { buildRiverAndBridges } from "./river.ts";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
-// Deterministic value noise for sculpting the floating-island base. Kept
-// allocation-free and identical across reloads so the board is reproducible.
 function valueNoise(x: number, z: number, seed = 42): number {
   const n = Math.sin(x * 12.9898 + z * 78.233 + seed) * 43758.5453;
-  const f = n - Math.floor(n);
-  return f;
+  return n - Math.floor(n);
 }
 
 export interface Scene {
@@ -16,171 +15,258 @@ export interface Scene {
   floor: THREE.Mesh;
   path: THREE.InstancedMesh;
   base: THREE.Mesh;
+  update?: (time: number) => void;
 }
 
 export function buildScene(
   map: MapDef,
-  groundColor = new THREE.Color(0x3a5f41),
-  pathColor = new THREE.Color(0xc4ab7d)
+  groundColor = new THREE.Color(0x4b7d47),
+  pathColor = new THREE.Color(0xd6be94)
 ): Scene {
   const root = new THREE.Group();
   const w = map.width;
   const h = map.height;
 
-  // Sculpted floating island base centered under the playable board. A
-  // subdivided box whose bottom/side vertices are displaced by deterministic
-  // noise reads as a carved floating rock rather than a plain slab.
-  const slabGeo = new THREE.BoxGeometry(w + 2, 1.2, h + 2, 24, 2, 24);
+  // 1. Three-layer floating sky-island base
+  const turfRim = new THREE.Mesh(
+    new THREE.BoxGeometry(w + 1.5, 0.16, h + 1.5),
+    new THREE.MeshStandardMaterial({ color: 0x3f6e3c, roughness: 0.88 })
+  );
+  turfRim.position.set(w / 2, -0.08, h / 2);
+  turfRim.receiveShadow = true;
+  root.add(turfRim);
+
+  const soilBand = new THREE.Mesh(
+    new THREE.BoxGeometry(w + 1.35, 0.24, h + 1.35),
+    new THREE.MeshStandardMaterial({ color: 0x6b4c35, roughness: 0.95 })
+  );
+  soilBand.position.set(w / 2, -0.28, h / 2);
+  root.add(soilBand);
+
+  const cragGeo = new THREE.BoxGeometry(w + 1.25, 1.8, h + 1.25, 20, 4, 20);
   {
-    const pos = slabGeo.attributes.position;
+    const pos = cragGeo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const cTop = new THREE.Color(0x475569);
+    const cBot = new THREE.Color(0x1e293b);
+    const tmp = new THREE.Color();
+
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const y = pos.getY(i);
       const z = pos.getZ(i);
-      // Only displace the bottom (not the top ground face),
-      // so the playable surface stays flat. Sculpt the entire underside
-      // evenly rather than a narrow central strip.
-      if (y > 0.05) continue;
-      const n = valueNoise(x * 0.6, z * 0.6);
-      const drop = -(0.15 + n * 0.35);
-      pos.setY(i, y + drop);
-    }
-    slabGeo.computeVertexNormals();
-  }
-  const slabMat = new THREE.MeshStandardMaterial({
-    color: 0x242d44,
-    roughness: 0.9,
-    metalness: 0.05,
-    map: makeNoiseTexture(128, 30, 2),
-  });
-  const slab = new THREE.Mesh(slabGeo, slabMat);
-  slab.position.set(w / 2, -0.6, h / 2);
-  slab.receiveShadow = true;
-  root.add(slab);
+      const t = Math.max(0, Math.min(1, (0.9 - y) / 1.8));
+      const taper = 1 - t * 0.48;
+      const n = valueNoise(x * 0.45, z * 0.45);
+      const jitter = 1 + (n - 0.5) * 0.14 * t;
 
-  // Buildable ground surface with procedural grain so flat planes gain
-  // subtle micro-surface relief under the directional light.
-  const groundGeo = new THREE.PlaneGeometry(w, h);
+      pos.setX(i, x * taper * jitter);
+      pos.setZ(i, z * taper * jitter);
+      if (t > 0.1) pos.setY(i, y - n * 0.45 * t);
+
+      tmp.lerpColors(cTop, cBot, t);
+      colors[i * 3 + 0] = tmp.r;
+      colors[i * 3 + 1] = tmp.g;
+      colors[i * 3 + 2] = tmp.b;
+    }
+    cragGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    cragGeo.computeVertexNormals();
+  }
+  const crag = new THREE.Mesh(
+    cragGeo,
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 })
+  );
+  crag.position.set(w / 2, -1.3, h / 2);
+  root.add(crag);
+
+  // 2. Playable grass surface
   const groundMat = new THREE.MeshStandardMaterial({
     color: groundColor,
     roughness: 0.85,
     metalness: 0.02,
-    roughnessMap: makeNoiseTexture(256, 40, 6),
-    bumpMap: makeNoiseTexture(256, 40, 6),
-    bumpScale: 0.02,
+    roughnessMap: makeNoiseTexture(256, 35, 6),
+    bumpMap: makeNoiseTexture(256, 35, 6),
+    bumpScale: 0.015,
   });
-  const floor = new THREE.Mesh(groundGeo, groundMat);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, h), groundMat);
   floor.rotation.x = -Math.PI / 2;
-  floor.position.set(w / 2, 0.01, h / 2);
+  floor.position.set(w / 2, 0.005, h / 2);
   floor.receiveShadow = true;
   root.add(floor);
 
-  // Exact 1x1 world-unit grid lines (1 draw call) aligned with tile coordinates.
+  // 3. Soft 1x1 tile grid lines
   const linePositions: number[] = [];
   for (let col = 0; col <= w; col++) {
-    linePositions.push(col, 0.015, 0, col, 0.015, h);
+    linePositions.push(col, 0.012, 0, col, 0.012, h);
   }
   for (let row = 0; row <= h; row++) {
-    linePositions.push(0, 0.015, row, w, 0.015, row);
+    linePositions.push(0, 0.012, row, w, 0.012, row);
   }
   const gridGeo = new THREE.BufferGeometry();
   gridGeo.setAttribute("position", new THREE.Float32BufferAttribute(linePositions, 3));
   const grid = new THREE.LineSegments(
     gridGeo,
-    new THREE.LineBasicMaterial({ color: 0x2a4a30, transparent: true, opacity: 0.65 })
+    new THREE.LineBasicMaterial({ color: 0xdcfce7, transparent: true, opacity: 0.14 })
   );
   root.add(grid);
 
-  // Path tiles in positive +X / +Z world space (1 draw call).
+  // 4. River, stone banks, waterfall, and bridges (marks non-road river tiles as obstacle 2)
+  const river = buildRiverAndBridges(map);
+  root.add(river.group);
+
+  // 5. Raised 3D path slabs (skipping bridge tiles so wooden planks span the water cleanly)
   const pathCoords: Array<[number, number]> = [];
   for (let row = 0; row < h; row++) {
     for (let col = 0; col < w; col++) {
-      if (map.tiles[row * w + col] === 1) {
+      const idx = row * w + col;
+      if (map.tiles[idx] === 1 && !river.bridgeTiles.has(idx)) {
         pathCoords.push([col + 0.5, row + 0.5]);
       }
     }
   }
-  const tileGeo = new THREE.PlaneGeometry(0.98, 0.98);
-  tileGeo.rotateX(-Math.PI / 2);
+  const tileGeo = new THREE.BoxGeometry(0.95, 0.035, 0.95);
   const pathMat = new THREE.MeshStandardMaterial({
-    color: pathColor,
-    roughness: 0.92,
-    roughnessMap: makeNoiseTexture(256, 30, 4),
-    bumpMap: makeNoiseTexture(256, 30, 4),
-    bumpScale: 0.02,
+    color: 0xffffff,
+    roughness: 0.9,
+    bumpMap: makeNoiseTexture(128, 28, 3),
+    bumpScale: 0.015,
   });
   const path = new THREE.InstancedMesh(tileGeo, pathMat, Math.max(1, pathCoords.length));
   path.receiveShadow = true;
   const dummy = new THREE.Object3D();
+  const tileTint = new THREE.Color();
   pathCoords.forEach(([x, z], idx) => {
-    dummy.position.set(x, 0.02, z);
+    dummy.position.set(x, 0.018, z);
     dummy.updateMatrix();
     path.setMatrixAt(idx, dummy.matrix);
+    const shade = 0.93 + valueNoise(x, z, 11) * 0.12;
+    tileTint.copy(pathColor).multiplyScalar(shade);
+    path.setColorAt(idx, tileTint);
   });
   path.instanceMatrix.needsUpdate = true;
+  if (path.instanceColor) path.instanceColor.needsUpdate = true;
   root.add(path);
 
-  // Spawn gate (green) + Base core (gold).
+  // 6. Back-edge mountain massifs and open spawn cavern
   const firstWp = map.waypoints[0];
-  const spawn = new THREE.Mesh(
-    new THREE.BoxGeometry(0.75, 0.25, 0.75),
-    new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x14532d, roughness: 0.5 })
-  );
-  spawn.position.set((firstWp % w) + 0.5, 0.14, Math.floor(firstWp / w) + 0.5);
-  root.add(spawn);
+  const exitWp = map.waypoints[1] ?? firstWp;
+  root.add(buildBackMountainsAndCave(map, river.riverColsAtNorth));
 
+  // 7. Crystal Beacon Shrine at the end of the path
   const lastWp = map.waypoints[map.waypoints.length - 1];
-  const base = new THREE.Mesh(
-    new THREE.BoxGeometry(0.8, 0.45, 0.8),
-    new THREE.MeshStandardMaterial({ color: 0xffcc55, emissive: 0x663c00, roughness: 0.5 })
-  );
-  base.position.set((lastWp % w) + 0.5, 0.24, Math.floor(lastWp / w) + 0.5);
-  base.castShadow = true;
-  root.add(base);
+  const bx = (lastWp % w) + 0.5;
+  const bz = Math.floor(lastWp / w) + 0.5;
 
-  // Decorative rocks: merge several primitives into a single geometry (1 draw
-  // call) and scatter them on random buildable tiles. Deterministic so the
-  // layout is reproducible.
+  const shrineGroup = new THREE.Group();
+  shrineGroup.position.set(bx, 0, bz);
+
+  const plinth = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.42, 0.5, 0.16, 8),
+    new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.8 })
+  );
+  plinth.position.y = 0.08;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  shrineGroup.add(plinth);
+
+  const base = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.26, 0),
+    new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+      metalness: 0.1,
+    })
+  );
+  base.scale.set(0.85, 1.4, 0.85);
+  base.position.y = 0.48;
+  base.castShadow = true;
+  shrineGroup.add(base);
+
+  const goalLight = new THREE.PointLight(0xfbbf24, 1.8, 3.8, 1.5);
+  goalLight.position.set(0, 0.7, 0);
+  shrineGroup.add(goalLight);
+
+  root.add(shrineGroup);
+
+  // 8. Interior boulders & pine trees scattered on buildable grass tiles
+  //    (row 1..h-2, col 1..w-2 keeps them well clear of the back mountains).
   {
-    const rockGeo = new THREE.IcosahedronGeometry(0.28, 0);
+    const rockGeo = new THREE.DodecahedronGeometry(0.24, 0);
     const rocks: THREE.BufferGeometry[] = [];
+    const trees: THREE.BufferGeometry[] = [];
+    const cRock = new THREE.Color(0x787c85);
     const rand = (() => {
       let s = 99;
       return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
     })();
-    let placed = 0;
-    for (let row = 1; row < h - 1 && placed < 18; row++) {
-      for (let col = 1; col < w - 1 && placed < 18; col++) {
+
+    let rockCount = 0;
+    let treeCount = 0;
+
+    for (let row = 1; row < h - 1; row++) {
+      for (let col = 1; col < w - 1; col++) {
         const idx = row * w + col;
-        if (map.tiles[idx] !== 0) continue; // skip path / obstacles
-        if (rand() > 0.16) continue;
-        map.tiles[idx] = 2; // mark obstacle so hover & placement respect it
-        const g = rockGeo.clone();
-        const s = 0.6 + rand() * 0.9;
-        g.scale(s, s * (0.6 + rand() * 0.5), s);
-        g.rotateY(rand() * Math.PI * 2);
-        g.translate(col + 0.5, s * 0.25, row + 0.5);
-        rocks.push(g.toNonIndexed());
-        placed++;
+        if (map.tiles[idx] !== 0) continue; // skips path, river, and existing obstacles
+        if (idx === firstWp || idx === exitWp || idx === lastWp) continue;
+
+        const roll = rand();
+        if (roll < 0.09 && rockCount < 10) {
+          map.tiles[idx] = 2;
+          const g = rockGeo.clone();
+          const s = 0.65 + rand() * 0.65;
+          g.scale(s, s * (0.55 + rand() * 0.35), s);
+          g.rotateY(rand() * Math.PI * 2);
+          g.translate(col + 0.5, s * 0.18, row + 0.5);
+          rocks.push(colorizeGeometry(g, () => cRock));
+          rockCount++;
+        } else if (roll >= 0.09 && roll < 0.21 && treeCount < 14) {
+          map.tiles[idx] = 2;
+          const treeParts = makePineTree(0.75 + rand() * 0.4, rand);
+          const ox = col + 0.5 + (rand() - 0.5) * 0.2;
+          const oz = row + 0.5 + (rand() - 0.5) * 0.2;
+          for (const part of treeParts) {
+            part.translate(ox, 0, oz);
+            trees.push(part);
+          }
+          treeCount++;
+        }
       }
     }
+
     if (rocks.length > 0) {
-      const merged = mergeGeometries(rocks, false);
-      const rockMat = new THREE.MeshStandardMaterial({
-        color: 0x6b6b70,
-        roughness: 0.95,
-        metalness: 0.02,
-      });
-      const rockMesh = new THREE.Mesh(merged, rockMat);
+      const rockMesh = new THREE.Mesh(
+        mergeGeometries(rocks, false),
+        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 })
+      );
       rockMesh.castShadow = true;
       rockMesh.receiveShadow = true;
       root.add(rockMesh);
     }
+
+    if (trees.length > 0) {
+      const treeMesh = new THREE.Mesh(
+        mergeGeometries(trees, false),
+        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 })
+      );
+      treeMesh.castShadow = true;
+      treeMesh.receiveShadow = true;
+      root.add(treeMesh);
+    }
   }
 
-  return { root, floor, path, base };
+  return {
+    root,
+    floor,
+    path,
+    base,
+    update: river.update,
+  };
 }
 
+// Key + fill lighting for the whole island. Re-exported so game.ts can add the
+// directional key light (with shadow mapping) to the scene graph.
 export function makeLights(centerX = 8, centerZ = 6): THREE.Group {
   const lights = new THREE.Group();
   lights.add(new THREE.HemisphereLight(0xdbeafe, 0x283044, 0.95));
