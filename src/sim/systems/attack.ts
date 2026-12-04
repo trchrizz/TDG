@@ -40,6 +40,7 @@ world.defineSystem(
         damage: t.damage,
         radius: t.splashRadius,
         kind: t.kind,
+        tracer: t.defId === "sniper" || t.defId === "frost",
         status: t.status,
       });
       p.add(Movable, null);

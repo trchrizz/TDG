@@ -85,6 +85,7 @@ export const Projectile = world.defineComponent<{
   damage: number;
   radius: number;
   kind: "projectile" | "beam" | "aoe";
+  tracer: boolean; // render as a stretched bolt (sniper/frost) vs a sphere
   status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
 }>("Projectile");
 
@@ -114,7 +115,7 @@ world.defineSystem(
       const t = e.get(Tower);
       if (t.cooldownTimer > 0) t.cooldownTimer = Math.max(0, t.cooldownTimer - dt);
       // Decay firing recoil so the render layer can squash the turret on shot.
-      t.recoil = Math.max(0, t.recoil - dt * 6);
+      if (t.recoil > 0) t.recoil = Math.max(0, t.recoil - dt * 6);
     }
   },
   { with: [Tower] }

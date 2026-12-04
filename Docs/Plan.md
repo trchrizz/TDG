@@ -88,18 +88,30 @@ Query-Flagged Debug Overlay (?debug=1): Gate a lightweight debug panel behind a 
 
 ## Recommended order for the remaining work
 
-### Milestone 2 — Unified Camera & Touch/Mouse Placement (refinement)
-The camera already pans/zooms and taps-to-grid. Next:
-1. **Tap-Twice Placement on Mobile** — first tap places a translucent ghost + range ring, second tap (or confirm) spends gold; PC keeps hover + single-click.
-2. **100% Pre-Wave Refund Window** — sell newly placed towers for a full refund until the next wave starts (drops to 70–80% after), reducing mobile mis-tap frustration.
-3. **Preact + Zustand HUD** (currently vanilla DOM in `src/ui/hud.ts`) — crisp menus that update only on discrete UI events.
+### Milestone 2 — Unified Camera & Touch/Mouse Placement (refinement) [DONE]
+1. ✅ **Tap-Twice Placement on Mobile** — done in `src/main.tsx` (`pending` buffer; touch uses ghost+range ring on first tap, second tap confirms; PC single-click). `isTouch = matchMedia('(pointer: coarse)')`.
+2. ✅ **100% Pre-Wave Refund Window** — done in `src/sim/build.ts` (`sellTower`: `refundFactor = ctx.betweenWaves ? 1.0 : 0.7`; refunds original cost + upgrades).
+3. ✅ **Preact + Zustand HUD** — done in `src/ui/hud.tsx` + `src/ui/store.ts` (zustand/vanilla, re-renders only on subscribed slices). Type-checks clean.
 
 ### Milestone 3 — Procedural Art Pass (build on Step 2 item 5)
-1. Diorama board base + decorative rocks merged via `mergeGeometries()` (1 draw call).
-2. Directional shadow frustum locked to the grid + warm/cool hemisphere bounce.
-3. Hit-flash instance colors (`setColorAt`) + status tints (slow/burn) on enemies.
-4. Pooled burst particles (InstancedMesh icosahedrons scaling to zero) + turret recoil already wired.
-5. Pre-wave path telegraphing (moving chevrons/pulses along the upcoming wave's path).
+Implemented in stages; type-checks and builds clean.
+
+**Stage 1 — PBR materials & lighting (DONE ✅)**
+1. ✅ **Studio reflections** — `applyStudioEnvironment()` in `src/render/procedural.ts` (RoomEnvironment + PMREM, one-time at boot; `environmentIntensity = 0.35`).
+2. ✅ **Procedural roughness/bump maps** — `makeNoiseTexture()` (deterministic LCG) on floor, ground, and path materials (`bumpScale: 0.02`).
+3. ✅ **Mobile-safe crystal material** — `makeCrystalMaterial()` (`MeshPhysicalMaterial` clearcoat + iridescence, no multi-pass transmission); Frost towers use it.
+4. ✅ **Sculpted floating island base** — subdivided `BoxGeometry` with deterministic noise displaced on bottom/sides only (top stays flat).
+5. ✅ **Decorative rocks** — merged via `mergeGeometries()` (1 draw call), scattered deterministically on buildable tiles.
+
+**Stage 3 — Combat feedback (DONE ✅)**
+1. ✅ **Pooled burst particles** — `ParticleManager` (1024 max, 1 draw call, TetrahedronGeometry, gravity + fade-to-zero). Spawned on enemy death / projectile impact.
+2. ✅ **Instance-color hit flashes + status tints** — `enemyColor()`: slow→cyan, burn→pulsing orange, damage flash→white (70 ms). Driven via `setColorAt`.
+3. ✅ **Stretched tracer bolts** — `renderTracer()`: tapered cylinder oriented along velocity (quaternion compose), additive blending, for Sniper/Frost.
+
+**Remaining (next)**
+1. ⬜ **Pre-wave path telegraphing** — animated chevrons/pulses along the upcoming wave's path (onBeforeCompile `uTime` shader on `pathMat`).
+2. ⬜ **Targeted raymarching hero object** — 16-step SDF vortex shader on a single sphere over the Base Core (optional, hero-only).
+3. ⬜ **Mobile-safe selective bloom** — EffectComposer → UnrealBloomPass (threshold 0.85, half-res) + dynamic shadow toggle (see Milestone 4).
 
 ### Milestone 4 — Mobile Profiling & Data Expansion
 1. Dynamic quality tier: auto-disable real-time shadows when avg frame time > 22 ms.
@@ -120,5 +132,11 @@ The camera already pans/zooms and taps-to-grid. Next:
 5. **Headless determinism**: seeded PRNG (mulberry32) in `src/sim/`, no `Math.random()` in sim; Vitest balance tests (1,000 simulated matches).
 6. **Debug overlay** gated behind `?debug=1`: `renderer.info.render.calls`, entity counts, wave-skip + 5x/10x speed overrides.
 
-## Suggested immediate next item
-**Milestone 2 → Tap-Twice Mobile Placement** (builds directly on the range ring + tile preview from Step 2 item 3), then **100% pre-wave refund window**, then the **Preact/Zustand HUD**.
+## Suggested immediate next item — DONE ✅
+Tap-Twice Mobile Placement → 100% pre-wave refund window → Preact/Zustand HUD. All three implemented and type-checking clean.
+
+### Next: **Milestone 3 — Procedural Art Pass** (see `Docs/Step3.md`)
+✅ Stages 1 & 3 done (studio env, crystal material, sculpted island, rocks, particles, hit-flash/status tints, tracer bolts).
+
+### Suggested immediate next item
+**Pre-wave path telegraphing** — animated chevrons/pulses along the upcoming wave's path via an `onBeforeCompile` `uTime` shader injected into `pathMat` in `scene.ts`. Builds on the existing InstancedMesh path tiles. Then optional: raymarching hero vortex over the Base Core, then Milestone 4 selective bloom + dynamic quality tier.
