@@ -32,7 +32,7 @@
         flex-direction: column;
         justify-content: space-between;
       }
-      #stats, #speedcontrols, #buildbar, #nextwave, #selectedpanel { pointer-events: auto; }
+      #stats, #speedcontrols, #buildbar, #nextwave, #floatpanel { pointer-events: auto; }
       #stats {
         display: flex;
         gap: 16px;
@@ -49,20 +49,48 @@
         font-size: 14px;
         text-shadow: 0 1px 4px #000;
       }
-      #selectedpanel {
-        align-self: center;
+      /* Floating upgrade/sell panel, pinned over the selected tower by the
+         render layer (Game sets its transform each frame). */
+      #floatpanel {
+        position: fixed;
+        left: 0;
+        top: 0;
+        z-index: 10;
         display: flex;
-        gap: 8px;
+        flex-direction: column;
         align-items: center;
-        background: rgba(14, 116, 144, 0.9);
+        will-change: transform;
+      }
+      #floatpanel .fp-card {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        align-items: stretch;
+        background: rgba(14, 116, 144, 0.92);
         border: 1px solid #38bdf8;
         border-radius: 10px;
-        padding: 6px 10px;
+        padding: 8px 10px;
         font-size: 13px;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+        white-space: nowrap;
       }
-      #selectedpanel span {
+      #floatpanel .fp-info {
+        text-align: center;
         color: #e2e8f0;
         text-shadow: 0 1px 4px #000;
+      }
+      #floatpanel .fp-buttons {
+        display: flex;
+        gap: 8px;
+        justify-content: center;
+      }
+      #floatpanel .fp-arrow {
+        width: 0;
+        height: 0;
+        border-left: 8px solid transparent;
+        border-right: 8px solid transparent;
+        border-top: 9px solid #38bdf8;
+        margin-top: -1px;
       }
       #speedcontrols {
         display: flex;
@@ -89,14 +117,67 @@
         border-color: #38bdf8;
         background: rgba(14, 116, 144, 0.9);
       }
+      #floatpanel button.sell {
+        border-color: #fbbf24;
+        background: rgba(120, 80, 10, 0.9);
+      }
+      /* Upgrade button: green when affordable, red when too expensive. */
+      #floatpanel button.upgrade.can {
+        border-color: #4ade80;
+        background: rgba(22, 130, 60, 0.95);
+      }
+      #floatpanel button.upgrade.cant {
+        border-color: #f87171;
+        background: rgba(150, 35, 35, 0.95);
+        opacity: 0.75;
+        cursor: not-allowed;
+      }
+      #floatpanel button.max {
+        opacity: 0.55;
+        cursor: default;
+        border-color: rgba(148, 163, 184, 0.25);
+      }
+      #floatpanel button {
+        min-height: 38px;
+        padding: 6px 12px;
+        font-size: 13px;
+      }
       #nextwave {
         align-self: center;
         background: #16a34a;
         border-color: #4ade80;
       }
       .hidden { display: none !important; }
+      /* "+1" tier-up pop: rises from the upgraded tower and fades out.
+         Position comes from --tx/--ty set by the render layer. */
+      .tierpop {
+        position: fixed;
+        left: 0;
+        top: 0;
+        z-index: 11;
+        pointer-events: none;
+        color: #ffd75e;
+        font-weight: 800;
+        font-size: 24px;
+        text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6), 0 0 14px rgba(255, 200, 60, 0.9);
+        animation: tierpop 1s ease-out forwards;
+      }
+      @keyframes tierpop {
+        0% {
+          opacity: 0;
+          transform: translate(var(--tx), var(--ty)) translate(-50%, -100%) scale(0.4);
+        }
+        15% {
+          opacity: 1;
+          transform: translate(var(--tx), var(--ty)) translate(-50%, -115%) scale(1.2);
+        }
+        100% {
+          opacity: 0;
+          transform: translate(var(--tx), var(--ty)) translate(-50%, -260%) scale(1);
+        }
+      }
     </style>
-    <script type="module" crossorigin src="/assets/index-BFEQi-6I.js"></script>
+    <script type="module" crossorigin src="/assets/index-Dzbxqjwz.js"></script>
   </head>
   <body>
     <div id="app"></div>

@@ -41,6 +41,7 @@ export function HUD() {
   const setSpeed = useStore((s) => s.setSpeed);
   const upgrade = useStore((s) => s.upgrade);
   const sell = useStore((s) => s.sell);
+  const upgradeHover = useStore((s) => s.handlers.onUpgradeHover);
   const restart = useStore((s) => s.restart);
 
   const selected = ui.selected;
@@ -54,15 +55,40 @@ export function HUD() {
         <span>Wave: {stats.waveIndex}</span>
       </div>
 
-      {selected && (
-        <div id="selectedpanel">
-          <span>
-            {selected.defId} (tier {selected.tier}) — range {selected.range.toFixed(1)}
-          </span>
-          <button onClick={() => upgrade()}>Upgrade</button>
-          <button onClick={() => sell()}>Sell</button>
-        </div>
-      )}
+      {/* Floating tower panel: positioned over the selected tower every
+          frame by the render layer (Game pins #floatpanel via CSS transform). */}
+      <div id="floatpanel" className={selected ? "" : "hidden"}>
+        {selected && (
+          <>
+            <div className="fp-card">
+              <div className="fp-info">
+                {TOWER_DEFS[selected.defId]?.displayName ?? selected.defId} Lv {selected.tier + 1} — range {selected.range.toFixed(1)}
+                {selected.nextRange != null ? ` → ${selected.nextRange.toFixed(1)}` : " (max)"}
+              </div>
+              <div className="fp-buttons">
+                {selected.nextCost != null ? (
+                  <button
+                    className={`upgrade ${stats.gold >= selected.nextCost ? "can" : "cant"}`}
+                    onMouseEnter={() => upgradeHover(true)}
+                    onMouseLeave={() => upgradeHover(false)}
+                    onClick={() => upgrade()}
+                  >
+                    Upgrade ({selected.nextCost})
+                  </button>
+                ) : (
+                  <button className="max" disabled>
+                    Max
+                  </button>
+                )}
+                <button className="sell" onClick={() => sell()}>
+                  Sell (+{selected.refund})
+                </button>
+              </div>
+            </div>
+            <div className="fp-arrow" />
+          </>
+        )}
+      </div>
 
       <div id="status">{ui.message}</div>
 

@@ -28,6 +28,9 @@ async function init() {
   // `pending` = touch-only: the def + tile awaiting a second tap to confirm.
   let chosen: string | null = null;
   let selected: any = null;
+  // Tile the currently-selected tower sits on, so the HUD hover state can push
+  // the on-map range ring up to preview the next tier's range.
+  let selectedTile: { col: number; row: number } | null = null;
   let pending: { defId: string; col: number; row: number } | null = null;
   // Coarse pointer => touch screen. Touch uses tap-twice placement; PC uses
   // hover + a single click.
@@ -40,6 +43,7 @@ async function init() {
     onChoose: (defId) => {
       chosen = defId;
       selected = null;
+      selectedTile = null;
       pending = null;
       game.setPlacement(defId);
       game.clearSelected();
@@ -50,19 +54,64 @@ async function init() {
     onUpgrade: () => {
       if (selected) {
         const res = upgradeTower(ctx, selected);
-        if (!res.ok) useUI.getState().setMessage(reason(res.reason));
+        if (!res.ok) {
+          useUI.getState().setMessage(reason(res.reason));
+        } else {
+          // Refresh the panel (new tier/range/cost) and the on-map ring,
+          // then pop a golden "+1" over the tower.
+          refreshSelected();
+          const t = selected.get(Tower);
+          if (selectedTile) game.spawnLevelPop(selectedTile.col, selectedTile.row);
+          useUI.getState().setMessage(`Upgraded to Lv ${t.tier + 1}!`);
+        }
       }
     },
     onSell: () => {
       if (selected) {
         sellTower(ctx, selected);
         selected = null;
+        selectedTile = null;
         game.setSelectedTile(-1, -1, 0);
         useUI.getState().setSelected(null);
         useUI.getState().setMessage("Tower sold.");
       }
     },
+    // Hovering the Upgrade button previews the next tier's range on the map.
+    onUpgradeHover: (hovering) => {
+      if (selectedTile && selected) {
+        const t = selected.get(Tower);
+        const next = selected.nextRange;
+        game.setSelectedTile(
+          selectedTile.col,
+          selectedTile.row,
+          hovering && next != null ? next : t.range
+        );
+      }
+    },
   };
+
+  // Recompute the selected-panel numbers (next cost/range, refund) and keep the
+  // on-map ring pinned to the tower's current range.
+  function refreshSelected() {
+    if (!selected) return;
+    const t = selected.get(Tower);
+    const def = TOWER_DEFS[t.defId];
+    const up = def.upgradeTiers?.[t.tier];
+    const nextCost = up ? up.cost : null;
+    const nextRange = up ? t.range * up.rangeMultiplier : null;
+    let refunded = def.cost;
+    for (let i = 0; i < t.tier; i++) refunded += def.upgradeTiers?.[i]?.cost ?? 0;
+    const refund = Math.floor(refunded * (ctx.betweenWaves ? 1.0 : 0.7));
+    useUI.getState().setSelected({
+      defId: t.defId,
+      tier: t.tier,
+      range: t.range,
+      nextCost,
+      nextRange,
+      refund,
+    });
+    if (selectedTile) game.setSelectedTile(selectedTile.col, selectedTile.row, t.range);
+  }
   useUI.getState().bindHandlers(handlers);
 
   // Mount the Preact HUD once into the #hud overlay.
@@ -93,15 +142,15 @@ async function init() {
       game.clearHover();
       game.clearSelected();
       const t = existing.get(Tower);
-      game.setSelectedTile(col, row, t.range);
-      useUI.getState().setChosen(null);
-      useUI.getState().setSelected({ defId: t.defId, tier: t.tier, range: t.range });
+      selectedTile = { col, row };
+      refreshSelected();
       useUI.getState().setMessage(`${t.defId} (tier ${t.tier}) — Upgrade or Sell.`);
       return;
     }
 
     // Nothing here: clear any tower selection and its range ring.
     selected = null;
+    selectedTile = null;
     game.setSelectedTile(-1, -1, 0);
     useUI.getState().setSelected(null);
 
@@ -144,6 +193,7 @@ async function init() {
     setContext(ctx);
     chosen = null;
     selected = null;
+    selectedTile = null;
     pending = null;
     game.clearPlacement();
     game.clearSelected();
