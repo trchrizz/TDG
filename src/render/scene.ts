@@ -10,11 +10,20 @@ function valueNoise(x: number, z: number, seed = 42): number {
   return n - Math.floor(n);
 }
 
+export interface ShrineHandle {
+  group: THREE.Group;
+  crystal: THREE.Mesh;
+  light: THREE.PointLight;
+  flames: THREE.Mesh[];
+  cracks: THREE.Mesh[];
+}
+
 export interface Scene {
   root: THREE.Group;
   floor: THREE.Mesh;
   path: THREE.InstancedMesh;
   base: THREE.Mesh;
+  shrine: ShrineHandle;
   update?: (time: number) => void;
 }
 
@@ -188,6 +197,42 @@ export function buildScene(
   goalLight.position.set(0, 0.7, 0);
   shrineGroup.add(goalLight);
 
+  // The defended life flame: additive fire tongues burning above the crystal.
+  // The render layer scales/flickers them with the remaining lives and puts
+  // them out when the run ends.
+  const flameMat = (color: number, opacity: number) =>
+    new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+  const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.32, 6), flameMat(0xff7b1f, 0.8));
+  flameOuter.position.y = 0.98;
+  const flameInner = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.2, 5), flameMat(0xffd75e, 0.9));
+  flameInner.position.y = 0.92;
+  shrineGroup.add(flameOuter, flameInner);
+
+  // Crack decals: dark shards embedded around the plinth, revealed one by
+  // one (visible flags) as lives are lost. Hidden again on restart since the
+  // render layer drives them purely from the current lives ratio.
+  const cracks: THREE.Mesh[] = [];
+  const crackMat = new THREE.MeshBasicMaterial({ color: 0x0a0d14 });
+  let cseed = 5;
+  const crand = () => ((cseed = (cseed * 16807) % 2147483647) - 1) / 2147483646;
+  for (let i = 0; i < 10; i++) {
+    const len = 0.12 + crand() * 0.2;
+    const crack = new THREE.Mesh(new THREE.BoxGeometry(0.022, len, 0.022), crackMat);
+    const a = crand() * (Math.PI * 2);
+    const rad = 0.28 + crand() * 0.2;
+    crack.position.set(Math.cos(a) * rad, 0.12 + crand() * 0.55, Math.sin(a) * rad);
+    crack.rotation.set(crand() - 0.5, crand() * (Math.PI * 2), crand() - 0.5);
+    crack.visible = false;
+    shrineGroup.add(crack);
+    cracks.push(crack);
+  }
+
   root.add(shrineGroup);
 
   // 8. Interior boulders & pine trees scattered on buildable grass tiles
@@ -261,6 +306,7 @@ export function buildScene(
     floor,
     path,
     base,
+    shrine: { group: shrineGroup, crystal: base, light: goalLight, flames: [flameOuter, flameInner], cracks },
     update: river.update,
   };
 }

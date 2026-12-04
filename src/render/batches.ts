@@ -90,11 +90,14 @@ export class InstancedManager {
     this.freeList.push(slot);
 
     // Collapse freed slot to scale 0 so dead entities vanish immediately.
+    // NOTE: zero the full 3x3 basis — zeroing only the diagonal leaves
+    // off-diagonal rotation components behind, so rotated (billboarded)
+    // instances would keep rendering as ghost quads.
     const m = this.mesh.instanceMatrix.array as Float32Array;
     const o = slot * 16;
-    m[o + 0] = 0;
-    m[o + 5] = 0;
-    m[o + 10] = 0;
+    m[o + 0] = 0; m[o + 1] = 0; m[o + 2] = 0;
+    m[o + 4] = 0; m[o + 5] = 0; m[o + 6] = 0;
+    m[o + 8] = 0; m[o + 9] = 0; m[o + 10] = 0;
     this.mesh.instanceMatrix.needsUpdate = true;
   }
 
@@ -124,6 +127,7 @@ export interface Particle {
   x: number; y: number; z: number;
   vx: number; vy: number; vz: number;
   life: number; maxLife: number;
+  size: number;
   r: number; g: number; b: number;
 }
 
@@ -151,17 +155,19 @@ export class ParticleManager {
   spawn(
     x: number, y: number, z: number,
     vx: number, vy: number, vz: number,
-    life: number, r: number, g: number, b: number
+    life: number, r: number, g: number, b: number,
+    size = 1
   ) {
     if (this.particles.length >= this.maxInstances) return;
-    this.particles.push({ x, y, z, vx, vy, vz, life, maxLife: life, r, g, b });
+    this.particles.push({ x, y, z, vx, vy, vz, life, maxLife: life, size, r, g, b });
   }
 
   // Burst of N particles radiating outward in a hemisphere.
   burst(
     x: number, y: number, z: number,
     speed: number, life: number, r: number, g: number, b: number,
-    count = 10
+    count = 10,
+    size = 1
   ) {
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
@@ -170,7 +176,8 @@ export class ParticleManager {
       this.spawn(
         x, y, z,
         Math.cos(a) * sp, up * sp, Math.sin(a) * sp,
-        life * (0.6 + Math.random() * 0.4), r, g, b
+        life * (0.6 + Math.random() * 0.4), r, g, b,
+        size * (0.75 + Math.random() * 0.5)
       );
     }
   }
@@ -199,7 +206,7 @@ export class ParticleManager {
       p.z += p.vz * dt;
 
       const t = p.life / p.maxLife;
-      const s = Math.max(0.001, t);
+      const s = Math.max(0.001, t) * p.size;
       const o = write * 16;
       m[o + 0] = s; m[o + 1] = 0; m[o + 2] = 0; m[o + 3] = 0;
       m[o + 4] = 0; m[o + 5] = s; m[o + 6] = 0; m[o + 7] = 0;
