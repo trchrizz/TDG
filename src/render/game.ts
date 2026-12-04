@@ -257,7 +257,13 @@ export class Game {
       const recipe = def.meshRecipe;
       const manager = this.towers.get(recipe);
       if (!manager) continue;
-      const set = this.activeTowerIds.get(recipe)!;
+      // Lazily create the per-recipe set so the first tower of a type doesn't
+      // hit undefined.add() (the map is seeded on first use, not at construction).
+      let set = this.activeTowerIds.get(recipe);
+      if (!set) {
+        set = new Set<number>();
+        this.activeTowerIds.set(recipe, set);
+      }
       set.add(t.id);
       // Recoil squash: 1 + recoil * 0.15 gives instant firing feedback.
       const scale = 1 + tw.recoil * 0.15;

@@ -17,9 +17,12 @@ world.defineSystem(
     let n = 0;
     for (const e of world.query(Position, Enemy)) {
       const pos = e.get(Position);
-      if (n < px.length) {
-        px[n] = pos.x;
-        py[n] = pos.y;
+      // Positions are looked up in SpatialHash.query() by the stored entity
+      // id (`_px[id]`), so index the scratch arrays by id too — not by the
+      // sequential counter `n`, which would read back the wrong slot.
+      if (e.id < px.length) {
+        px[e.id] = pos.x;
+        py[e.id] = pos.y;
       }
       hash.insert(e.id, pos.x, pos.y);
       n++;
