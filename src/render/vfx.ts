@@ -460,7 +460,7 @@ class GroundPool {
 interface Trail { x: number; y: number; z: number; acc: number }
 
 const PROJ_Y: Record<string, number> = { bomb: 0.5, bullet: 0.45, frost: 0.55 };
-const TRAIL_STEP: Record<string, number> = { bomb: 0.1, bullet: 0.14, frost: 0.1 };
+const TRAIL_STEP: Record<string, number> = { bomb: 0.1, bullet: 0.08, frost: 0.1 };
 
 export class FX {
   readonly meshes: THREE.InstancedMesh[];
@@ -530,7 +530,10 @@ export class FX {
     switch (visual) {
       case "bomb": g.emit({ x, y: y + 0.1, z, life, size: 0.34, c0: [1, 0.55, 0.15], gain: 0.8, fadePow: 0 }); break;
       case "frost": g.emit({ x, y, z, life, size: 0.5, c0: [0.5, 0.85, 1], gain: 0.7, fadePow: 0 }); break;
-      case "bullet": g.emit({ x, y, z, life, size: 0.3, c0: HOT, gain: 0.8, fadePow: 0 }); break;
+      case "bullet":
+        g.emit({ x, y, z, life, size: 0.42, c0: [1, 0.35, 0.12], gain: 1.0, fadePow: 0 });
+        g.emit({ x, y, z, life, size: 0.22, c0: HOT, gain: 1.1, fadePow: 0 });
+        break;
     }
 
     let t = this.trails.get(id);
@@ -573,7 +576,14 @@ export class FX {
         });
         break;
       case "bullet":
-        this.glow.emit({ x, y, z, life: rnd(0.1, 0.14), size: 0.07, size1: 0.02, c0: SPARK0, c1: SPARK1 });
+        this.glow.emit({
+          x, y, z, life: 0.16, size: 0.24, size1: 0.04,
+          c0: [1, 0.28, 0.08], c1: [0.85, 0.08, 0.02], gain: 0.95, fadePow: 1.2,
+        });
+        this.glow.emit({
+          x, y, z, life: 0.12, size: 0.11, size1: 0.02,
+          c0: HOT, c1: SPARK0, gain: 1.0, fadePow: 1.3,
+        });
         break;
       default:
         this.smoke.emit({
@@ -671,6 +681,25 @@ export class FX {
     });
     this.ring(x, 0.09, z, R, 0.38, 0.5, 0.9, 1);
     this.ring(x, 0.1, z, R * 0.45, 0.2, 0.8, 0.97, 1);
+  }
+
+  /** Continuous icy shimmer around enemies affected by Frost slow. */
+  frostAura(x: number, z: number, dt: number) {
+    if (Math.random() < dt * 7) {
+      const a = rnd(0, TAU), d = rnd(0.08, 0.36);
+      this.glow.emit({
+        x: x + Math.cos(a) * d, y: rnd(0.12, 0.55), z: z + Math.sin(a) * d,
+        vx: rnd(-0.08, 0.08), vy: rnd(0.25, 0.55), vz: rnd(-0.08, 0.08),
+        life: rnd(0.45, 0.75), size: 0.11, size1: 0.02,
+        c0: ICE0, c1: ICE1, gain: 0.85, fadeIn: 0.06, fadePow: 1.2,
+      });
+    }
+    if (Math.random() < dt * 2.2) {
+      this.frost.emit({
+        x, y: 0.06, z, life: 0.55, size: 0.42, size1: 0.56,
+        c0: ICE0, c1: ICE1, rot: rnd(0, TAU), spin: 0.4, gain: 0.55, fadeIn: 0.05, fadePow: 1.3,
+      });
+    }
   }
 
   /** Sniper hit: crisp flash, fast sparks, tiny ring, wisp of smoke. */

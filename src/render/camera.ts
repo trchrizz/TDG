@@ -1,10 +1,10 @@
 import * as THREE from "three";
 
 export class CameraController {
-  camera = new THREE.PerspectiveCamera(48, 1, 0.1, 200);
+  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
   private target = new THREE.Vector3(8, 0, 6);
-  private distance = 20;
-  private pitch = 1.05;
+  private distance = 22;
+  private pitch = 0.92;
   private yaw = Math.PI / 4;
   private last = { x: 0, y: 0 };
   private pointers = new Map<number, { x: number; y: number }>();

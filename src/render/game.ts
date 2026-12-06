@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { createRenderer, AnyRenderer } from "./renderer.ts";
+import { createRenderer, createRenderPipeline, type AnyRenderer, type RenderPipeline } from "./renderer.ts";
 import { buildScene, makeLights, makeFog, type Scene } from "./scene.ts";
 import { applyStudioEnvironment, makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import { CameraController } from "./camera.ts";
@@ -26,6 +26,8 @@ import { ENEMY_DEFS, TOWER_DEFS, MAPS, type EnemyDef } from "../data/types.ts";
 export class Game {
   private scene!: Scene;
   private renderer!: AnyRenderer;
+  private pipeline!: RenderPipeline;
+  private tierBadges = new Map<number, HTMLDivElement>();
   private threeScene!: THREE.Scene;
   public camera: CameraController;
   private fleet!: EnemyFleet;
@@ -46,7 +48,7 @@ export class Game {
   private tierGoldMaterial!: THREE.MeshStandardMaterial;
   private tierRadiantMaterial!: THREE.MeshStandardMaterial;
   private glowMaterial!: THREE.MeshBasicMaterial;
-  private bg = new THREE.Color(0x162238);
+  private bg = new THREE.Color(0x213555); // richer twilight-azure valley atmosphere
   // Reused scratch objects so tower tinting/placement allocates no per-frame
   // garbage (full TRS placement powers idle turret sway + tier attachments).
   private tmpColor = new THREE.Color();
@@ -132,6 +134,7 @@ export class Game {
     // Studio reflections: one-time PMREM env map so metal/crystal parts pick
     // up rim highlights. Mobile-safe (no per-frame HDRI work).
     applyStudioEnvironment(this.renderer, this.threeScene, 0.35);
+    this.pipeline = createRenderPipeline(this.renderer, this.threeScene, this.camera.camera);
 
     this.scene = buildScene(map);
     this.threeScene.add(this.scene.root);
@@ -178,13 +181,13 @@ export class Game {
       new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.4 }),
       1024
     );
-    // Sniper: slim fast bullet bolt, additive white-gold.
+    // Sniper: slim fast bullet bolt, additive crimson-gold beam core.
     this.tracers = new InstancedManager(
-      bulletGeometry(0.5),
+      bulletGeometry(0.65),
       new THREE.MeshStandardMaterial({
-        emissive: 0xfff2cc,
-        emissiveIntensity: 1.6,
-        color: 0xffffff,
+        emissive: 0xff4d1a,
+        emissiveIntensity: 2.2,
+        color: 0xffe0b2,
         blending: THREE.AdditiveBlending,
         transparent: true,
         depthWrite: false,
@@ -310,22 +313,45 @@ export class Game {
     this.tileMesh.position.y = 0.03;
     this.threeScene.add(this.tileMesh);
 
-    // Range ring: a flat ring whose outer radius is scaled to the tower range.
+    // Range ring: a soft glowing radial-gradient disc whose outer radius is
+    // scaled to the tower range.
     this.rangeRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.9, 1.0, 48),
-      new THREE.MeshStandardMaterial({
-        color: 0x88ccff,
+      new THREE.PlaneGeometry(2, 2),
+      new THREE.MeshBasicMaterial({
+        map: this.makeRangeRingTexture(),
+        color: 0x7dd3fc,
         transparent: true,
-        opacity: 0.55,
-        side: THREE.DoubleSide,
-        emissive: 0x3366aa,
-        emissiveIntensity: 0.5,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       })
     );
     this.rangeRing.rotation.x = -Math.PI / 2;
     this.threeScene.add(this.rangeRing);
 
     this.bindResize();
+  }
+
+  private makeRangeRingTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const c = document.createElement("canvas");
+    c.width = c.height = size;
+    const g = c.getContext("2d")!;
+    const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grad.addColorStop(0.0, "rgba(255,255,255,0.03)");
+    grad.addColorStop(0.78, "rgba(255,255,255,0.08)");
+    grad.addColorStop(0.92, "rgba(255,255,255,0.35)");
+    grad.addColorStop(0.965, "rgba(255,255,255,0.95)");
+    grad.addColorStop(0.99, "rgba(255,255,255,0.4)");
+    grad.addColorStop(1.0, "rgba(255,255,255,0.0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
   }
 
   // --- Placement indicator API ---
@@ -462,6 +488,7 @@ export class Game {
       if (w <= 0 || h <= 0) return;
       this.camera.resize(w, h);
       this.renderer.setSize(w, h, false);
+      this.pipeline?.setSize(w, h);
     };
     syncSize();
     new ResizeObserver(syncSize).observe(this.canvas);
@@ -598,6 +625,11 @@ export class Game {
       this.tmpScale.set(Math.max(0.0001, 0.5 * ratio), 0.07, 1);
       this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
       this.hpFg.place(e.id, this.tmpVec, this.tmpMat4, this.hpColor(ratio));
+
+      // Frosted shimmer around enemies slowed by the Frost tower.
+      if (e.has(Status) && e.get(Status).kind === "slow") {
+        this.particles.frostAura(pos.x, z, dt);
+      }
     }
     this.fleet.syncActive(this.activeEnemyIds);
 
@@ -646,7 +678,8 @@ export class Game {
           break;
         }
         case "bullet":
-          this.renderBolt(this.tracers, p.id, { x: pos.x, z }, vel, 0.45, 1, 0.95, 0.75);
+          // Fiery crimson-gold bolt for the red-gold sniper beam.
+          this.renderBolt(this.tracers, p.id, { x: pos.x, z }, vel, 0.55, 1.8, 0.38, 0.14);
           break;
         case "frost":
           this.renderBolt(this.frostBolts, p.id, { x: pos.x, z }, vel, 0.55, 0.55, 0.85, 1, true);
@@ -918,6 +951,45 @@ export class Game {
 
     this.scene.update?.(this.simTime);
 
-    this.renderer.render(this.threeScene, this.camera.camera);
+    this.updateTierBadges();
+    this.pipeline.render();
+  }
+
+  // Projected "Lv N" badges above upgraded towers (gold-rimmed pills).
+  private updateTierBadges() {
+    const hud = document.getElementById("hud");
+    if (!hud) return;
+    const cw = this.canvas.clientWidth || window.innerWidth;
+    const ch = this.canvas.clientHeight || window.innerHeight;
+    const liveUpgraded = new Set<number>();
+
+    for (const t of world.query(Tower, Position)) {
+      const tw = t.get(Tower);
+      if (tw.tier <= 0) continue;
+      liveUpgraded.add(t.id);
+
+      let badge = this.tierBadges.get(t.id);
+      if (!badge) {
+        badge = document.createElement("div");
+        badge.className = "tower-lvl-badge";
+        hud.appendChild(badge);
+        this.tierBadges.set(t.id, badge);
+      }
+      const label = `Lv ${tw.tier + 1}`;
+      if (badge.textContent !== label) badge.textContent = label;
+
+      const pos = t.get(Position);
+      this.tmpVec.set(pos.x, 1.48, pos.z ?? pos.y).project(this.camera.camera);
+      const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
+      const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch;
+      badge.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+    }
+
+    for (const [id, badge] of this.tierBadges) {
+      if (!liveUpgraded.has(id)) {
+        badge.remove();
+        this.tierBadges.delete(id);
+      }
+    }
   }
 }
