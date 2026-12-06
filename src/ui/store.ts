@@ -1,18 +1,13 @@
-// Zustand store for the HUD overlay (Milestone 2 — replaces the vanilla DOM HUD).
-//
-// The sim/render layers only ever mutate this store through its actions; the
-// Preact HUD subscribes to the slices it renders and re-renders only when they
-// change. We use zustand/vanilla (createStore) instead of the default entry so
-// there is no dependency on "react" — Preact's useSyncExternalStore hook drives
-// the subscription instead.
-
+// Zustand store for the HUD overlay.
 import { createStore } from "zustand/vanilla";
 
 export type Speed = 1 | 2 | 3;
 
 export interface HUDHandlers {
   onStartWave: () => void;
-  onChoose: (defId: string) => void;
+  onSelectBuildTower: (defId: string) => void;
+  onConfirmBuild: () => void;
+  onCloseFloat: () => void;
   onSpeed: (s: Speed) => void;
   onUpgrade: () => void;
   onSell: () => void;
@@ -24,11 +19,17 @@ export interface SelectedTower {
   defId: string;
   tier: number;
   range: number;
-  // Next upgrade cost / resulting range (null when at max tier).
+  damage: number;
   nextCost: number | null;
   nextRange: number | null;
-  // Sell refund under the current between-waves window.
+  nextDamage: number | null;
   refund: number;
+}
+
+export interface BuildMenuState {
+  col: number;
+  row: number;
+  previewDefId: string;
 }
 
 export interface UIState {
@@ -40,21 +41,23 @@ export interface UIState {
   gameOver: boolean;
   // UI state.
   speed: Speed;
-  chosen: string | null;
+  buildMenu: BuildMenuState | null;
   selected: SelectedTower | null;
   message: string;
-  // Handlers wired in by the run layer (main.ts).
+  // Handlers wired in by the run layer (main.tsx).
   handlers: HUDHandlers;
   bindHandlers: (h: HUDHandlers) => void;
   // Mutators.
   setStats: (g: number, l: number, w: number, between: boolean, over: boolean) => void;
   setSpeed: (s: Speed) => void;
-  setChosen: (id: string | null) => void;
+  setBuildMenu: (b: BuildMenuState | null) => void;
   setSelected: (s: SelectedTower | null) => void;
   setMessage: (m: string) => void;
-  // Actions that both update the store and forward to the sim.
+  // Actions.
   startWave: () => void;
-  choose: (id: string) => void;
+  selectBuildTower: (defId: string) => void;
+  confirmBuild: () => void;
+  closeFloat: () => void;
   upgrade: () => void;
   sell: () => void;
   restart: () => void;
@@ -62,7 +65,9 @@ export interface UIState {
 
 const noopHandlers: HUDHandlers = {
   onStartWave: () => {},
-  onChoose: () => {},
+  onSelectBuildTower: () => {},
+  onConfirmBuild: () => {},
+  onCloseFloat: () => {},
   onSpeed: () => {},
   onUpgrade: () => {},
   onSell: () => {},
@@ -77,7 +82,7 @@ export const useUI = createStore<UIState>((set, get) => ({
   betweenWaves: true,
   gameOver: false,
   speed: 1,
-  chosen: null,
+  buildMenu: null,
   selected: null,
   message: "",
   handlers: noopHandlers,
@@ -86,16 +91,18 @@ export const useUI = createStore<UIState>((set, get) => ({
 
   setStats: (g, l, w, between, over) =>
     set({ gold: g, lives: l, waveIndex: w, betweenWaves: between, gameOver: over }),
-  setSpeed: (s) => set({ speed: s }),
-  setChosen: (id) => set({ chosen: id }),
+  setSpeed: (s) => {
+    set({ speed: s });
+    get().handlers.onSpeed(s);
+  },
+  setBuildMenu: (b) => set({ buildMenu: b }),
   setSelected: (s) => set({ selected: s }),
   setMessage: (m) => set({ message: m }),
 
   startWave: () => get().handlers.onStartWave(),
-  choose: (id) => {
-    set({ chosen: id });
-    get().handlers.onChoose(id);
-  },
+  selectBuildTower: (defId) => get().handlers.onSelectBuildTower(defId),
+  confirmBuild: () => get().handlers.onConfirmBuild(),
+  closeFloat: () => get().handlers.onCloseFloat(),
   upgrade: () => get().handlers.onUpgrade(),
   sell: () => get().handlers.onSell(),
   restart: () => get().handlers.onRestart(),

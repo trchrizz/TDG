@@ -1,31 +1,38 @@
 // Tower targeting: acquire the best enemy within range based on the tower's
 // targeting mode. Uses a shared spatial hash for O(1) candidate queries.
-import { world, Position, Tower, Health, Enemy } from "../world.ts";
+import { world, Position, Tower, Health, Enemy, Dead } from "../world.ts";
 import { getContext } from "../ctxRef.ts";
 import { SpatialHash } from "../spatial.ts";
 
 const hash = new SpatialHash(4);
-const px = new Float32Array(4096);
-const py = new Float32Array(4096);
+let px = new Float32Array(4096);
+let py = new Float32Array(4096);
 const candidates: number[] = [];
+
+function ensureCapacity(id: number) {
+  if (id < px.length) return;
+  let next = px.length * 2;
+  while (next <= id) next *= 2;
+  const npx = new Float32Array(next);
+  const npy = new Float32Array(next);
+  npx.set(px);
+  npy.set(py);
+  px = npx;
+  py = npy;
+}
 
 // Populate the spatial hash from every enemy position (runs each tick).
 world.defineSystem(
   () => {
     const ctx = getContext();
     hash.resize(ctx.width, ctx.height);
-    let n = 0;
     for (const e of world.query(Position, Enemy)) {
+      if (e.has(Dead)) continue;
       const pos = e.get(Position);
-      // Positions are looked up in SpatialHash.query() by the stored entity
-      // id (`_px[id]`), so index the scratch arrays by id too — not by the
-      // sequential counter `n`, which would read back the wrong slot.
-      if (e.id < px.length) {
-        px[e.id] = pos.x;
-        py[e.id] = pos.y;
-      }
+      ensureCapacity(e.id);
+      px[e.id] = pos.x;
+      py[e.id] = pos.y;
       hash.insert(e.id, pos.x, pos.y);
-      n++;
     }
     hash.setPositions(px, py);
   },
@@ -34,23 +41,43 @@ world.defineSystem(
 
 world.defineSystem(
   (entities) => {
+    const ctx = getContext();
+    const wps = ctx.map.waypoints;
     hash.setPositions(px, py);
+
     for (const tower of entities) {
       const t = tower.get(Tower);
       const pos = tower.get(Position);
+      const rangeSq = t.range * t.range;
+
+      // Keep tracking the current target as long as it is alive and still in range.
+      if (t.targetId != null) {
+        const current = world.getEntity(t.targetId);
+        if (current && current.has(Enemy) && current.has(Position) && !current.has(Dead)) {
+          const cpos = current.get(Position);
+          const cdx = cpos.x - pos.x;
+          const cdy = cpos.y - pos.y;
+          if (cdx * cdx + cdy * cdy <= rangeSq) {
+            continue;
+          }
+        }
+      }
+
       candidates.length = 0;
       hash.query(pos.x, pos.y, t.range, candidates);
       let best: number | null = null;
       let bestScore = Infinity;
+
       for (let i = 0; i < candidates.length; i++) {
         const e = world.getEntity(candidates[i]);
-        if (!e || !e.has(Enemy)) continue;
+        if (!e || !e.has(Enemy) || e.has(Dead)) continue;
         const en = e.get(Enemy);
         const epos = e.get(Position);
         const dx = epos.x - pos.x;
         const dy = epos.y - pos.y;
         const d2 = dx * dx + dy * dy;
-        if (d2 > t.range ** 2) continue;
+        if (d2 > rangeSq) continue;
+
         let score: number;
         switch (t.targeting) {
           case "closest":
@@ -59,13 +86,19 @@ world.defineSystem(
           case "strongest":
             score = -e.get(Health).current;
             break;
-          case "last":
-            score = en.waypointIndex;
+          case "last": {
+            const wpIdx = wps[Math.min(en.waypointIndex, wps.length - 1)];
+            const wpDist = Math.hypot(ctx.tileCenterX[wpIdx] - epos.x, ctx.tileCenterY[wpIdx] - epos.y);
+            score = en.waypointIndex - wpDist * 0.01;
             break;
+          }
           case "first":
-          default:
-            score = -en.waypointIndex;
+          default: {
+            const wpIdx = wps[Math.min(en.waypointIndex, wps.length - 1)];
+            const wpDist = Math.hypot(ctx.tileCenterX[wpIdx] - epos.x, ctx.tileCenterY[wpIdx] - epos.y);
+            score = -en.waypointIndex + wpDist * 0.01;
             break;
+          }
         }
         if (score < bestScore) {
           bestScore = score;

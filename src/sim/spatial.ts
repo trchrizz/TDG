@@ -1,9 +1,3 @@
-// Flat 2D spatial hash grid for O(1) (amortized) neighbor / target queries.
-//
-// The sim is fully headless: this module imports nothing from Three.js. It
-// only deals in plain numbers so it can run on a fixed timestep with zero
-// per-frame allocation.
-
 export class SpatialHash {
   private cellSize: number;
   private cellW: number;
@@ -17,9 +11,15 @@ export class SpatialHash {
   }
 
   resize(worldW: number, worldH: number) {
-    this.cellW = Math.max(1, Math.ceil(worldW / this.cellSize));
-    this.cellH = Math.max(1, Math.ceil(worldH / this.cellSize));
-    this.map.clear();
+    const nextW = Math.max(1, Math.ceil(worldW / this.cellSize));
+    const nextH = Math.max(1, Math.ceil(worldH / this.cellSize));
+    if (nextW !== this.cellW || nextH !== this.cellH) {
+      this.cellW = nextW;
+      this.cellH = nextH;
+      this.map.clear();
+    } else {
+      this.clear();
+    }
   }
 
   private key(cx: number, cy: number) {
@@ -46,11 +46,14 @@ export class SpatialHash {
   }
 
   clear() {
-    this.map.clear();
+    for (const bucket of this.map.values()) {
+      bucket.clear();
+    }
   }
 
   // Query every candidate within `radius` of (x, y).
   query(x: number, y: number, radius: number, out: number[]) {
+    out.length = 0;
     const minCx = Math.max(0, Math.floor((x - radius) / this.cellSize));
     const maxCx = Math.min(this.cellW - 1, Math.floor((x + radius) / this.cellSize));
     const minCy = Math.max(0, Math.floor((y - radius) / this.cellSize));

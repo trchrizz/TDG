@@ -41,40 +41,36 @@ interface SystemDef {
 export class ECSWorld {
   private nextCompId = 0;
   private nextEntityId = 1;
-  private alive = new Set<EntityId>();
+  private entities = new Map<EntityId, Entity>();
   private componentMap = new Map<number, ComponentDef>();
   private systems: SystemDef[] = [];
-  private dirty = true;
-  private cachedQuery: Map<number, Entity[]> = new Map();
 
   defineComponent<T>(id: string, factory?: () => T): ComponentDef {
     const f = factory ?? (() => null);
     const def: ComponentDef = { id: this.nextCompId++, factory: f as () => any, store: new Map() };
     Object.defineProperty(def, "name", { value: id, enumerable: false });
     this.componentMap.set(def.id, def);
-    this.invalidate();
     return def;
   }
 
   createEntity(): Entity {
     const id = this.nextEntityId++;
-    this.alive.add(id);
-    return new Entity(this, id);
+    const entity = new Entity(this, id);
+    this.entities.set(id, entity);
+    return entity;
   }
 
   getEntity(id: EntityId): Entity | undefined {
-    return this.alive.has(id) ? new Entity(this, id) : undefined;
+    return this.entities.get(id);
   }
 
   removeEntity(id: EntityId) {
-    this.alive.delete(id);
-    this.invalidate();
+    if (!this.entities.delete(id)) return;
     for (const comp of this.componentMap.values()) comp.store.delete(id);
   }
 
   // Query entities that have ALL of `comps`.
   query(...comps: ComponentDef[]): Entity[] {
-    if (this.dirty) this.rebuildQueries();
     return this.match(comps);
   }
 
@@ -107,18 +103,17 @@ export class ECSWorld {
   }
 
   clear() {
-    this.alive.clear();
+    this.entities.clear();
+    this.nextEntityId = 1;
     for (const comp of this.componentMap.values()) comp.store.clear();
-    this.cachedQuery.clear();
-    this.dirty = true;
   }
 
   // --- internals (used by Entity) ---
 
   addComponent(comp: ComponentDef, id: EntityId, value?: any) {
+    if (!this.entities.has(id)) return;
     const d = this.componentMap.get(comp.id)!;
     d.store.set(id, value === undefined ? d.factory() : value);
-    this.invalidate();
   }
 
   getComponent(comp: ComponentDef, id: EntityId): any {
@@ -131,7 +126,6 @@ export class ECSWorld {
 
   deleteComponent(comp: ComponentDef, id: EntityId) {
     this.componentMap.get(comp.id)!.store.delete(id);
-    this.invalidate();
   }
 
   // --- internals ---
@@ -163,19 +157,12 @@ export class ECSWorld {
           break;
         }
       }
-      if (ok) out.push(new Entity(this, id));
+      if (ok) {
+        const entity = this.entities.get(id);
+        if (entity) out.push(entity);
+      }
     }
     return out;
-  }
-
-  private rebuildQueries() {
-    this.cachedQuery.clear();
-    this.dirty = false;
-  }
-
-  private invalidate() {
-    this.dirty = true;
-    this.cachedQuery.clear();
   }
 }
 

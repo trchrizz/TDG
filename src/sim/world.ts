@@ -81,6 +81,8 @@ export const Tower = world.defineComponent<{
 
 export const Projectile = world.defineComponent<{
   targetId: number | null;
+  targetX?: number;
+  targetY?: number;
   speed: number;
   damage: number;
   radius: number;
@@ -129,14 +131,13 @@ world.defineSystem(
     for (const e of entities) {
       const s = e.get(Status);
       s.remaining -= dt;
-      if (s.kind === "burn") {
-        const hp = e.get(Health);
-        hp.current -= s.damagePerSecond * dt;
+      if (s.kind === "burn" && s.damagePerSecond > 0) {
+        e.get(Health).current -= s.damagePerSecond * dt;
       }
       if (s.remaining <= 0) e.delete(Status);
     }
   },
-  { with: [Status, Health] }
+  { with: [Status, Health], without: [Dead] }
 );
 
 export function resetWorld() {
