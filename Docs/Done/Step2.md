@@ -1,3 +1,11 @@
+# Step 2 — Status: ✅ DONE (verified)
+
+> Audited against the codebase: all 5 items confirmed in code
+> (`cleanup.ts`, ECS `alive` set, range ring/recoil in `game.ts`, wave scaling + restart,
+> tower silhouettes in `meshes.ts`), plus tap-twice mobile placement (`main.tsx`),
+> 100% pre-wave refund (`build.ts`), and Preact/Zustand HUD (`hud.tsx` + `store.ts`).
+> Moved to `Docs/Done/`.
+
 # Step 2 — Simulation & Render Improvements
 
 All 5 items below are **implemented, type-checked (`npx tsc --noEmit` clean), and building (`npx vite build` succeeds)**.

@@ -165,7 +165,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 20,
     speed: 2.2,
     damage: 1,
-    meshRecipe: "blob",
+    meshRecipe: "grunt",
     color: [0.75, 0.35, 0.35],
   },
   runner: {
@@ -175,7 +175,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 12,
     speed: 4.2,
     damage: 1,
-    meshRecipe: "blob",
+    meshRecipe: "runner",
     color: [0.85, 0.6, 0.25],
   },
   tank: {
@@ -186,7 +186,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     speed: 1.4,
     damage: 3,
     statusResistance: 0.5,
-    meshRecipe: "blob",
+    meshRecipe: "tank",
     color: [0.45, 0.6, 0.4],
   },
   boss: {
@@ -196,7 +196,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 600,
     speed: 1.2,
     damage: 10,
-    meshRecipe: "blob",
+    meshRecipe: "boss",
     color: [0.6, 0.25, 0.7],
   },
 };

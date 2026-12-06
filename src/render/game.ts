@@ -5,6 +5,7 @@ import { applyStudioEnvironment, makeCrystalMaterial, makeNoiseTexture } from ".
 import { CameraController } from "./camera.ts";
 import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry, ParticleManager, RingFX } from "./batches.ts";
 import { buildTowerMesh, buildTierMesh, TOWER_GLOW_ANCHORS } from "./meshes.ts";
+import { EnemyFleet } from "./enemies.ts";
 import {
   world,
   Position,
@@ -26,7 +27,7 @@ export class Game {
   private renderer!: AnyRenderer;
   private threeScene!: THREE.Scene;
   public camera: CameraController;
-  private enemies!: InstancedManager;
+  private fleet!: EnemyFleet;
   // Tiny billboard HP bars: dark backing plate + colored fill.
   private hpBg!: InstancedManager;
   private hpFg!: InstancedManager;
@@ -139,11 +140,7 @@ export class Game {
     this.prevLives = this.maxLives;
     this.flameOut = false;
 
-    this.enemies = new InstancedManager(
-      sphereGeometry(0.32),
-      new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.1 }),
-      2048
-    );
+    this.fleet = new EnemyFleet(ENEMY_DEFS, 1024);
     // HP bars: left-anchored unit plane for the fill (scaled by hp ratio),
     // plain plane for the dark backing. Unlit so the color ramp reads clearly.
     const hpFillGeo = new THREE.PlaneGeometry(1, 1);
@@ -303,7 +300,7 @@ export class Game {
     glowManager.mesh.castShadow = false;
     glowManager.mesh.receiveShadow = false;
     this.threeScene.add(
-      this.enemies.mesh,
+      ...this.fleet.meshes,
       this.hpBg.mesh,
       this.hpFg.mesh,
       this.projectiles.mesh,
@@ -482,8 +479,8 @@ export class Game {
     window.addEventListener("resize", syncSize);
   }
 
-  private enemyColor(e: any, def: EnemyDef): THREE.Color {
-    const color = new THREE.Color(def.color[0], def.color[1], def.color[2]);
+  private enemyColor(e: any, _def?: EnemyDef): THREE.Color {
+    const color = new THREE.Color(1, 1, 1);
     if (e.has(Status)) {
       const s = e.get(Status);
       if (s.kind === "slow") {
@@ -567,6 +564,7 @@ export class Game {
     // and at equal depth paints its black over the fill.
     const camFwd = this.tmpVec3.set(0, 0, -1).applyQuaternion(camQ);
 
+    this.fleet.update(dt);
     this.activeEnemyIds.clear();
     for (const e of world.query(Enemy, Movable, Position)) {
       if (e.has(Dead)) continue;
@@ -590,16 +588,19 @@ export class Game {
       });
       this.prevEnemyHealth.set(e.id, hp);
 
-      this.enemies.upsert(
+      this.fleet.upsert(
         e.id,
-        { x: pos.x, y: 0.35, z },
-        this.enemyColor(e, def)
+        def,
+        pos.x,
+        z,
+        this.enemyColor(e, def),
+        (this.enemyFlash.get(e.id) ?? 0) / 0.07
       );
 
       // Tiny hp bar floating over the head, billboarded to the camera.
       const hpE = e.get(Health);
       const ratio = Math.max(0, Math.min(1, hpE.current / Math.max(1, hpE.max)));
-      this.tmpVec.set(pos.x, 0.82, z).addScaledVector(camFwd, 0.015);
+      this.tmpVec.set(pos.x, this.fleet.hpBarY(def.id), z).addScaledVector(camFwd, 0.015);
       this.tmpScale.set(0.64, 0.15, 1);
       this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
       this.hpBg.place(e.id, this.tmpVec, this.tmpMat4, this.WHITE);
@@ -609,7 +610,7 @@ export class Game {
       this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
       this.hpFg.place(e.id, this.tmpVec, this.tmpMat4, this.hpColor(ratio));
     }
-    this.enemies.syncActive(this.activeEnemyIds);
+    this.fleet.syncActive(this.activeEnemyIds);
 
     // Spawn death burst when an enemy disappears from the active set.
     for (const [id, meta] of this.prevEnemyMeta) {

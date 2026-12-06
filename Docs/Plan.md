@@ -80,63 +80,33 @@ Query-Flagged Debug Overlay (?debug=1): Gate a lightweight debug panel behind a 
 
 ---
 
-# Next Steps — Where We Are & What's Next
+# Next Steps — Where We Are & What's Next (Status Audit — Verified Against Code)
 
-## Done so far
-- **Milestone 1** (headless sim + graybox grid): complete.
-- **Step 2** (all 5 items): complete — system order/kill rewards, ECS hot-path fix, range ring + tile preview + recoil, multi-wave scaling + game over/restart, and distinct procedural tower silhouettes. Type-checked and building.
+## Done so far (audited & moved to `Docs/Done/`)
+- **Step 1 / Milestone 1** (headless sim + graybox grid): ✅ complete → `Docs/Done/Step1.md`
+- **Step 2 / Milestone 2** (all 5 items + tap-twice placement, pre-wave refund, Preact/Zustand HUD): ✅ complete → `Docs/Done/Step2.md`
+- **Step 3 / Milestone 3** Stages 1 & 3: ✅ verified done (`Docs/Step3.md` stays open):
+  - Studio env + noise bump maps + crystal material (`src/render/procedural.ts`)
+  - Sculpted floating island + merged rocks (`src/render/scene.ts`)
+  - `ParticleManager`, hit-flash/slow/burn instance tints, tracer bolts (`src/render/batches.ts`, `game.ts`)
 
-## Recommended order for the remaining work
+## ❌ What's Missing (verified — no code exists yet)
+1. **Pre-wave path telegraphing** (Step 3 remainder) — chevrons/pulse on `pathMat`; the `uTime` shader in `river.ts` is water only.
+2. **Raymarching hero vortex** over Base Core (Step 3, optional).
+3. **Selective bloom** — no EffectComposer/UnrealBloomPass anywhere.
+4. **Dynamic quality tier** — no rolling frame-time monitor / auto shadow-disable at >22 ms (pixel-ratio clamp `min(dpr, 2)` ✅ done in `renderer.ts`).
+5. **Save system** — nothing: no IndexedDB, no `meta_v1`/`active_run_v1`, no `storage.persist()`, no schema migrations, no save-code transfer.
+6. **Audio** — no Howler/Web Audio, zero SFX code, no polyphony caps.
+7. **Headless determinism** — no seeded PRNG (mulberry32) in `src/sim/`; no Vitest balance tests (vitest not in deps).
+8. **PWA** — no `vite-plugin-pwa`, no offline precache.
+9. **Mobile hardening gaps** — `100dvh`/`touch-action`/`safe-area` ✅ done in `index.html`; missing: mobile-specific 1.5 DPR cap, wake-lock, auto-pause + save on `visibilitychange`.
+10. **Instanced floating popups** — no damage/gold number atlas quads.
+11. **Debug overlay** — no `?debug=1` panel (draw calls, entity counts, wave-skip, 5x/10x).
+12. **Content expansion** — `src/data/` still just `types.ts` (single map, current tower/enemy set).
 
-### Milestone 2 — Unified Camera & Touch/Mouse Placement (refinement) [DONE]
-1. ✅ **Tap-Twice Placement on Mobile** — done in `src/main.tsx` (`pending` buffer; touch uses ghost+range ring on first tap, second tap confirms; PC single-click). `isTouch = matchMedia('(pointer: coarse)')`.
-2. ✅ **100% Pre-Wave Refund Window** — done in `src/sim/build.ts` (`sellTower`: `refundFactor = ctx.betweenWaves ? 1.0 : 0.7`; refunds original cost + upgrades).
-3. ✅ **Preact + Zustand HUD** — done in `src/ui/hud.tsx` + `src/ui/store.ts` (zustand/vanilla, re-renders only on subscribed slices). Type-checks clean.
-
-### Milestone 3 — Procedural Art Pass (build on Step 2 item 5)
-Implemented in stages; type-checks and builds clean.
-
-**Stage 1 — PBR materials & lighting (DONE ✅)**
-1. ✅ **Studio reflections** — `applyStudioEnvironment()` in `src/render/procedural.ts` (RoomEnvironment + PMREM, one-time at boot; `environmentIntensity = 0.35`).
-2. ✅ **Procedural roughness/bump maps** — `makeNoiseTexture()` (deterministic LCG) on floor, ground, and path materials (`bumpScale: 0.02`).
-3. ✅ **Mobile-safe crystal material** — `makeCrystalMaterial()` (`MeshPhysicalMaterial` clearcoat + iridescence, no multi-pass transmission); Frost towers use it.
-4. ✅ **Sculpted floating island base** — subdivided `BoxGeometry` with deterministic noise displaced on bottom/sides only (top stays flat).
-5. ✅ **Decorative rocks** — merged via `mergeGeometries()` (1 draw call), scattered deterministically on buildable tiles.
-
-**Stage 3 — Combat feedback (DONE ✅)**
-1. ✅ **Pooled burst particles** — `ParticleManager` (1024 max, 1 draw call, TetrahedronGeometry, gravity + fade-to-zero). Spawned on enemy death / projectile impact.
-2. ✅ **Instance-color hit flashes + status tints** — `enemyColor()`: slow→cyan, burn→pulsing orange, damage flash→white (70 ms). Driven via `setColorAt`.
-3. ✅ **Stretched tracer bolts** — `renderTracer()`: tapered cylinder oriented along velocity (quaternion compose), additive blending, for Sniper/Frost.
-
-**Remaining (next)**
-1. ⬜ **Pre-wave path telegraphing** — animated chevrons/pulses along the upcoming wave's path (onBeforeCompile `uTime` shader on `pathMat`).
-2. ⬜ **Targeted raymarching hero object** — 16-step SDF vortex shader on a single sphere over the Base Core (optional, hero-only).
-3. ⬜ **Mobile-safe selective bloom** — EffectComposer → UnrealBloomPass (threshold 0.85, half-res) + dynamic shadow toggle (see Milestone 4).
-
-### Milestone 4 — Mobile Profiling & Data Expansion
-1. Dynamic quality tier: auto-disable real-time shadows when avg frame time > 22 ms.
-2. Clamp pixel ratio (`min(devicePixelRatio, 2)`), half-res bloom if added.
-3. Scale content in `src/data/` (more towers, enemies, maps).
-
-### Save System (from "Recommended Save Setup")
-1. Split meta-save (`meta_v1`) from run snapshot (`active_run_v1`).
-2. Direct ArrayBuffer/IndexedDB binary serialization of bitECS TypedArray slices.
-3. `navigator.storage?.persist()` on startup; schema versioning + migrations.
-4. Copy/Import Save Code (compressed Base64) for PC ↔ mobile transfer.
-
-### Hardening & Polish (from "Mobile Browser & PWA Hardening", "High-FPS Audio", "Dev Tooling")
-1. **PWA**: `vite-plugin-pwa` precache manifest for offline boot.
-2. **Browser defaults**: `touch-action: none`, `overscroll-behavior: none`, `user-select: none`; `100dvh` root; `env(safe-area-inset-*)` padding; `navigator.wakeLock` during waves; auto-pause + save on `visibilitychange`.
-3. **Audio**: SFX polyphony cap (max 3 overlapping instances / 80 ms) + pitch jitter (0.92–1.08).
-4. **Instanced floating popups**: draw damage/gold numbers onto an offscreen 2D canvas texture atlas, render via a pooled camera-facing quad InstancedMesh (no DOM reflow).
-5. **Headless determinism**: seeded PRNG (mulberry32) in `src/sim/`, no `Math.random()` in sim; Vitest balance tests (1,000 simulated matches).
-6. **Debug overlay** gated behind `?debug=1`: `renderer.info.render.calls`, entity counts, wave-skip + 5x/10x speed overrides.
-
-## Suggested immediate next item — DONE ✅
-Tap-Twice Mobile Placement → 100% pre-wave refund window → Preact/Zustand HUD. All three implemented and type-checking clean.
-
-### Next: **Milestone 3 — Procedural Art Pass** (see `Docs/Step3.md`)
-✅ Stages 1 & 3 done (studio env, crystal material, sculpted island, rocks, particles, hit-flash/status tints, tracer bolts).
-
-### Suggested immediate next item
-**Pre-wave path telegraphing** — animated chevrons/pulses along the upcoming wave's path via an `onBeforeCompile` `uTime` shader injected into `pathMat` in `scene.ts`. Builds on the existing InstancedMesh path tiles. Then optional: raymarching hero vortex over the Base Core, then Milestone 4 selective bloom + dynamic quality tier.
+## Suggested order
+1. Pre-wave path telegraphing → finishes Step 3 (smallest item)
+2. Dynamic quality tier + frame-time monitor (Milestone 4)
+3. Save system (blocks mid-match resume — core mobile feature)
+4. Audio + SFX polyphony caps
+5. Determinism (mulberry32 + Vitest), PWA, popups, debug overlay, content expansion
