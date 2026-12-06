@@ -54,6 +54,7 @@ export function HUD() {
   const setSpeed = useStore((s) => s.setSpeed);
   const upgrade = useStore((s) => s.upgrade);
   const sell = useStore((s) => s.sell);
+  const cycleTarget = useStore((s) => s.cycleTarget);
   const upgradeHover = useStore((s) => s.handlers.onUpgradeHover);
   const restart = useStore((s) => s.restart);
 
@@ -86,6 +87,9 @@ export function HUD() {
           e.preventDefault();
           startWave();
         }
+      } else if ((e.key === "t" || e.key === "T") && s.selected) {
+        e.preventDefault();
+        cycleTarget();
       } else if (e.key === "Escape" && (s.buildMenu || s.selected)) {
         e.preventDefault();
         closeFloat();
@@ -207,6 +211,14 @@ export function HUD() {
                   <span className="fp-stat-cur">{Math.round(selected.damage)}</span>
                 </div>
               )}
+
+              <button
+                type="button"
+                className="fp-target"
+                onClick={() => cycleTarget()}
+              >
+                Target: <strong>{selected.targeting}</strong>
+              </button>
 
               <div className="fp-buttons">
                 {selected.nextCost != null ? (

@@ -65,33 +65,48 @@ export function startWave(ctx: GameContext) {
   ctx.waveIndex++;
   const w = ctx.waveIndex;
   const def = ctx.map.startWave;
+
   const scale = 1 + (w - 1) * 0.25;
+  const density = 1 + (w - 1) * 0.05;
 
   const groups = def.groups.map((g) => ({
     defId: g.defId,
     count: Math.round(g.count * scale),
-    spacing: g.spacing,
+    spacing: Math.max(0.25, g.spacing / density),
     spawned: 0,
     timer: 0,
   }));
 
+  // Every 4th wave: dense Runner rush to test Frost slows and Bomber splash.
+  if (w >= 4 && w % 4 === 0) {
+    groups.push({
+      defId: "runner",
+      count: Math.round(6 + w * 1.4),
+      spacing: Math.max(0.22, 0.45 / density),
+      spawned: 0,
+      timer: -0.8,
+    });
+  }
+
   if (w >= 2) {
+    const isHeavyWave = w >= 5 && w % 5 === 0;
     groups.push({
       defId: "tank",
-      count: Math.floor(w * 0.8),
-      spacing: 2.2,
+      count: Math.floor(w * (isHeavyWave ? 1.2 : 0.8)),
+      spacing: Math.max(0.85, 2.2 / density),
       spawned: 0,
       timer: -1.5,
     });
   }
 
   if (w >= 3) {
+    const bossCount = Math.floor((w - 1) / 2) + (w >= 5 && w % 5 === 0 ? 1 : 0);
     groups.push({
       defId: "boss",
-      count: Math.floor((w - 1) / 2),
-      spacing: 4.5,
+      count: bossCount,
+      spacing: Math.max(1.6, 4.5 / density),
       spawned: 0,
-      timer: -4.0,
+      timer: -3.5,
     });
   }
 

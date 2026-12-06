@@ -3,11 +3,22 @@
 import { world, Position, Tower, Movable, towerStats } from "./world.ts";
 import { getContext } from "./ctxRef.ts";
 import { TOWER_DEFS } from "../data/types.ts";
+import type { TargetingMode } from "../ui/store.ts";
+
+const TARGET_MODES: TargetingMode[] = ["first", "strongest", "closest", "last"];
 
 export interface PlacementResult {
   ok: boolean;
   reason?: "not-enough-gold" | "invalid-tile" | "occupied" | "unknown-tower" | "max-tier";
   entity?: any;
+}
+
+export function cycleTargeting(tower: any): TargetingMode {
+  const t = tower.get(Tower);
+  const idx = TARGET_MODES.indexOf(t.targeting ?? "first");
+  t.targeting = TARGET_MODES[(idx + 1) % TARGET_MODES.length];
+  t.targetId = null; // force immediate re-acquisition under new rule
+  return t.targeting;
 }
 
 export function canPlaceAt(ctx: ReturnType<typeof getContext>, col: number, row: number): boolean {
@@ -44,6 +55,7 @@ export function placeTower(
   e.add(Tower, {
     defId: def.id,
     tier: 0,
+    targeting: defId === "sniper" ? "strongest" : "first",
     cooldownTimer: 0,
     targetId: null,
     recoil: 0,
