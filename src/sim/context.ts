@@ -61,17 +61,41 @@ export function buildContext(mapId: string, opts: { gold?: number; lives?: numbe
 }
 
 export function startWave(ctx: GameContext) {
+  if (ctx.waveActive) return;
   ctx.waveIndex++;
+  const w = ctx.waveIndex;
   const def = ctx.map.startWave;
-  // Escalate: each wave is 25% larger than the previous one.
-  const scale = 1 + (ctx.waveIndex - 1) * 0.25;
-  ctx.waveGroups = def.groups.map((g) => ({
+  const scale = 1 + (w - 1) * 0.25;
+
+  const groups = def.groups.map((g) => ({
     defId: g.defId,
     count: Math.round(g.count * scale),
     spacing: g.spacing,
     spawned: 0,
     timer: 0,
   }));
+
+  if (w >= 2) {
+    groups.push({
+      defId: "tank",
+      count: Math.floor(w * 0.8),
+      spacing: 2.2,
+      spawned: 0,
+      timer: -1.5,
+    });
+  }
+
+  if (w >= 3) {
+    groups.push({
+      defId: "boss",
+      count: Math.floor((w - 1) / 2),
+      spacing: 4.5,
+      spawned: 0,
+      timer: -4.0,
+    });
+  }
+
+  ctx.waveGroups = groups;
   ctx.waveActive = true;
   ctx.betweenWaves = false;
 }

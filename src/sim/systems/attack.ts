@@ -1,5 +1,5 @@
 // Tower combat: fire projectiles / beams at the acquired target when ready.
-import { world, Position, Velocity, Tower, Projectile, Enemy, Health, Status, Movable } from "../world.ts";
+import { world, Position, Velocity, Tower, Projectile, Enemy, Health, Status, Movable, Dead } from "../world.ts";
 
 world.defineSystem(
   (entities) => {
@@ -7,8 +7,7 @@ world.defineSystem(
       const t = tower.get(Tower);
       if (t.cooldownTimer > 0 || t.targetId == null) continue;
       const target = world.getEntity(t.targetId);
-      if (!target || !target.has(Enemy)) {
-        t.cooldownTimer = t.cooldown;
+      if (!target || !target.has(Enemy) || target.has(Dead)) {
         t.targetId = null;
         continue;
       }
@@ -36,6 +35,8 @@ world.defineSystem(
       p.add(Velocity, { dx: dx * t.projectileSpeed, dy: dy * t.projectileSpeed });
       p.add(Projectile, {
         targetId: t.targetId,
+        targetX: epos.x,
+        targetY: epos.y,
         speed: t.projectileSpeed,
         damage: t.damage,
         radius: t.splashRadius,
@@ -59,17 +60,28 @@ world.defineSystem(
 );
 
 function applyHit(target: any, damage: number, status: any) {
-  if (!target || !target.has(Health)) return;
-  const hp = target.get(Health);
-  hp.current -= damage;
-  if (status) {
-    const resistance = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
-    const effectiveFactor = Math.max(0, status.factor * (1 - resistance));
-    target.add(Status, {
-      kind: status.kind,
-      factor: effectiveFactor,
-      damagePerSecond: status.kind === "burn" ? status.damagePerSecond : 0,
-      remaining: status.duration,
-    });
+  if (!target || !target.has(Health) || target.has(Dead)) return;
+  target.get(Health).current -= damage;
+  if (!status) return;
+
+  const resistance = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
+  const factor = Math.max(0, status.factor * (1 - resistance));
+  const dps = status.kind === "burn" ? status.damagePerSecond : 0;
+
+  if (target.has(Status)) {
+    const cur = target.get(Status);
+    if (cur.remaining > 0 && cur.kind === status.kind) {
+      cur.factor = Math.max(cur.factor, factor);
+      cur.damagePerSecond = Math.max(cur.damagePerSecond, dps);
+      cur.remaining = Math.max(cur.remaining, status.duration);
+      return;
+    }
   }
+
+  target.add(Status, {
+    kind: status.kind,
+    factor,
+    damagePerSecond: dps,
+    remaining: status.duration,
+  });
 }

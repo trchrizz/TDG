@@ -1,12 +1,12 @@
 // Tower placement logic. Pure sim (no Three.js): validates a grid cell and
 // creates the tower entity. The UI calls these after raycasting a tile.
-import { world, Position, Tower, Movable, Health, towerStats } from "./world.ts";
+import { world, Position, Tower, Movable, towerStats } from "./world.ts";
 import { getContext } from "./ctxRef.ts";
 import { TOWER_DEFS } from "../data/types.ts";
 
 export interface PlacementResult {
   ok: boolean;
-  reason?: "not-enough-gold" | "invalid-tile" | "occupied" | "unknown-tower";
+  reason?: "not-enough-gold" | "invalid-tile" | "occupied" | "unknown-tower" | "max-tier";
   entity?: any;
 }
 
@@ -41,7 +41,6 @@ export function placeTower(
   const stats = towerStats(defId, 0);
   const e = world.createEntity();
   e.add(Position, { x: col + 0.5, y: row + 0.5 });
-  e.add(Health, { current: def.cost * 2, max: def.cost * 2 });
   e.add(Tower, {
     defId: def.id,
     tier: 0,
@@ -67,7 +66,7 @@ export function upgradeTower(ctx: ReturnType<typeof getContext>, tower: any): Pl
   const def = TOWER_DEFS[t.defId];
   const tier = t.tier;
   const up = def.upgradeTiers?.[tier];
-  if (!up) return { ok: false, reason: "not-enough-gold" }; // max tier or afford check
+  if (!up) return { ok: false, reason: "max-tier" };
   if (ctx.gold < up.cost) return { ok: false, reason: "not-enough-gold" };
   t.tier = tier + 1;
   const stats = towerStats(t.defId, t.tier);
@@ -84,6 +83,7 @@ export function upgradeTower(ctx: ReturnType<typeof getContext>, tower: any): Pl
 }
 
 export function sellTower(ctx: ReturnType<typeof getContext>, tower: any): PlacementResult {
+  if (!tower || !tower.has(Tower)) return { ok: false, reason: "unknown-tower" };
   const t = tower.get(Tower);
   const def = TOWER_DEFS[t.defId];
   // Refund original cost plus upgrade spend. Full refund while no wave is in

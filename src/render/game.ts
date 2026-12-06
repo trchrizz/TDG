@@ -3,9 +3,10 @@ import { createRenderer, AnyRenderer } from "./renderer.ts";
 import { buildScene, makeLights, makeFog, type Scene } from "./scene.ts";
 import { applyStudioEnvironment, makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import { CameraController } from "./camera.ts";
-import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry, ParticleManager, RingFX } from "./batches.ts";
+import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry } from "./batches.ts";
 import { buildTowerMesh, buildTierMesh, TOWER_GLOW_ANCHORS } from "./meshes.ts";
 import { EnemyFleet } from "./enemies.ts";
+import { FX } from "./vfx.ts";
 import {
   world,
   Position,
@@ -37,8 +38,7 @@ export class Game {
   private bombs!: InstancedManager;
   private tracers!: InstancedManager;
   private frostBolts!: InstancedManager;
-  private rings!: RingFX;
-  private particles!: ParticleManager;
+  private particles!: FX;
 
   private towers = new Map<string, InstancedManager>();
   private sharedTowerMaterial!: THREE.MeshStandardMaterial;
@@ -207,22 +207,7 @@ export class Game {
     );
     this.frostBolts.mesh.frustumCulled = false;
     this.frostBolts.mesh.castShadow = false;
-    // Pooled burst particles: 1 draw call for all impacts/deaths. Unlit
-    // additive material so the per-instance color IS the effect color (fire
-    // stays orange, frost stays blue) and sparks glow against the terrain.
-    this.particles = new ParticleManager(
-      new THREE.TetrahedronGeometry(0.13, 0),
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-      1024
-    );
-    this.particles.mesh.castShadow = false;
-    // Expanding shockwave rings for explosions / frost nova / shell thumps.
-    this.rings = new RingFX(32);
+    this.particles = new FX();
     // One InstancedMesh per tower recipe,
     // four tower types render in 4 draw calls total. Vertex colors bake the
     // stone/metal/trim detail; per-instance colors apply the faction tint on
@@ -307,8 +292,7 @@ export class Game {
       this.bombs.mesh,
       this.tracers.mesh,
       this.frostBolts.mesh,
-      this.particles.mesh,
-      this.rings.mesh,
+      ...this.particles.meshes,
       ...[...this.towers.values()].map((m) => m.mesh)
     );
 
@@ -456,13 +440,18 @@ export class Game {
     const el = document.getElementById("floatpanel");
     if (el && this.selectedCol >= 0) {
       this.tmpVec
-        .set(this.selectedCol + 0.5, 1.25, this.selectedRow + 0.5)
+        .set(this.selectedCol + 0.5, 1.15, this.selectedRow + 0.5)
         .project(this.camera.camera);
       const cw = this.canvas.clientWidth || window.innerWidth;
       const ch = this.canvas.clientHeight || window.innerHeight;
-      const sx = (this.tmpVec.x * 0.5 + 0.5) * cw;
-      const sy = (-this.tmpVec.y * 0.5 + 0.5) * ch;
-      el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -100%)`;
+      const rawX = (this.tmpVec.x * 0.5 + 0.5) * cw;
+      const rawY = (-this.tmpVec.y * 0.5 + 0.5) * ch;
+      const halfW = (el.offsetWidth || 230) * 0.5 + 10;
+      const clampedX = Math.max(halfW, Math.min(cw - halfW, rawX));
+      const flipBelow = rawY < (el.offsetHeight || 190) + 56;
+      el.classList.toggle("flipped", flipBelow);
+      const yOffset = flipBelow ? "18px" : "-100%";
+      el.style.transform = `translate(${clampedX.toFixed(1)}px, ${rawY.toFixed(1)}px) translate(-50%, ${yOffset})`;
     }
   }
 
@@ -615,7 +604,7 @@ export class Game {
     // Spawn death burst when an enemy disappears from the active set.
     for (const [id, meta] of this.prevEnemyMeta) {
       if (!this.activeEnemyIds.has(id)) {
-        this.particles.burst(meta.x, 0.35, meta.z, 3.5, 0.35, meta.r, meta.g, meta.b);
+        this.particles.enemyDeath(meta.x, meta.z, meta.r, meta.g, meta.b);
         this.prevEnemyMeta.delete(id);
         this.prevEnemyHealth.delete(id);
         this.enemyFlash.delete(id);
@@ -667,57 +656,25 @@ export class Game {
           this.projectiles.upsert(p.id, { x: pos.x, y: 0.45, z }, this.WHITE);
           break;
       }
+      this.particles.projectile(proj.visual, p.id, pos.x, z);
     }
     this.projectiles.syncActive(this.activeProjIds);
     this.bombs.syncActive(this.activeProjIds);
     this.tracers.syncActive(this.activeProjIds);
     this.frostBolts.syncActive(this.activeProjIds);
+    this.particles.syncProjectiles(this.activeProjIds);
 
     // Impact VFX when a projectile disappears from the active set — each
     // tower's payload gets its own signature hit effect.
     for (const [id, meta] of this.prevProjMeta) {
       if (!this.activeProjIds.has(id)) {
-        switch (meta.visual) {
-          case "bomb": {
-            // Big fireball: dense hot core + slow rising embers + a thin
-            // shockwave (slightly inside the splash radius so it reads tight).
-            this.particles.burst(meta.x, 0.4, meta.z, 5, 0.55, 1, 0.5, 0.12, 22);
-            this.particles.burst(meta.x, 0.55, meta.z, 2, 0.85, 1, 0.8, 0.4, 10);
-            this.rings.spawn(
-              meta.x, 0.09, meta.z,
-              Math.max(1, meta.radius) * 0.82, 0.38,
-              1, 0.62, 0.25
-            );
-            break;
-          }
-          case "frost": {
-            // Ice nova: big blue shard spray + wide frost ring + fast inner
-            // "crack" ring for a layered freeze impact.
-            this.particles.burst(meta.x, 0.45, meta.z, 3.2, 0.4, 0.45, 0.8, 1, 16, 1.6);
-            this.rings.spawn(meta.x, 0.09, meta.z, 1.15, 0.42, 0.45, 0.85, 1);
-            this.rings.spawn(meta.x, 0.09, meta.z, 0.5, 0.22, 0.7, 0.95, 1);
-            break;
-          }
-          case "bullet": {
-            // Crack: tiny fast spark puff, no ring.
-            this.particles.burst(meta.x, 0.45, meta.z, 2.2, 0.18, 1, 0.95, 0.7, 6);
-            break;
-          }
-          default: {
-            // Cannon thump: dust cloud + a few sparks + thin ground ring.
-            this.particles.burst(meta.x, 0.35, meta.z, 1.8, 0.5, 0.72, 0.66, 0.58, 10);
-            this.particles.burst(meta.x, 0.4, meta.z, 3, 0.22, 1, 0.72, 0.3, 5);
-            this.rings.spawn(meta.x, 0.09, meta.z, 0.7, 0.22, 0.95, 0.88, 0.75);
-            break;
-          }
-        }
+        this.particles.impact(meta.visual, meta.x, meta.z, meta.radius);
         this.prevProjMeta.delete(id);
       }
     }
 
     // 3. Particles & shockwaves
-    this.particles.update(dt);
-    this.rings.update(dt);
+    this.particles.update(dt, this.camera.camera);
 
     // 4. Towers (base mesh + tier attachments + muzzle glow).
     // Every part of a tower shares one TRS matrix so attachments stay glued

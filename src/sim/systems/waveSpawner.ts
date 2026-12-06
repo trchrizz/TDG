@@ -11,13 +11,13 @@ world.defineSystem(
       let allSpawned = true;
       for (const group of ctx.waveGroups) {
         if (group.spawned < group.count) {
-          allSpawned = false;
           group.timer += dt;
-          if (group.timer >= group.spacing) {
+          while (group.timer >= group.spacing && group.spawned < group.count) {
             group.timer -= group.spacing;
             spawnEnemy(ctx, group.defId);
             group.spawned++;
           }
+          if (group.spawned < group.count) allSpawned = false;
         }
       }
       if (allSpawned && enemiesRemaining() === 0) {

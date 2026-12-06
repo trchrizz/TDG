@@ -2,10 +2,9 @@
 import "./sim/systems"; // registers all sim systems
 import { buildContext, startWave, waveClearBonus } from "./sim/context.ts";
 import { startSim, setSpeed, stopSim } from "./sim/runner.ts";
-import { placeTower, upgradeTower, sellTower, towerAt } from "./sim/build.ts";
-import { resetWorld } from "./sim/world.ts";
+import { placeTower, upgradeTower, sellTower, towerAt, canPlaceAt } from "./sim/build.ts";
+import { resetWorld, Tower } from "./sim/world.ts";
 import { getContext, setContext } from "./sim/ctxRef.ts";
-import { Tower } from "./sim/world.ts";
 import { Game } from "./render/game.ts";
 import { TOWER_DEFS } from "./data/types.ts";
 import { useUI, type HUDHandlers } from "./ui/store.ts";
@@ -24,30 +23,58 @@ async function init() {
   const game = new Game(canvas);
   await game.start(MAP_ID);
 
-  // `chosen` = tower def picked from the build bar.
-  // `pending` = touch-only: the def + tile awaiting a second tap to confirm.
-  let chosen: string | null = null;
   let selected: any = null;
-  // Tile the currently-selected tower sits on, so the HUD hover state can push
-  // the on-map range ring up to preview the next tier's range.
   let selectedTile: { col: number; row: number } | null = null;
-  let pending: { defId: string; col: number; row: number } | null = null;
-  // Coarse pointer => touch screen. Touch uses tap-twice placement; PC uses
-  // hover + a single click.
-  const isTouch = window.matchMedia('(pointer: coarse)').matches;
+  let buildTile: { col: number; row: number; previewDefId: string } | null = null;
+  let lastBuildDefId = "cannon";
+
+  function pickDefaultTower(): string {
+    const last = TOWER_DEFS[lastBuildDefId];
+    if (last && ctx.gold >= last.cost) return last.id;
+    const affordable = Object.values(TOWER_DEFS).find((d) => ctx.gold >= d.cost);
+    return affordable ? affordable.id : "cannon";
+  }
+
+  function closeAllPopovers() {
+    selected = null;
+    selectedTile = null;
+    buildTile = null;
+    game.clearPlacement();
+    game.clearSelected();
+    game.clearHover();
+    useUI.getState().setSelected(null);
+    useUI.getState().setBuildMenu(null);
+  }
 
   const handlers: HUDHandlers = {
     onStartWave: () => {
-      if (ctx.betweenWaves) startWave(ctx);
+      if (ctx.betweenWaves) {
+        startWave(ctx);
+        refreshSelected();
+      }
     },
-    onChoose: (defId) => {
-      chosen = defId;
-      selected = null;
-      selectedTile = null;
-      pending = null;
-      game.setPlacement(defId);
-      game.clearSelected();
-      useUI.getState().setMessage(`Building: ${TOWER_DEFS[defId].displayName}. Tap a tile${isTouch ? " (tap twice)" : ""}.`);
+    onSelectBuildTower: (defId) => {
+      if (!buildTile || !TOWER_DEFS[defId]) return;
+      lastBuildDefId = defId;
+      buildTile = { ...buildTile, previewDefId: defId };
+      useUI.getState().setBuildMenu(buildTile);
+      game.setSelectedTile(buildTile.col, buildTile.row, TOWER_DEFS[defId].range);
+    },
+    onConfirmBuild: () => {
+      if (!buildTile) return;
+      const { col, row, previewDefId } = buildTile;
+      const res = placeTower(getContext(), col, row, previewDefId);
+      if (!res.ok) {
+        useUI.getState().setMessage(reason(res.reason));
+        return;
+      }
+      lastBuildDefId = previewDefId;
+      closeAllPopovers();
+      useUI.getState().setMessage(`${TOWER_DEFS[previewDefId].displayName} built.`);
+    },
+    onCloseFloat: () => {
+      closeAllPopovers();
+      useUI.getState().setMessage("");
     },
     onSpeed: (s) => setSpeed(s),
     onRestart: restart,
@@ -57,8 +84,6 @@ async function init() {
         if (!res.ok) {
           useUI.getState().setMessage(reason(res.reason));
         } else {
-          // Refresh the panel (new tier/range/cost) and the on-map ring,
-          // then pop a golden "+1" over the tower.
           refreshSelected();
           const t = selected.get(Tower);
           if (selectedTile) game.spawnLevelPop(selectedTile.col, selectedTile.row);
@@ -69,18 +94,14 @@ async function init() {
     onSell: () => {
       if (selected) {
         sellTower(ctx, selected);
-        selected = null;
-        selectedTile = null;
-        game.setSelectedTile(-1, -1, 0);
-        useUI.getState().setSelected(null);
+        closeAllPopovers();
         useUI.getState().setMessage("Tower sold.");
       }
     },
-    // Hovering the Upgrade button previews the next tier's range on the map.
     onUpgradeHover: (hovering) => {
       if (selectedTile && selected) {
         const t = selected.get(Tower);
-        const next = selected.nextRange;
+        const next = useUI.getState().selected?.nextRange;
         game.setSelectedTile(
           selectedTile.col,
           selectedTile.row,
@@ -90,15 +111,14 @@ async function init() {
     },
   };
 
-  // Recompute the selected-panel numbers (next cost/range, refund) and keep the
-  // on-map ring pinned to the tower's current range.
   function refreshSelected() {
-    if (!selected) return;
+    if (!selected || !selected.has(Tower)) return;
     const t = selected.get(Tower);
     const def = TOWER_DEFS[t.defId];
     const up = def.upgradeTiers?.[t.tier];
     const nextCost = up ? up.cost : null;
     const nextRange = up ? t.range * up.rangeMultiplier : null;
+    const nextDamage = up ? t.damage * up.damageMultiplier : null;
     let refunded = def.cost;
     for (let i = 0; i < t.tier; i++) refunded += def.upgradeTiers?.[i]?.cost ?? 0;
     const refund = Math.floor(refunded * (ctx.betweenWaves ? 1.0 : 0.7));
@@ -106,108 +126,100 @@ async function init() {
       defId: t.defId,
       tier: t.tier,
       range: t.range,
+      damage: t.damage,
       nextCost,
       nextRange,
+      nextDamage,
       refund,
     });
     if (selectedTile) game.setSelectedTile(selectedTile.col, selectedTile.row, t.range);
   }
   useUI.getState().bindHandlers(handlers);
 
-  // Mount the Preact HUD once into the #hud overlay.
   render(<HUD />, document.getElementById("hud")!);
 
-  game.camera.onHover = (e) => game.setHover(e.clientX, e.clientY);
-  ctx.onWaveCleared = () => {
-    const bonus = waveClearBonus(ctx);
-    ctx.gold += bonus;
-    ctx.onGoldChange(ctx.gold);
-    useUI.getState().setMessage(`Wave ${ctx.waveIndex} cleared! +${bonus} gold.`);
+  game.camera.onHover = (e) => {
+    if (!buildTile) game.setHover(e.clientX, e.clientY);
   };
 
+  function bindRunCallbacks(runCtx: typeof ctx) {
+    runCtx.onWaveCleared = () => {
+      const bonus = waveClearBonus(runCtx);
+      runCtx.gold += bonus;
+      runCtx.onGoldChange(runCtx.gold);
+      refreshSelected();
+      useUI.getState().setMessage(`Wave ${runCtx.waveIndex} cleared! +${bonus}g bonus.`);
+    };
+  }
+  bindRunCallbacks(ctx);
+
   game.camera.onTap = (e) => {
-    // Keep the tile highlight + range ring at the tapped tile.
-    game.setHover(e.clientX, e.clientY);
     const grid = game.camera.pickGrid(e.clientX, e.clientY);
-    if (!grid) return;
+    if (!grid) {
+      closeAllPopovers();
+      return;
+    }
     const col = Math.floor(grid.x);
     const row = Math.floor(grid.y);
 
+    // 1. Existing tower -> open Upgrade / Sell popover
     const existing = towerAt(col, row);
     if (existing) {
-      selected = existing;
-      chosen = null;
-      pending = null;
+      buildTile = null;
+      useUI.getState().setBuildMenu(null);
       game.clearPlacement();
       game.clearHover();
-      game.clearSelected();
-      const t = existing.get(Tower);
+      selected = existing;
       selectedTile = { col, row };
+      const t = existing.get(Tower);
       refreshSelected();
-      useUI.getState().setMessage(`${t.defId} (tier ${t.tier}) — Upgrade or Sell.`);
+      useUI
+        .getState()
+        .setMessage(`${TOWER_DEFS[t.defId]?.displayName ?? t.defId} (Lv ${t.tier + 1}) selected.`);
       return;
     }
 
-    // Nothing here: clear any tower selection and its range ring.
-    selected = null;
-    selectedTile = null;
-    game.setSelectedTile(-1, -1, 0);
-    useUI.getState().setSelected(null);
+    // 2. Empty buildable tile -> open floating Build Picker + range preview
+    if (canPlaceAt(getContext(), col, row)) {
+      if (buildTile && buildTile.col === col && buildTile.row === row) {
+        closeAllPopovers();
+        useUI.getState().setMessage("");
+        return;
+      }
+      selected = null;
+      selectedTile = null;
+      useUI.getState().setSelected(null);
 
-    const defId = pending?.defId ?? chosen;
-    if (!defId) {
-      game.clearPlacement();
-      useUI.getState().setMessage("Choose a tower from the build bar, then tap.");
+      const previewDefId = pickDefaultTower();
+      buildTile = { col, row, previewDefId };
+      useUI.getState().setBuildMenu(buildTile);
+      game.setHover(e.clientX, e.clientY);
+      game.setSelectedTile(col, row, TOWER_DEFS[previewDefId].range);
+      useUI.getState().setMessage("");
       return;
     }
 
-    // PC: place on a single tap. Touch: first tap drops a ghost, second tap
-    // on the same tile confirms the placement.
-    const confirm = isTouch ? pending !== null && pending.col === col && pending.row === row : true;
-
-    if (!confirm) {
-      pending = { defId, col, row };
-      game.setPlacement(defId);
-      useUI.getState().setMessage(`Tap the tile again to place ${TOWER_DEFS[defId].displayName}.`);
-      return;
-    }
-
-    pending = null;
-    const res = placeTower(getContext(), col, row, defId);
-    if (!res.ok) {
-      // Keep the ghost so the player sees why it failed; re-arm the confirm.
-      pending = { defId, col, row };
-      game.setPlacement(defId);
-      useUI.getState().setMessage(reason(res.reason));
-    } else {
-      game.clearPlacement();
-      useUI.getState().setMessage(`${TOWER_DEFS[defId].displayName} placed.`);
-    }
+    // 3. Path / obstacle -> dismiss any open popover
+    const hadOpen = Boolean(selected || buildTile);
+    closeAllPopovers();
+    useUI.getState().setMessage(hadOpen ? "" : "Cannot build there.");
   };
 
-  // Game over: stop the sim, rebuild a fresh run, and resume.
   function restart() {
     stopSim();
     resetWorld();
     ctx = buildContext(MAP_ID, { gold: 200, lives: 20 });
     setContext(ctx);
-    chosen = null;
-    selected = null;
-    selectedTile = null;
-    pending = null;
-    game.clearPlacement();
-    game.clearSelected();
-    game.clearHover();
-    useUI.getState().setChosen(null);
-    useUI.getState().setSelected(null);
+    bindRunCallbacks(ctx);
+    lastBuildDefId = "cannon";
+    closeAllPopovers();
+    useUI.getState().setMessage("");
     useUI.getState().setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, false);
     startSim(ctx, () => game.renderFrame());
   }
 
   startSim(ctx, () => game.renderFrame());
 
-  // Keep the HUD refreshed. Zustand only re-renders when a subscribed slice
-  // actually changes, so this is cheap even though it runs every frame.
   const tick = () => {
     const s = useUI.getState();
     const over = ctx.lives <= 0;
@@ -224,7 +236,6 @@ async function init() {
   };
   tick();
 
-  // Expose for debugging in the console.
   (window as any).tdg = { ctx, game, startWave, getContext, useUI };
 }
 
@@ -238,6 +249,8 @@ function reason(r?: string) {
       return "Cannot build there.";
     case "occupied":
       return "Tile occupied.";
+    case "max-tier":
+      return "Already at max tier.";
     default:
       return "";
   }

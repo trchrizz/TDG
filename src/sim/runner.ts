@@ -14,27 +14,34 @@ let acc = 0;
 let last = 0;
 let speed = 1;
 let running = false;
+let rafId = 0;
 let render: () => void = () => {};
 
 export function startSim(ctx: GameContext, renderFn: () => void) {
+  stopSim();
   setContext(ctx);
   render = renderFn;
+  acc = 0;
   running = true;
   last = performance.now();
-  frame();
+  rafId = requestAnimationFrame(frame);
 }
 
-function frame() {
+function frame(now: number) {
   if (!running) return;
-  // Game over: lives are exhausted. Stop stepping but leave the final frame
-  // rendered so the player can see the loss and hit Restart.
+  rafId = requestAnimationFrame(frame);
+
+  // Pause simulation ticks once lives reach 0, but keep rendering so the
+  // beacon shatter particles, camera controls, and UI stay responsive.
   if (getContext().lives <= 0) {
-    running = false;
+    last = now;
+    acc = 0;
+    render();
     return;
   }
-  requestAnimationFrame(frame);
-  const now = performance.now();
-  acc += ((now - last) / 1000) * speed;
+
+  const frameDt = Math.min(0.25, Math.max(0, (now - last) / 1000));
+  acc += frameDt * speed;
   last = now;
 
   let steps = 0;
@@ -43,7 +50,7 @@ function frame() {
     acc -= DT;
     steps++;
   }
-  if (steps === 0) acc = 0; // avoid spiral of death after stalls
+  if (steps === MAX_STEPS) acc = 0; // avoid spiral of death after stalls
 
   render();
 }
@@ -54,6 +61,10 @@ export function setSpeed(s: 1 | 2 | 3) {
 
 export function stopSim() {
   running = false;
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
 }
 
 export function isRunning() {
