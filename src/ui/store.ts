@@ -2,6 +2,7 @@
 import { createStore } from "zustand/vanilla";
 
 export type Speed = 1 | 2 | 3;
+export type TargetingMode = "first" | "strongest" | "closest" | "last";
 
 export interface HUDHandlers {
   onStartWave: () => void;
@@ -11,6 +12,7 @@ export interface HUDHandlers {
   onSpeed: (s: Speed) => void;
   onUpgrade: () => void;
   onSell: () => void;
+  onCycleTarget: () => void;
   onUpgradeHover: (hovering: boolean) => void;
   onRestart: () => void;
 }
@@ -18,6 +20,7 @@ export interface HUDHandlers {
 export interface SelectedTower {
   defId: string;
   tier: number;
+  targeting: TargetingMode;
   range: number;
   damage: number;
   nextCost: number | null;
@@ -59,6 +62,7 @@ export interface UIState {
   confirmBuild: () => void;
   closeFloat: () => void;
   upgrade: () => void;
+  cycleTarget: () => void;
   sell: () => void;
   restart: () => void;
 }
@@ -71,6 +75,7 @@ const noopHandlers: HUDHandlers = {
   onSpeed: () => {},
   onUpgrade: () => {},
   onSell: () => {},
+  onCycleTarget: () => {},
   onUpgradeHover: () => {},
   onRestart: () => {},
 };
@@ -105,5 +110,6 @@ export const useUI = createStore<UIState>((set, get) => ({
   closeFloat: () => get().handlers.onCloseFloat(),
   upgrade: () => get().handlers.onUpgrade(),
   sell: () => get().handlers.onSell(),
+  cycleTarget: () => get().handlers.onCycleTarget(),
   restart: () => get().handlers.onRestart(),
 }));

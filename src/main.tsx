@@ -2,7 +2,7 @@
 import "./sim/systems"; // registers all sim systems
 import { buildContext, startWave, waveClearBonus } from "./sim/context.ts";
 import { startSim, setSpeed, stopSim } from "./sim/runner.ts";
-import { placeTower, upgradeTower, sellTower, towerAt, canPlaceAt } from "./sim/build.ts";
+import { placeTower, upgradeTower, sellTower, towerAt, canPlaceAt, cycleTargeting } from "./sim/build.ts";
 import { resetWorld, Tower } from "./sim/world.ts";
 import { getContext, setContext } from "./sim/ctxRef.ts";
 import { Game } from "./render/game.ts";
@@ -98,6 +98,12 @@ async function init() {
         useUI.getState().setMessage("Tower sold.");
       }
     },
+    onCycleTarget: () => {
+      if (selected) {
+        cycleTargeting(selected);
+        refreshSelected();
+      }
+    },
     onUpgradeHover: (hovering) => {
       if (selectedTile && selected) {
         const t = selected.get(Tower);
@@ -125,6 +131,7 @@ async function init() {
     useUI.getState().setSelected({
       defId: t.defId,
       tier: t.tier,
+      targeting: t.targeting ?? "first",
       range: t.range,
       damage: t.damage,
       nextCost,

@@ -40,18 +40,29 @@ function enemiesRemaining() {
 function spawnEnemy(ctx: ReturnType<typeof getContext>, defId: string) {
   const def = ENEMY_DEFS[defId];
   if (!def) return;
+  const w = Math.max(1, ctx.waveIndex);
+
+  // Ramp HP super-linearly past Wave 3 so maxed towers still face pressure.
+  const hpMult = 1 + (w - 1) * 0.25 + Math.pow(Math.max(0, w - 3), 1.7) * 0.18;
+  const speedMult = 1 + Math.min(0.45, (w - 1) * 0.018);
+  // Taper kill bounties in larger waves to prevent runaway gold inflation.
+  const reward = Math.max(1, Math.round(def.reward / (1 + (w - 1) * 0.09)));
+
   const startWp = ctx.map.waypoints[0];
   const e = world.createEntity();
   e.add(Position, { x: ctx.tileCenterX[startWp], y: ctx.tileCenterY[startWp] });
   e.add(Velocity, { dx: 0, dy: 0 });
-  e.add(Health, { current: def.health, max: def.health });
+  e.add(Health, {
+    current: Math.round(def.health * hpMult),
+    max: Math.round(def.health * hpMult),
+  });
   e.add(Enemy, {
     defId: def.id,
     waypointIndex: 0,
-    reward: def.reward,
+    reward,
     damage: def.damage,
-    statusResistance: def.statusResistance ?? 0,
-    speed: def.speed,
+    statusResistance: Math.min(0.85, (def.statusResistance ?? 0) + Math.max(0, w - 8) * 0.015),
+    speed: def.speed * speedMult,
   });
   e.add(Movable, null);
 }

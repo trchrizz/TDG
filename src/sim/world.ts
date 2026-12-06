@@ -48,6 +48,7 @@ export const Position = world.defineComponent<{ x: number; y: number }>("Positio
 export const Velocity = world.defineComponent<{ dx: number; dy: number }>("Velocity");
 export const Health = world.defineComponent<{ current: number; max: number }>("Health");
 
+
 export const Enemy = world.defineComponent<{
   defId: string;
   waypointIndex: number;
@@ -77,6 +78,7 @@ export const Tower = world.defineComponent<{
   projectileSpeed: number;
   splashRadius: number;
   status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
+  targeting: "first" | "strongest" | "closest" | "last";
 }>("Tower");
 
 export const Projectile = world.defineComponent<{
