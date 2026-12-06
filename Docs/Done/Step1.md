@@ -1,3 +1,9 @@
+# Step 1 — Status: ✅ DONE (verified)
+
+> Audited against the codebase: folder structure, headless sim, fixed-timestep runner,
+> spatial hash, ECS and systems all present; `npx tsc --noEmit` clean.
+> Moved to `Docs/Done/`.
+
  Scaffolding is complete and building cleanly. Here's where things stand.
 
  Done
