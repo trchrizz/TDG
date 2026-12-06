@@ -1,4 +1,8 @@
 import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 
 // A renderer we can hand around. Both WebGLRenderer and (future) WebGPURenderer
 // share the small surface we use: render(), setSize(), setPixelRatio(), scene.
@@ -21,5 +25,55 @@ export function createRenderer(canvas: HTMLCanvasElement): AnyRenderer {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
   return renderer;
+}
+
+export interface RenderPipeline {
+  render: () => void;
+  setSize: (w: number, h: number) => void;
+  dispose: () => void;
+}
+
+export function createRenderPipeline(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera
+): RenderPipeline {
+  const size = renderer.getSize(new THREE.Vector2());
+  const w = Math.max(1, size.x);
+  const h = Math.max(1, size.y);
+
+  const composer = new EffectComposer(renderer);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(w, h);
+
+  const renderPass = new RenderPass(scene, camera);
+  composer.addPass(renderPass);
+
+  // Half-resolution bloom keeps mobile GPUs fast while giving emissives a lush halo.
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
+    0.23, // strength
+    0.28, // radius
+    0.84  // threshold (only emissives > 1 and additive FX bloom)
+  );
+  composer.addPass(bloomPass);
+
+  const outputPass = new OutputPass();
+  composer.addPass(outputPass);
+
+  return {
+    render: () => composer.render(),
+    setSize: (nw: number, nh: number) => {
+      composer.setPixelRatio(renderer.getPixelRatio());
+      composer.setSize(nw, nh);
+      bloomPass.resolution.set(
+        Math.max(1, Math.floor(nw * 0.5)),
+        Math.max(1, Math.floor(nh * 0.5))
+      );
+    },
+    dispose: () => composer.dispose(),
+  };
 }
