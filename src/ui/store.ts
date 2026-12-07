@@ -67,6 +67,9 @@ export interface UIState {
   restart: () => void;
 }
 
+// Auto-clear timer for transient toast messages.
+let msgTimer: ReturnType<typeof setTimeout> | null = null;
+
 const noopHandlers: HUDHandlers = {
   onStartWave: () => {},
   onSelectBuildTower: () => {},
@@ -102,7 +105,17 @@ export const useUI = createStore<UIState>((set, get) => ({
   },
   setBuildMenu: (b) => set({ buildMenu: b }),
   setSelected: (s) => set({ selected: s }),
-  setMessage: (m) => set({ message: m }),
+  setMessage: (m) => {
+    if (msgTimer) clearTimeout(msgTimer);
+    set({ message: m });
+    // Auto-fade transient toasts (e.g. "Cannot build there.") after 1.6s.
+    if (m) {
+      msgTimer = setTimeout(() => {
+        msgTimer = null;
+        set({ message: "" });
+      }, 1600);
+    }
+  },
 
   startWave: () => get().handlers.onStartWave(),
   selectBuildTower: (defId) => get().handlers.onSelectBuildTower(defId),

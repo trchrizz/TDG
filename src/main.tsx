@@ -206,10 +206,12 @@ async function init() {
       return;
     }
 
-    // 3. Path / obstacle -> dismiss any open popover
+    // 3. Path / obstacle -> dismiss any open popover, but keep the tile
+    // highlighted red (like the hover indicator) until the next tap/move.
     const hadOpen = Boolean(selected || buildTile);
     closeAllPopovers();
     useUI.getState().setMessage(hadOpen ? "" : "Cannot build there.");
+    game.setHover(e.clientX, e.clientY);
   };
 
   function restart() {
