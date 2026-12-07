@@ -42,11 +42,12 @@ function spawnEnemy(ctx: ReturnType<typeof getContext>, defId: string) {
   if (!def) return;
   const w = Math.max(1, ctx.waveIndex);
 
-  // Ramp HP super-linearly past Wave 3 so maxed towers still face pressure.
-  const hpMult = 1 + (w - 1) * 0.25 + Math.pow(Math.max(0, w - 3), 1.7) * 0.18;
+  // Gentle linear ramp early, super-linear pressure only past wave 6 —
+  // before that players haven't built their upgraded core yet.
+  const hpMult = 1 + (w - 1) * 0.16 + Math.pow(Math.max(0, w - 6), 1.6) * 0.12;
   const speedMult = 1 + Math.min(0.45, (w - 1) * 0.018);
   // Taper kill bounties in larger waves to prevent runaway gold inflation.
-  const reward = Math.max(1, Math.round(def.reward / (1 + (w - 1) * 0.09)));
+  const reward = Math.max(1, Math.round(def.reward / (1 + (w - 1) * 0.05)));
 
   const startWp = ctx.map.waypoints[0];
   const e = world.createEntity();

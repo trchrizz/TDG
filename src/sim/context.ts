@@ -66,8 +66,8 @@ export function startWave(ctx: GameContext) {
   const w = ctx.waveIndex;
   const def = ctx.map.startWave;
 
-  const scale = 1 + (w - 1) * 0.25;
-  const density = 1 + (w - 1) * 0.05;
+  const scale = 1 + (w - 1) * 0.18;
+  const density = 1 + (w - 1) * 0.04;
 
   const groups = def.groups.map((g) => ({
     defId: g.defId,
@@ -81,8 +81,8 @@ export function startWave(ctx: GameContext) {
   if (w >= 4 && w % 4 === 0) {
     groups.push({
       defId: "runner",
-      count: Math.round(6 + w * 1.4),
-      spacing: Math.max(0.22, 0.45 / density),
+      count: Math.round(5 + w * 0.8),
+      spacing: Math.max(0.25, 0.5 / density),
       spawned: 0,
       timer: -0.8,
     });
@@ -92,19 +92,21 @@ export function startWave(ctx: GameContext) {
     const isHeavyWave = w >= 5 && w % 5 === 0;
     groups.push({
       defId: "tank",
-      count: Math.floor(w * (isHeavyWave ? 1.2 : 0.8)),
-      spacing: Math.max(0.85, 2.2 / density),
+      count: Math.floor(w * (isHeavyWave ? 0.8 : 0.5)),
+      spacing: Math.max(0.9, 2.2 / density),
       spawned: 0,
       timer: -1.5,
     });
   }
 
-  if (w >= 3) {
-    const bossCount = Math.floor((w - 1) / 2) + (w >= 5 && w % 5 === 0 ? 1 : 0);
+  // Bosses arrive at wave 6 so the early game ramps into them gradually
+  // instead of dropping a 600+ HP wall on wave 3.
+  if (w >= 6) {
+    const bossCount = 1 + Math.floor((w - 6) / 4);
     groups.push({
       defId: "boss",
       count: bossCount,
-      spacing: Math.max(1.6, 4.5 / density),
+      spacing: Math.max(2.0, 5.0 / density),
       spawned: 0,
       timer: -3.5,
     });
@@ -118,5 +120,5 @@ export function startWave(ctx: GameContext) {
 // Gold awarded when a wave is fully cleared. Grows with the wave index so
 // later waves reward the escalating difficulty.
 export function waveClearBonus(ctx: GameContext): number {
-  return 20 + ctx.waveIndex * 5;
+  return 25 + ctx.waveIndex * 8;
 }

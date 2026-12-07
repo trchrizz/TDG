@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { createRenderer, createRenderPipeline, type AnyRenderer, type RenderPipeline } from "./renderer.ts";
-import { buildScene, makeLights, makeFog, type Scene } from "./scene.ts";
+import { buildScene, makeLights, makeFog, SKY_HORIZON, type Scene } from "./scene.ts";
 import { applyStudioEnvironment, makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import { CameraController } from "./camera.ts";
 import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry } from "./batches.ts";
@@ -48,7 +48,7 @@ export class Game {
   private tierGoldMaterial!: THREE.MeshStandardMaterial;
   private tierRadiantMaterial!: THREE.MeshStandardMaterial;
   private glowMaterial!: THREE.MeshBasicMaterial;
-  private bg = new THREE.Color(0x213555); // richer twilight-azure valley atmosphere
+  private bg = new THREE.Color(SKY_HORIZON); // richer twilight-azure valley atmosphere
   // Reused scratch objects so tower tinting/placement allocates no per-frame
   // garbage (full TRS placement powers idle turret sway + tier attachments).
   private tmpColor = new THREE.Color();
