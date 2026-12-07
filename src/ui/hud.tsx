@@ -33,6 +33,7 @@ function rgbCss(c: [number, number, number]): string {
 }
 
 export function HUD() {
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const stats = useStore((s) => ({
     gold: s.gold,
     lives: s.lives,
@@ -98,6 +99,19 @@ export function HUD() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  // Escape closes the privacy modal.
+  useEffect(() => {
+    if (!privacyOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPrivacyOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [privacyOpen]);
 
   return (
     <>
@@ -302,6 +316,118 @@ export function HUD() {
           </>
         )}
       </div>
+
+      {/* Privacy link (bottom-left corner) */}
+      <button
+        id="privacylink"
+        type="button"
+        onClick={() => setPrivacyOpen(true)}
+      >
+        Privacy
+      </button>
+
+      {/* Privacy Policy Modal */}
+      {privacyOpen && (
+        <div
+          id="privacy-overlay"
+          onClick={() => setPrivacyOpen(false)}
+        >
+          <div
+            className="privacy-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Privacy Policy"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="privacy-header">
+              <span className="privacy-title">Privacy Policy</span>
+              <button
+                type="button"
+                className="fp-close"
+                aria-label="Close"
+                onClick={() => setPrivacyOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="privacy-body">
+              <h3>1. General Information &amp; Controller</h3>
+              <p>
+                Protecting your personal data is a top priority for us. This browser game is a purely private hobby
+                project with no commercial intent. The operator does not actively collect any personal data such as
+                names or email addresses.
+              </p>
+              <p>
+                Responsible for this website: Chrizz<br />
+                Email: <a href="mailto:trsatoshi@gmail.com">trsatoshi@gmail.com</a>
+              </p>
+
+              <h3>2. Hosting (Vercel)</h3>
+              <p>
+                This website is hosted via the service provider Vercel Inc. (440 N Barranca Ave #4133, Covina, CA
+                91723, USA).
+              </p>
+              <p>
+                When you access this game, Vercel's web server automatically collects technically necessary connection
+                data (server log files), including your IP address, the time of access, and information about your
+                browser and operating system. This processing is technically required to deliver the game to you safely
+                and reliably (legal basis: Art. 6(1)(f) GDPR – legitimate interest in the secure provision of the
+                website).
+              </p>
+              <p>
+                Vercel also processes data in the USA and is certified under the EU-US Data Privacy Framework, ensuring
+                an adequate level of data protection. Further information can be found in the{" "}
+                <a
+                  href="https://vercel.com/legal/privacy-policy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Vercel Privacy Policy
+                </a>
+                .
+              </p>
+
+              <h3>3. Web Analytics (Vercel Web Analytics)</h3>
+              <p>
+                To understand how often the game is accessed and on which devices it is played, this website uses
+                Vercel Web Analytics (provided by Vercel Inc.).
+              </p>
+              <p>
+                Vercel Web Analytics does not use cookies and does not store persistent identifiers on your device.
+                Instead, an anonymous hash is generated from the technical data of your request (such as IP address and
+                browser information), which is automatically discarded after 24 hours. As a result, visitors cannot be
+                recognized or tracked across multiple days or across different websites. Only aggregated, anonymous
+                statistics are collected (e.g., page views, approximate location at the country level, device type, and
+                browser). This processing is based on our legitimate interest in the statistical analysis and
+                improvement of this hobby project (Art. 6(1)(f) GDPR). More details can be found in the{" "}
+                <a
+                  href="https://vercel.com/legal/privacy-policy#web-analytics"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Vercel Analytics Privacy Documentation
+                </a>
+                .
+              </p>
+
+              <h3>4. Local Storage</h3>
+              <p>
+                If game progress or settings are saved, this happens exclusively locally in your own browser (Local
+                Storage). This data never leaves your device and cannot be viewed by us.
+              </p>
+
+              <h3>5. Your Rights</h3>
+              <p>
+                In principle, you have the right to access, rectification, erasure, restriction of processing, data
+                portability, withdrawal of consent, and objection. If you believe that the processing of your data
+                violates data protection law, you can lodge a complaint with the Austrian Data Protection Authority
+                (Österreichische Datenschutzbehörde, Barichgasse 40–42, 1030 Vienna,{" "}
+                <a href="mailto:dsb@dsb.gv.at">dsb@dsb.gv.at</a>).
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Game Over Modal */}
       {stats.gameOver && (

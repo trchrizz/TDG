@@ -63,7 +63,7 @@ function spawnEnemy(ctx: ReturnType<typeof getContext>, defId: string) {
     reward,
     damage: def.damage,
     statusResistance: Math.min(0.85, (def.statusResistance ?? 0) + Math.max(0, w - 8) * 0.015),
-    speed: def.speed * speedMult,
+    speed: def.speed * speedMult * 0.5, // global -50% enemy walk speed
   });
   e.add(Movable, null);
 }

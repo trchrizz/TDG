@@ -110,3 +110,9 @@ Query-Flagged Debug Overlay (?debug=1): Gate a lightweight debug panel behind a 
 3. Save system (blocks mid-match resume — core mobile feature)
 4. Audio + SFX polyphony caps
 5. Determinism (mulberry32 + Vitest), PWA, popups, debug overlay, content expansion
+
+
+
+
+
+

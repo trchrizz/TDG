@@ -367,9 +367,9 @@ export class Game {
     const row = Math.floor(grid.y);
     this.hoverCol = col;
     this.hoverRow = row;
-    this.hoverValid = this.previewDefId
-      ? canPlaceAt(getContext(), col, row)
-      : true;
+    // Always reflect buildability: green on free tiles, red on paths,
+    // stones, trees, and occupied tiles.
+    this.hoverValid = canPlaceAt(getContext(), col, row);
   }
 
   clearHover() {
