@@ -1,7 +1,10 @@
 import * as THREE from "three";
 
 export class CameraController {
-  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
+  // far must cover the sky dome (radius 300) in scene.ts, else the sky is
+  // clipped and only the flat fog color shows. (The constructor already calls
+  // updateProjectionMatrix(); resize() keeps it in sync.)
+  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 600);
   private target = new THREE.Vector3(8, 0, 6);
   private distance = 22;
   private pitch = 0.92;
