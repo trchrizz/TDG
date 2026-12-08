@@ -12,7 +12,7 @@ import {
 } from "./mountains.ts";
 import { buildRiverAndBridges } from "./river.ts";
 import { buildBeaconTower } from "./beacon.ts";
-import { buildRuins } from "./ruins.ts";
+import { buildRuins, ruinSites } from "./ruins.ts";
 import { Ambient, SwayInstances } from "./ambient.ts";
 import type { FxLike } from "./ambient.ts";
 import type { RiverBuildResult } from "./river.ts";
@@ -56,7 +56,7 @@ export interface Scene {
   setShrineState: (ratio: number) => void;
   /** give the ambient system the particle FX (smoke, embers). Call once after both exist. */
   attachFx: (fx: FxLike) => void;
-  update?: (time: number) => void;
+  update?: (time: number, zoomDistance?: number) => void;
 }
 
 const DIRT = new THREE.Color(0x9a8458);
@@ -237,6 +237,322 @@ function buildFence(map: MapDef, river: RiverBuildResult): THREE.Mesh | null {
   return mesh;
 }
 
+// Dreht die rechte Tempel-/Säulenruine (rot markiert) um ihr eigenes Zentrum,
+// sodass Säulen, Bogen und Trümmer schön zur Kamera zeigen.
+function rotateRightRuin(
+  ruins: ReturnType<typeof buildRuins>,
+  map: MapDef,
+  yawDelta = Math.PI * 0.72
+) {
+  const sites = ruinSites(map);
+  const rightSites = sites.filter((s) => s.x > map.width);
+  if (rightSites.length === 0) return;
+
+  // Die große Tempel-/Säulenruine liegt weiter südlich (+Z) als der nördliche Runenkreis
+  const targetSite = rightSites.reduce((best, cur) => (cur.z > best.z ? cur : best));
+  const cos = Math.cos(yawDelta);
+  const sin = Math.sin(yawDelta);
+  const maxR = targetSite.r + 2.2;
+
+  const rotatePoint = (x: number, z: number): [number, number] => {
+    const dx = x - targetSite.x;
+    const dz = z - targetSite.z;
+    return [targetSite.x + dx * cos + dz * sin, targetSite.z - dx * sin + dz * cos];
+  };
+
+  const protectedObjs = new Set<THREE.Object3D>(ruins.runes);
+  for (const camp of ruins.campfires) {
+    for (const fl of camp.flames) protectedObjs.add(fl);
+    protectedObjs.add(camp.light);
+  }
+
+  ruins.group.updateMatrixWorld(true);
+  const tmpPos = new THREE.Vector3();
+
+  ruins.group.traverse((obj) => {
+    if (protectedObjs.has(obj)) return;
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+
+    obj.getWorldPosition(tmpPos);
+    // Falls die Ruine ein eigenes Objekt mit Weltposition nahe targetSite ist:
+    if (tmpPos.lengthSq() > 0.5) {
+      if (Math.hypot(tmpPos.x - targetSite.x, tmpPos.z - targetSite.z) <= maxR) {
+        const [nx, nz] = rotatePoint(obj.position.x, obj.position.z);
+        obj.position.set(nx, obj.position.y, nz);
+        obj.rotation.y += yawDelta;
+      }
+      return;
+    }
+
+    // Falls alle Ruinen in einer gemeinsamen Welt-Geometrie gemerged wurden:
+    // nur die Vertices innerhalb des rechten Ruinen-Radius drehen
+    const geo = obj.geometry.clone();
+    const pos = geo.attributes.position;
+    const nor = geo.attributes.normal;
+    if (!pos) return;
+
+    let changed = false;
+    for (let i = 0; i + 2 < pos.count; i += 3) {
+      const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
+      const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
+      if (Math.hypot(cx - targetSite.x, cz - targetSite.z) > maxR) continue;
+
+      changed = true;
+      for (let v = 0; v < 3; v++) {
+        const idx = i + v;
+        const [nx, nz] = rotatePoint(pos.getX(idx), pos.getZ(idx));
+        pos.setX(idx, nx);
+        pos.setZ(idx, nz);
+
+        if (nor) {
+          const nX = nor.getX(idx);
+          const nZ = nor.getZ(idx);
+          nor.setX(idx, nX * cos + nZ * sin);
+          nor.setZ(idx, -nX * sin + nZ * cos);
+        }
+      }
+    }
+
+    if (changed) {
+      pos.needsUpdate = true;
+      if (nor) nor.needsUpdate = true;
+      geo.computeBoundingSphere();
+      obj.geometry = geo;
+    }
+  });
+}
+
+// Füllt den gelb markierten südlichen Bereich mit einem verwitterten Steinplatten-Pfad
+// vom Flussufer hinüber zur rechten Ruine sowie einem mystischen Wegschrein.
+function buildSouthMysticPathAndShrine(
+  map: MapDef,
+  heightAt: (x: number, z: number) => number,
+  river: RiverBuildResult
+): { group: THREE.Group; crystal: THREE.Mesh } {
+  const group = new THREE.Group();
+  const w = map.width;
+  const h = map.height;
+  const rand = (() => {
+    let s = 5150;
+    return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
+  })();
+
+  const sites = ruinSites(map);
+  const rightSite = sites
+    .filter((s) => s.x > w)
+    .reduce<typeof sites[number] | null>((best, cur) => (!best || cur.z > best.z ? cur : best), null);
+
+  const riverXAtSouth = river.extX(h + 2.2);
+  const start = new THREE.Vector3(riverXAtSouth + 1.5, 0, h + 2.1);
+  const mid1 = new THREE.Vector3((riverXAtSouth + w) * 0.52, 0, h + 3.35);
+  const mid2 = new THREE.Vector3(w + 1.55, 0, h + 1.55);
+  const end = rightSite
+    ? new THREE.Vector3(rightSite.x - 1.35, 0, rightSite.z + 1.35)
+    : new THREE.Vector3(w + 2.2, 0, h * 0.62);
+
+  const curve = new THREE.CatmullRomCurve3([start, mid1, mid2, end]);
+
+  const parts: THREE.BufferGeometry[] = [];
+  const stonePalette = [0x8b867b, 0x9b9587, 0x76756e, 0xa39c8b].map((hex) => new THREE.Color(hex));
+  const mossCol = new THREE.Color(0x567a48);
+  const woodCol = new THREE.Color(0x5c3e26);
+  const darkStone = new THREE.Color(0x585e6b);
+
+  // 1. Alter, leicht überwucherter Steinplatten-Pfad zur Ruine
+  const slabCount = 26;
+  for (let i = 0; i <= slabCount; i++) {
+    const t = i / slabCount;
+    const pt = curve.getPoint(t);
+    const tangent = curve.getTangent(t);
+    const perpX = -tangent.z;
+    const perpZ = tangent.x;
+
+    const sideJitter = (rand() - 0.5) * 0.42;
+    const px = pt.x + perpX * sideJitter;
+    const pz = pt.z + perpZ * sideJitter;
+    const py = heightAt(px, pz);
+
+    const slab = new THREE.IcosahedronGeometry(0.24 + rand() * 0.09, 0);
+    slab.scale(1.35, 0.24, 1.05);
+    slab.rotateY(Math.atan2(tangent.x, tangent.z) + (rand() - 0.5) * 0.45);
+    slab.translate(px, py + 0.025, pz);
+
+    const baseCol = stonePalette[Math.floor(rand() * stonePalette.length)];
+    parts.push(
+      colorizeGeometry(
+        slab,
+        (_x, y) => (y < py + 0.028 && rand() < 0.35 ? mossCol : baseCol),
+        0.09
+      )
+    );
+
+    // Kleine Begleit-Kiesel am Wegrand
+    if (rand() < 0.65) {
+      const side = rand() < 0.5 ? -1 : 1;
+      const kx = pt.x + perpX * side * (0.42 + rand() * 0.25);
+      const kz = pt.z + perpZ * side * (0.42 + rand() * 0.25);
+      const ky = heightAt(kx, kz);
+      const pebble = new THREE.IcosahedronGeometry(0.06 + rand() * 0.05, 0);
+      pebble.scale(1.2, 0.6, 1.1);
+      pebble.translate(kx, ky + 0.03, kz);
+      parts.push(colorizeGeometry(pebble, () => (rand() < 0.3 ? mossCol : stonePalette[2]), 0.1));
+    }
+  }
+
+  // 2. Hölzerne Weglaterne am Pfadanfang (verbindet das Lagerfeuer-Thema mit dem Pfad)
+  {
+    const lx = start.x - 0.35;
+    const lz = start.z - 0.45;
+    const ly = heightAt(lx, lz);
+
+    const post = new THREE.BoxGeometry(0.08, 0.72, 0.08);
+    post.translate(lx, ly + 0.36, lz);
+    parts.push(colorizeGeometry(post, () => woodCol, 0.08));
+
+    const arm = new THREE.BoxGeometry(0.28, 0.06, 0.06);
+    arm.translate(lx + 0.11, ly + 0.68, lz);
+    parts.push(colorizeGeometry(arm, () => woodCol, 0.08));
+
+    const cap = new THREE.ConeGeometry(0.11, 0.1, 4);
+    cap.translate(lx + 0.21, ly + 0.61, lz);
+    parts.push(colorizeGeometry(cap, () => darkStone, 0.08));
+
+    const lanternGlass = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.065, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xffd27d,
+        emissive: 0xff8c24,
+        emissiveIntensity: 1.9,
+        roughness: 0.2,
+      })
+    );
+    lanternGlass.position.set(lx + 0.21, ly + 0.51, lz);
+    group.add(lanternGlass);
+
+    const lanternLight = new THREE.PointLight(0xff9933, 1.3, 4.5, 1.6);
+    lanternLight.position.set(lx + 0.21, ly + 0.55, lz);
+    group.add(lanternLight);
+  }
+
+  // 3. Mystischer Wegschrein / Runenkreis im Zentrum des gelben Bereichs
+  const sx = mid1.x + 0.35;
+  const sz = mid1.z - 0.45;
+  const sy = heightAt(sx, sz);
+
+  // Zweistufiges bemoostes Steinpodest
+  const baseStep = new THREE.CylinderGeometry(0.72, 0.84, 0.11, 8);
+  baseStep.translate(sx, sy + 0.055, sz);
+  parts.push(
+    colorizeGeometry(
+      baseStep,
+      (_x, y) => (y < sy + 0.07 ? mossCol : stonePalette[0]),
+      0.12
+    )
+  );
+
+  const topStep = new THREE.CylinderGeometry(0.42, 0.52, 0.14, 8);
+  topStep.translate(sx, sy + 0.17, sz);
+  parts.push(colorizeGeometry(topStep, () => stonePalette[1], 0.1));
+
+  // 4 verwitterte Runen-Monolithen im Kreis um den Schrein
+  const runeShardMat = new THREE.MeshStandardMaterial({
+    color: 0x7dd3fc,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 2.1,
+    roughness: 0.2,
+  });
+
+  for (let i = 0; i < 4; i++) {
+    const ang = (i / 4) * Math.PI * 2 + 0.45;
+    const rad = 1.05 + (i % 2) * 0.12;
+    const mx = sx + Math.cos(ang) * rad;
+    const mz = sz + Math.sin(ang) * rad;
+    const my = heightAt(mx, mz);
+    const mh = 0.52 + (i % 2) * 0.18;
+
+    const pillar = new THREE.CylinderGeometry(0.08, 0.13, mh, 5);
+    pillar.rotateZ((rand() - 0.5) * 0.18);
+    pillar.rotateX((rand() - 0.5) * 0.18);
+    pillar.rotateY(ang);
+    pillar.translate(mx, my + mh * 0.48, mz);
+    parts.push(
+      colorizeGeometry(
+        pillar,
+        (_x, y) => (y < my + 0.14 ? mossCol : darkStone),
+        0.12
+      )
+    );
+
+    // Leuchtender Runensplitter an der Innenseite jedes Monolithen
+    const shard = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), runeShardMat);
+    shard.scale.set(0.8, 1.6, 0.8);
+    shard.position.set(
+      mx - Math.cos(ang) * 0.09,
+      my + mh * 0.58,
+      mz - Math.sin(ang) * 0.09
+    );
+    group.add(shard);
+  }
+
+  // 4. Schwebender mystischer Wegstein-Kristall über dem Altar
+  const crystal = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.17, 0),
+    new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 2.2,
+      roughness: 0.15,
+      metalness: 0.1,
+    })
+  );
+  crystal.scale.set(0.85, 1.55, 0.85);
+  crystal.position.set(sx, sy + 0.62, sz);
+  group.add(crystal);
+
+  const shrineLight = new THREE.PointLight(0x38bdf8, 1.6, 5.2, 1.5);
+  shrineLight.position.set(sx, sy + 0.68, sz);
+  group.add(shrineLight);
+
+  // 5. Dekorative Felsen, Büsche & eine Birke zur natürlichen Einbettung
+  const floraMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
+  const decorOffsets: Array<[number, number, "rock" | "bush" | "birch"]> = [
+    [-1.45, 0.55, "rock"],
+    [1.35, -0.65, "bush"],
+    [-0.95, -1.25, "bush"],
+    [1.65, 0.85, "birch"],
+  ];
+  for (const [dx, dz, kind] of decorOffsets) {
+    const fx = sx + dx;
+    const fz = sz + dz;
+    const fy = heightAt(fx, fz);
+    if (kind === "rock") {
+      const rk = makeRock(0.75, rand);
+      rk.translate(fx, fy + 0.06, fz);
+      parts.push(rk);
+    } else if (kind === "bush") {
+      for (const bp of makeBush(1.05, rand)) {
+        bp.translate(fx, fy, fz);
+        parts.push(bp);
+      }
+    } else {
+      for (const tp of makeBirchTree(0.95, rand, 1)) {
+        tp.translate(fx, fy, fz);
+        parts.push(tp);
+      }
+    }
+  }
+
+  const staticMesh = new THREE.Mesh(
+    mergeGeometries(parts, false)!,
+    floraMat
+  );
+  staticMesh.castShadow = true;
+  staticMesh.receiveShadow = true;
+  group.add(staticMesh);
+
+  return { group, crystal };
+}
+
 export function buildScene(
   map: MapDef,
   _groundColor = new THREE.Color(0x4b7d47), // kept for API compatibility; the meadow palette lives in terrain.ts
@@ -405,7 +721,13 @@ export function buildScene(
 
   // 7b. Ancient ruins around the board (outside the playable tiles)
   const ruins = buildRuins(map, backdrop.heightAt);
+  rotateRightRuin(ruins, map, Math.PI * 0.72);
   root.add(ruins.group);
+
+  // 7c. Verwitterter Steinpfad & mystischer Wegschrein im südlichen Bereich
+  const mysticShrine = buildSouthMysticPathAndShrine(map, backdrop.heightAt, river);
+  root.add(mysticShrine.group);
+  const shrineCrystalBaseY = mysticShrine.crystal.position.y;
 
   // 8. Fence along the open edges, then grass + flowers (after tiles are final)
   const fence = buildFence(map, river);
@@ -440,13 +762,15 @@ export function buildScene(
       ambient.setShrineRatio(r);
     },
     attachFx: (fx: FxLike) => ambient.attachFx(fx),
-    update: (time: number) => {
+    update: (time: number, zoomDistance = 24) => {
       ambient.update(time); // advances the wind first
       river.update(time);
-      backdrop.update(time);
+      backdrop.update(time, zoomDistance);
       detail.update();
       for (const sw of sways) sw.update();
       for (const rn of ruins.runes) rn.rotation.y = time * 1.2;
+      mysticShrine.crystal.rotation.y = time * 1.35;
+      mysticShrine.crystal.position.y = shrineCrystalBaseY + Math.sin(time * 2.4) * 0.05;
       tower.setState(ratio, time);
     },
   };

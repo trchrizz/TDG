@@ -220,7 +220,7 @@ function buildClouds(center: THREE.Vector3): THREE.Group {
 export interface Backdrop {
   group: THREE.Group;
   heightAt: (x: number, z: number) => number;
-  update: (time: number) => void;
+  update: (time: number, zoomDistance?: number) => void;
 }
 
 const FOREST_FLOOR = new THREE.Color(0x2f5e36);
@@ -443,7 +443,7 @@ export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
   return {
     group,
     heightAt,
-    update: (time: number) => {
+    update: (time: number, _zoomDistance?: number) => {
       clouds.rotation.y = time * 0.006; // slow drift around the valley
       for (const sw of sways) sw.update();
     },
