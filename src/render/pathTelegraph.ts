@@ -13,7 +13,7 @@
 // are therefore written in exact pathCoords order (1:1 with instance IDs),
 // with waypoint-derived direction data looked up per cell.
 import * as THREE from "three";
-import { mapPaths, type MapDef } from "../data/types.ts";
+import { mapRoutes, type MapDef } from "../data/types.ts";
 
 export interface PathTelegraph {
   attach: (geo: THREE.BufferGeometry) => void;
@@ -28,12 +28,14 @@ export function createPathTelegraph(
   h: number,
   pathCoords: ReadonlyArray<readonly [number, number]>
 ): PathTelegraph {
-  // 1. Walk every route to record distance step & forward direction per grid
-  //    cell. Routes that share tiles (trunk / merge segments) simply let the
-  //    later route overwrite the cell — shared segments run the same direction.
+  // 1. Walk all three routes (short, mid, long) to record distance step &
+  //    forward direction per grid cell. Shared trunk/merge tiles keep the
+  //    first route's data — they are never overwritten, so the chevrons point
+  //    forward along every branch into the Beacon Tower.
+  const routes = mapRoutes(map);
   const cellData = new Map<number, { step: number; dx: number; dz: number }>();
 
-  for (const wps of mapPaths(map)) {
+  for (const wps of [routes.short, routes.mid, routes.long]) {
     let step = 0;
     for (let i = 0; i < wps.length - 1; i++) {
       const a = wps[i];
@@ -49,14 +51,14 @@ export function createPathTelegraph(
       const ndz = dr / len;
 
       while (c !== tc || r !== tr) {
-        cellData.set(r * w + c, { step, dx: ndx, dz: ndz });
+        if (!cellData.has(r * w + c)) cellData.set(r * w + c, { step, dx: ndx, dz: ndz });
         c += dc;
         r += dr;
         step++;
       }
 
       // Record the final waypoint cell too, so the last tile gets a direction.
-      if (i === wps.length - 2) {
+      if (i === wps.length - 2 && !cellData.has(tr * w + tc)) {
         cellData.set(tr * w + tc, { step, dx: ndx, dz: ndz });
       }
     }

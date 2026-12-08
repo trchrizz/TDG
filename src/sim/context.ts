@@ -1,7 +1,7 @@
 // Shared mutable game state that the sim systems read and write.
 // Kept as plain numbers/objects so the fixed-timestep loop stays allocation-free.
 
-import { MAPS, type MapDef } from "../data/types.ts";
+import { MAPS, type MapDef, type RouteName } from "../data/types.ts";
 import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
 
 export interface GameContext {
@@ -17,7 +17,14 @@ export interface GameContext {
   lives: number;
   waveIndex: number;
   // Active wave schedule.
-  waveGroups: { defId: string; count: number; spacing: number; spawned: number; timer: number }[];
+  waveGroups: {
+    defId: string;
+    count: number;
+    spacing: number;
+    spawned: number;
+    timer: number;
+    route?: RouteName;
+  }[];
   waveActive: boolean;
   betweenWaves: boolean;
   // Deterministic randomness: seed + live PRNG stream. `rngState` is the
@@ -85,6 +92,7 @@ export function startWave(ctx: GameContext) {
     spacing: Math.max(0.25, g.spacing / density),
     spawned: 0,
     timer: 0,
+    route: g.route,
   }));
 
   // Every 4th wave: dense Runner rush to test Frost slows and Bomber splash.
@@ -95,6 +103,7 @@ export function startWave(ctx: GameContext) {
       spacing: Math.max(0.25, 0.5 / density),
       spawned: 0,
       timer: -0.8,
+      route: undefined,
     });
   }
 
@@ -106,6 +115,7 @@ export function startWave(ctx: GameContext) {
       spacing: Math.max(0.9, 2.2 / density),
       spawned: 0,
       timer: -1.5,
+      route: undefined,
     });
   }
 
@@ -119,6 +129,7 @@ export function startWave(ctx: GameContext) {
       spacing: Math.max(2.0, 5.0 / density),
       spawned: 0,
       timer: -3.5,
+      route: undefined,
     });
   }
 
