@@ -221,7 +221,11 @@ export class Game {
       }
     }
 
-    this.scene.update?.(this.simTime);
+    // Pre-wave path telegraphing: chevrons glow while building, fade out once
+    // a wave is in progress.
+    this.scene.setTelegraphActive(this.ctx.betweenWaves);
+
+    this.scene.update?.(this.simTime, undefined, dt);
 
     this.selection.updateTierBadges();
     this.pipeline.render();

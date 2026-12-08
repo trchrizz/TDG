@@ -11,6 +11,8 @@ import {
   makeRock,
 } from "./mountains.ts";
 import { buildRiverAndBridges } from "./river.ts";
+import { createPathTelegraph } from "./pathTelegraph.ts";
+import { createVortex } from "./vortex.ts";
 import { buildBeaconTower } from "./beacon.ts";
 import { buildRuins, ruinSites } from "./ruins.ts";
 import { Ambient, SwayInstances } from "./ambient.ts";
@@ -54,9 +56,11 @@ export interface Scene {
   shrine: ShrineHandle;
   /** lives ratio 0..1: grows tower cracks, dims windows, drives smoke. Call every frame. */
   setShrineState: (ratio: number) => void;
+  /** pre-wave path telegraphing: true = build phase (chevrons visible), false = wave active. */
+  setTelegraphActive: (active: boolean) => void;
   /** give the ambient system the particle FX (smoke, embers). Call once after both exist. */
   attachFx: (fx: FxLike) => void;
-  update?: (time: number, zoomDistance?: number) => void;
+  update?: (time: number, zoomDistance?: number, dt?: number) => void;
 }
 
 const DIRT = new THREE.Color(0x9a8458);
@@ -602,6 +606,10 @@ export function buildScene(
     bumpMap: makeNoiseTexture(128, 28, 3),
     bumpScale: 0.02,
   });
+  // Pre-wave telegraph: glowing chevrons flow along the road toward the beacon.
+  const telegraph = createPathTelegraph(map, w, h, pathCoords);
+  telegraph.attach(tileGeo);
+  telegraph.patchMaterial(pathMat);
   const path = new THREE.InstancedMesh(tileGeo, pathMat, Math.max(1, pathCoords.length));
   path.receiveShadow = true;
   const dummy = new THREE.Object3D();
@@ -633,6 +641,10 @@ export function buildScene(
   const bz = Math.floor(lastWp / w) + 0.5;
   const tower = buildBeaconTower();
   tower.group.position.set(bx, 0, bz);
+  // Magic circle at the tower's feet: glowing ground runes + upward light rays.
+  const vortex = createVortex();
+  vortex.mesh.position.set(bx, 0.02, bz);
+  root.add(vortex.mesh);
   {
     const lc = lastWp % w, lr = Math.floor(lastWp / w);
     let yaw = Math.PI / 2;
@@ -760,10 +772,13 @@ export function buildScene(
     setShrineState: (r: number) => {
       ratio = r;
       ambient.setShrineRatio(r);
+      vortex.setIntensity(r); // vortex dies with the beacon flame
     },
+    setTelegraphActive: (active: boolean) => telegraph.setActive(active),
     attachFx: (fx: FxLike) => ambient.attachFx(fx),
-    update: (time: number, zoomDistance = 24) => {
+    update: (time: number, zoomDistance = 24, dt?: number) => {
       ambient.update(time); // advances the wind first
+      telegraph.update(time, dt);
       river.update(time);
       backdrop.update(time, zoomDistance);
       detail.update();
@@ -772,6 +787,7 @@ export function buildScene(
       mysticShrine.crystal.rotation.y = time * 1.35;
       mysticShrine.crystal.position.y = shrineCrystalBaseY + Math.sin(time * 2.4) * 0.05;
       tower.setState(ratio, time);
+      vortex.update(time);
     },
   };
 }
