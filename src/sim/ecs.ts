@@ -47,6 +47,9 @@ interface SystemDef {
 export class ECSWorld {
   private nextCompId = 0;
   private nextEntityId = 1;
+  // Bumped on every clear(): lets render-side bookkeeping detect a world
+  // reset (IDs restart at 1, so stale per-ID state must not leak across).
+  public generation = 0;
   private entities = new Map<EntityId, Entity>();
   private componentMap = new Map<number, ComponentDef>();
   private systems: SystemDef[] = [];
@@ -111,6 +114,7 @@ export class ECSWorld {
   clear() {
     this.entities.clear();
     this.nextEntityId = 1;
+    this.generation++;
     for (const comp of this.componentMap.values()) comp.store.clear();
   }
 

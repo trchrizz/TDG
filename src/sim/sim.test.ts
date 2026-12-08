@@ -54,3 +54,16 @@ test("init map, place one tower, tick 300 frames", () => {
   assert.ok(sawProjectile, "tower never fired a projectile");
   assert.ok(sawKill, "tower never killed an enemy");
 });
+
+test("resetWorld bumps generation and recycles entity IDs", () => {
+  const genBefore = world.generation;
+  resetWorld();
+  assert.ok(world.generation > genBefore, "clear() must bump generation");
+  // IDs restart at 1 after a reset — render-side bookkeeping keys off the
+  // generation counter so stale per-ID state never leaks across a restart.
+  const ctx = buildContext("plain-01", { gold: 500, lives: 20 });
+  setContext(ctx);
+  const res = placeTower(ctx, 5, 2, "cannon");
+  assert.equal(res.ok, true);
+  assert.ok(res.entity!.id < 10, "entity IDs should restart low after reset");
+});
