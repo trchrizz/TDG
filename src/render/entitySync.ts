@@ -1,5 +1,6 @@
 // ECS-to-Render Sync — extracted from game.ts (Phase 2.3).
-// Reads world entities each frame and drives all instanced render state:
+// Consumes a read-only SimSnapshot (Phase 2.4) each frame and drives all
+// instanced render state:
 // the enemy fleet (+ HP-bar billboards + death-burst diffs), projectile
 // visuals (+ impact diffs), and towers (base mesh, tier attachments, turret
 // yaw smoothing, muzzle glow, active-ID pruning). Pure code movement from
@@ -11,19 +12,14 @@ import { EnemyFleet } from "./enemies.ts";
 import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import type { CameraController } from "./camera.ts";
 import type { FX } from "./vfx.ts";
+import { buildSnapshot } from "../sim/snapshot.ts";
 import {
-  world,
-  Position,
-  Enemy,
-  Projectile,
-  Tower,
-  Movable,
-  Dead,
-  Status,
-  Velocity,
-  Health,
-} from "../sim/world.ts";
-import { ENEMY_DEFS, TOWER_DEFS, type EnemyDef } from "../data/types.ts";
+  ENEMY_DEFS,
+  TOWER_DEFS,
+  type EnemyDef,
+  type SnapshotEnemy,
+  type SimSnapshot,
+} from "../data/types.ts";
 
 export class EntitySyncController {
   private fleet!: EnemyFleet;
@@ -264,10 +260,10 @@ export class EntitySyncController {
     return yaw + Math.max(-maxStep, Math.min(maxStep, d));
   }
 
-  private enemyColor(e: any, _def?: EnemyDef): THREE.Color {
+  private enemyColor(e: SnapshotEnemy, _def?: EnemyDef): THREE.Color {
     const color = new THREE.Color(1, 1, 1);
-    if (e.has(Status)) {
-      const s = e.get(Status);
+    if (e.status) {
+      const s = e.status;
       if (s.kind === "slow") {
         color.lerp(new THREE.Color(0.45, 0.85, 1.0), Math.min(1, s.factor * 0.8));
       } else if (s.kind === "burn") {
@@ -328,7 +324,7 @@ export class EntitySyncController {
   // World-reset detection: restart() clears the world and IDs restart at 1,
   // so stale per-ID bookkeeping must be dropped instead of firing spurious
   // death-burst/impact diffs or leaking hit flashes / turret yaw onto reused IDs.
-  private lastGeneration = world.generation;
+  private lastGeneration = -1;
 
   private resetBookkeeping() {
     this.prevEnemyMeta.clear();
@@ -343,8 +339,9 @@ export class EntitySyncController {
 
   update(dt: number, simTime: number) {
     this.simTime = simTime;
-    if (world.generation !== this.lastGeneration) {
-      this.lastGeneration = world.generation;
+    const snap = buildSnapshot();
+    if (snap.generation !== this.lastGeneration) {
+      this.lastGeneration = snap.generation;
       this.resetBookkeeping();
     }
 
@@ -355,20 +352,20 @@ export class EntitySyncController {
       else this.enemyFlash.set(id, next);
     }
 
-    this.syncEnemies(dt);
-    this.syncProjectiles();
+    this.syncEnemies(snap, dt);
+    this.syncProjectiles(snap);
 
     // 4. Towers (base mesh + tier attachments + muzzle glow).
     // Every part of a tower shares one TRS matrix so attachments stay glued
     // through idle sway and recoil squash.
-    this.syncTowers(dt);
+    this.syncTowers(snap, dt);
 
     // 4b. Sync hp bars with live enemies.
     this.hpBg.syncActive(this.activeEnemyIds);
     this.hpFg.syncActive(this.activeEnemyIds);
   }
 
-  private syncEnemies(dt: number) {
+  private syncEnemies(snap: SimSnapshot, dt: number) {
     // 1. Enemies
     // Billboard quaternion for the hp bars + screen-right vector so the fill
     // drains from the right edge toward the left.
@@ -382,22 +379,19 @@ export class EntitySyncController {
 
     this.fleet.update(dt);
     this.activeEnemyIds.clear();
-    for (const e of world.query(Enemy, Movable, Position)) {
-      if (e.has(Dead)) continue;
+    for (const e of snap.enemies) {
       this.activeEnemyIds.add(e.id);
-      const pos = e.get(Position);
-      const z = pos.z ?? pos.y;
-      const def = ENEMY_DEFS[e.get(Enemy).defId];
+      const def = ENEMY_DEFS[e.defId];
 
-      const hp = e.get(Health).current;
+      const hp = e.hp;
       const prevHp = this.prevEnemyHealth.get(e.id);
       if (prevHp !== undefined && hp < prevHp) {
         this.enemyFlash.set(e.id, 0.07);
       }
 
       this.prevEnemyMeta.set(e.id, {
-        x: pos.x,
-        z,
+        x: e.x,
+        z: e.z,
         r: def.color[0],
         g: def.color[1],
         b: def.color[2],
@@ -407,16 +401,15 @@ export class EntitySyncController {
       this.fleet.upsert(
         e.id,
         def,
-        pos.x,
-        z,
+        e.x,
+        e.z,
         this.enemyColor(e, def),
         (this.enemyFlash.get(e.id) ?? 0) / 0.07
       );
 
       // Tiny hp bar floating over the head, billboarded to the camera.
-      const hpE = e.get(Health);
-      const ratio = Math.max(0, Math.min(1, hpE.current / Math.max(1, hpE.max)));
-      this.tmpVec.set(pos.x, this.fleet.hpBarY(def.id), z).addScaledVector(camFwd, 0.015);
+      const ratio = Math.max(0, Math.min(1, hp / Math.max(1, e.hpMax)));
+      this.tmpVec.set(e.x, this.fleet.hpBarY(def.id), e.z).addScaledVector(camFwd, 0.015);
       this.tmpScale.set(0.64, 0.15, 1);
       this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
       this.hpBg.place(e.id, this.tmpVec, this.tmpMat4, this.WHITE);
@@ -427,8 +420,8 @@ export class EntitySyncController {
       this.hpFg.place(e.id, this.tmpVec, this.tmpMat4, this.hpColor(ratio));
 
       // Frosted shimmer around enemies slowed by the Frost tower.
-      if (e.has(Status) && e.get(Status).kind === "slow") {
-        this.particles.frostAura(pos.x, z, dt);
+      if (e.status?.kind === "slow") {
+        this.particles.frostAura(e.x, e.z, dt);
       }
     }
     this.fleet.syncActive(this.activeEnemyIds);
@@ -444,26 +437,23 @@ export class EntitySyncController {
     }
   }
 
-  private syncProjectiles() {
+  private syncProjectiles(snap: SimSnapshot) {
     // 2. Projectiles — each tower's payload gets its own visual:
     // cannon = iron shell, bomber = tumbling bomb, sniper = bullet bolt,
     // frost = flickering icy lightning.
     this.activeProjIds.clear();
-    for (const p of world.query(Projectile, Movable, Position)) {
+    for (const p of snap.projectiles) {
       this.activeProjIds.add(p.id);
-      const pos = p.get(Position);
-      const z = pos.z ?? pos.y;
-      const vel = p.get(Velocity);
-      const proj = p.get(Projectile);
+      const z = p.z;
 
       this.prevProjMeta.set(p.id, {
-        x: pos.x,
+        x: p.x,
         z,
-        visual: proj.visual,
-        radius: proj.radius,
+        visual: p.visual,
+        radius: p.radius,
       });
 
-      switch (proj.visual) {
+      switch (p.visual) {
         case "bomb": {
           // Tumble through the air: yaw spin + rocking roll, fuse spark up.
           const spin = this.simTime * 6 + p.id;
@@ -474,24 +464,24 @@ export class EntitySyncController {
           );
           this.tmpQuat.premultiply(qz);
           this.tmpScale.set(1, 1, 1);
-          this.tmpVec.set(pos.x, 0.5, z);
+          this.tmpVec.set(p.x, 0.5, z);
           this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
           this.bombs.place(p.id, this.tmpVec, this.tmpMat4, this.WHITE);
           break;
         }
         case "bullet":
           // Fiery crimson-gold bolt for the red-gold sniper beam.
-          this.renderBolt(this.tracers, p.id, { x: pos.x, z }, vel, 0.55, 1.8, 0.38, 0.14);
+          this.renderBolt(this.tracers, p.id, { x: p.x, z }, { dx: p.dx, dy: p.dy }, 0.55, 1.8, 0.38, 0.14);
           break;
         case "frost":
-          this.renderBolt(this.frostBolts, p.id, { x: pos.x, z }, vel, 0.55, 0.55, 0.85, 1, true);
+          this.renderBolt(this.frostBolts, p.id, { x: p.x, z }, { dx: p.dx, dy: p.dy }, 0.55, 0.55, 0.85, 1, true);
           break;
         default:
           // Cannon shell: dark iron ball on a flat arc height.
-          this.projectiles.upsert(p.id, { x: pos.x, y: 0.45, z }, this.WHITE);
+          this.projectiles.upsert(p.id, { x: p.x, y: 0.45, z }, this.WHITE);
           break;
       }
-      this.particles.projectile(proj.visual, p.id, pos.x, z);
+      this.particles.projectile(p.visual, p.id, p.x, z);
     }
     this.projectiles.syncActive(this.activeProjIds);
     this.bombs.syncActive(this.activeProjIds);
@@ -509,13 +499,11 @@ export class EntitySyncController {
     }
   }
 
-  private syncTowers(dt: number) {
+  private syncTowers(snap: SimSnapshot, dt: number) {
     for (const set of this.activeTowerIds.values()) set.clear();
     this.activeTowerEnts.clear();
-    for (const t of world.query(Tower, Position)) {
-      const tw = t.get(Tower);
-      const pos = t.get(Position);
-      const def = TOWER_DEFS[tw.defId];
+    for (const t of snap.towers) {
+      const def = TOWER_DEFS[t.defId];
       const recipe = def.meshRecipe;
       const manager = this.towers.get(recipe);
       if (!manager) continue;
@@ -530,12 +518,12 @@ export class EntitySyncController {
       };
       track(recipe);
 
-      const wx = pos.x;
-      const wz = pos.z ?? pos.y;
+      const wx = t.x;
+      const wz = t.z;
 
       // Scale combines a slight upgrade growth + firing recoil squash.
-      const tierScale = 1 + tw.tier * 0.06;
-      const scale = tierScale + tw.recoil * 0.15;
+      const tierScale = 1 + t.tier * 0.06;
+      const scale = tierScale + t.recoil * 0.15;
 
       // Aim: swing the turret toward the current target (barrels point along
       // local +Z), smoothed with a max turn rate. After losing the target the
@@ -550,15 +538,15 @@ export class EntitySyncController {
         this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
         this.activeTowerEnts.add(t.id);
 
-        const tierBoost0 = 1 + tw.tier * 0.14;
+        const tierBoost0 = 1 + t.tier * 0.14;
         this.tmpColor.setRGB(
           Math.min(1.5, def.color[0] * tierBoost0),
           Math.min(1.5, def.color[1] * tierBoost0),
           Math.min(1.5, def.color[2] * tierBoost0)
         );
         manager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
-        if (tw.tier > 0) {
-          const key0 = `${recipe}|${tw.tier}`;
+        if (t.tier > 0) {
+          const key0 = `${recipe}|${t.tier}`;
           const tierManager0 = this.towers.get(key0);
           if (tierManager0) {
             tierManager0.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.WHITE);
@@ -570,7 +558,7 @@ export class EntitySyncController {
         if (anchor0 && glow0) {
           const pulse0 = 0.75 + 0.25 * Math.sin(this.simTime * 3.1 + (t.id % 7));
           this.tmpVec.set(anchor0[0], anchor0[1] * scale + 0.02, anchor0[2]);
-          const gs0 = pulse0 * (1 + tw.recoil * 1.2);
+          const gs0 = pulse0 * (1 + t.recoil * 1.2);
           this.tmpScale.set(gs0, gs0, gs0);
           this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
           this.tmpColor.setRGB(
@@ -584,12 +572,10 @@ export class EntitySyncController {
         continue;
       }
 
-      const targetEnt = tw.targetId != null ? world.getEntity(tw.targetId) : null;
-      const hasTarget = !!(targetEnt && targetEnt.has(Position) && !targetEnt.has(Dead));
+      const hasTarget = t.targetX != null;
       let yaw = this.towerYaw.get(t.id);
       if (hasTarget) {
-        const tp = targetEnt!.get(Position);
-        const desiredYaw = Math.atan2(tp.x - wx, (tp.z ?? tp.y) - wz);
+        const desiredYaw = Math.atan2(t.targetX! - wx, t.targetZ! - wz);
         if (yaw === undefined) yaw = desiredYaw;
         yaw = this.turnToward(yaw, desiredYaw, EntitySyncController.TURN_RATE * dt);
         this.towerHoldYaw.set(t.id, yaw);
@@ -612,7 +598,7 @@ export class EntitySyncController {
       this.activeTowerEnts.add(t.id);
 
       // Brighten tint slightly for each upgrade tier.
-      const tierBoost = 1 + tw.tier * 0.14;
+      const tierBoost = 1 + t.tier * 0.14;
       this.tmpColor.setRGB(
         Math.min(1.5, def.color[0] * tierBoost),
         Math.min(1.5, def.color[1] * tierBoost),
@@ -621,8 +607,8 @@ export class EntitySyncController {
       manager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
 
       // Tier attachments (Lv2 gold / Lv3 radiant), same transform.
-      if (tw.tier > 0) {
-        const key = `${recipe}|${tw.tier}`;
+      if (t.tier > 0) {
+        const key = `${recipe}|${t.tier}`;
         const tierManager = this.towers.get(key);
         if (tierManager) {
           tierManager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.WHITE);
@@ -636,7 +622,7 @@ export class EntitySyncController {
       const glowManager = this.towers.get("glow");
       if (anchor && glowManager) {
         const pulse = 0.75 + 0.25 * Math.sin(this.simTime * 3.1 + (t.id % 7));
-        const flare = 1 + tw.recoil * 1.6;
+        const flare = 1 + t.recoil * 1.6;
         this.tmpVec
           .set(anchor[0], anchor[1], anchor[2])
           .applyQuaternion(this.tmpQuat)
@@ -644,7 +630,7 @@ export class EntitySyncController {
         this.tmpVec.x += wx;
         this.tmpVec.y += 0.02;
         this.tmpVec.z += wz;
-        const gs = pulse * (1 + tw.recoil * 1.2);
+        const gs = pulse * (1 + t.recoil * 1.2);
         this.tmpScale.set(gs, gs, gs);
         this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
         this.tmpColor.setRGB(

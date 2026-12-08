@@ -99,7 +99,19 @@ Current dependency state (audited):
     enemy transforms, and health bars.
   - End state: `game.ts` is a clean ~300-line lifecycle & frame-loop coordinator.
 
-- [ ] **2.4 Define a read-only `SimSnapshot` interface in `src/data/types.ts`**
+- [x] **2.4 Define a read-only `SimSnapshot` interface in `src/data/types.ts`** ✅
+  - Done: `SimSnapshot` (+ `SnapshotEnemy`/`SnapshotProjectile`/`SnapshotTower`)
+    in `data/types.ts`; built by the new `sim/snapshot.ts` (`buildSnapshot()`),
+    so the dependency direction stays correct (sim knows nothing about render).
+    `EntitySyncController` now imports zero ECS components — it consumes the
+    snapshot only (enemy positions/hp/status, projectile pos+velocity+visual,
+    tower pos/tier/recoil with target position pre-resolved to `targetX/Z`,
+    plus the reset `generation`). Snapshot semantics mirror the old inline
+    reads exactly (dead enemies excluded, living-target-only turret aim).
+    Note: `selection.ts` still queries the world directly for tier badges —
+    out of 2.4 scope; fold into it if selection ever gets a second pass.
+    New headless test covers snapshot invariants (3 tests total).
+  - Gates: tsc ✅, npm test ✅, npm run build ✅. **Browser check: pending.**
   - Describe ONLY what render/ is allowed to read: positions, rotations, HP ratios,
     tower levels, active projectiles.
   - `entitySync.ts` consumes this interface instead of touching world components
