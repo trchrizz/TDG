@@ -11,6 +11,10 @@ import {
   makeRock,
 } from "./mountains.ts";
 import { buildRiverAndBridges } from "./river.ts";
+import { buildBeaconTower } from "./beacon.ts";
+import { buildRuins } from "./ruins.ts";
+import { Ambient, SwayInstances } from "./ambient.ts";
+import type { FxLike } from "./ambient.ts";
 import type { RiverBuildResult } from "./river.ts";
 import { buildBackdrop, buildGroundDetail, fbm, grassColorAt, SUN_OFFSET } from "./terrain.ts";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
@@ -35,6 +39,11 @@ export interface ShrineHandle {
   light: THREE.PointLight;
   flames: THREE.Mesh[];
   cracks: THREE.Mesh[];
+  /** local y of the crystal when lit / when the beacon has broken */
+  crystalHomeY: number;
+  crystalBrokenY: number;
+  /** local y of the flame (spawn embers / bursts here) */
+  topY: number;
 }
 
 export interface Scene {
@@ -43,6 +52,10 @@ export interface Scene {
   path: THREE.InstancedMesh;
   base: THREE.Mesh;
   shrine: ShrineHandle;
+  /** lives ratio 0..1: grows tower cracks, dims windows, drives smoke. Call every frame. */
+  setShrineState: (ratio: number) => void;
+  /** give the ambient system the particle FX (smoke, embers). Call once after both exist. */
+  attachFx: (fx: FxLike) => void;
   update?: (time: number) => void;
 }
 
@@ -298,77 +311,43 @@ export function buildScene(
   const exitWp = map.waypoints[1] ?? firstWp;
   root.add(buildBackMountainsAndCave(map, river.riverColsAtNorth));
 
-  // 6. Crystal Beacon Shrine at the end of the path
+  // 6. Beacon tower at the end of the road, door facing the road the enemies arrive on
   const lastWp = map.waypoints[map.waypoints.length - 1];
   const bx = (lastWp % w) + 0.5;
   const bz = Math.floor(lastWp / w) + 0.5;
-
-  const shrineGroup = new THREE.Group();
-  shrineGroup.position.set(bx, 0, bz);
-
-  const plinth = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.42, 0.5, 0.16, 8),
-    new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.8 })
-  );
-  plinth.position.y = 0.08;
-  plinth.castShadow = true;
-  plinth.receiveShadow = true;
-  shrineGroup.add(plinth);
-
-  const base = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.26, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0xfde047,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 1.4,
-      roughness: 0.25,
-      metalness: 0.1,
-    })
-  );
-  base.scale.set(0.85, 1.4, 0.85);
-  base.position.y = 0.48;
-  base.castShadow = true;
-  shrineGroup.add(base);
-
-  const goalLight = new THREE.PointLight(0xfbbf24, 1.8, 3.8, 1.5);
-  goalLight.position.set(0, 0.7, 0);
-  shrineGroup.add(goalLight);
-
-  const flameMat = (color: number, opacity: number) =>
-    new THREE.MeshBasicMaterial({
-      color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false,
-    });
-  const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.32, 6), flameMat(0xff7b1f, 0.8));
-  flameOuter.position.y = 0.98;
-  const flameInner = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.2, 5), flameMat(0xffd75e, 0.9));
-  flameInner.position.y = 0.92;
-  shrineGroup.add(flameOuter, flameInner);
-
-  const cracks: THREE.Mesh[] = [];
-  const crackMat = new THREE.MeshBasicMaterial({ color: 0x0a0d14 });
-  let cseed = 5;
-  const crand = () => ((cseed = (cseed * 16807) % 2147483647) - 1) / 2147483646;
-  for (let i = 0; i < 10; i++) {
-    const len = 0.12 + crand() * 0.2;
-    const crack = new THREE.Mesh(new THREE.BoxGeometry(0.022, len, 0.022), crackMat);
-    const a = crand() * (Math.PI * 2);
-    const rad = 0.28 + crand() * 0.2;
-    crack.position.set(Math.cos(a) * rad, 0.12 + crand() * 0.55, Math.sin(a) * rad);
-    crack.rotation.set(crand() - 0.5, crand() * (Math.PI * 2), crand() - 0.5);
-    crack.visible = false;
-    shrineGroup.add(crack);
-    cracks.push(crack);
-  }
-  root.add(shrineGroup);
-
-  // 7. Interior flora + boulders on buildable tiles (rows/cols 1..n-2 keep clear of the mountains)
+  const tower = buildBeaconTower();
+  tower.group.position.set(bx, 0, bz);
   {
-    const flora: THREE.BufferGeometry[] = [];
+    const lc = lastWp % w, lr = Math.floor(lastWp / w);
+    let yaw = Math.PI / 2;
+    for (const [dc, dr] of [[1, 0], [0, 1], [0, -1], [-1, 0]] as const) {
+      const nc = lc + dc, nr = lr + dr;
+      if (nc < 0 || nr < 0 || nc >= w || nr >= h) continue;
+      if (map.tiles[nr * w + nc] === 1) {
+        yaw = Math.atan2(dc, dr);
+        break;
+      }
+    }
+    tower.group.rotation.y = yaw;
+  }
+  root.add(tower.group);
+
+  // 7. Interior flora (instanced, swaying) + boulders on buildable tiles
+  //    (rows/cols 1..n-2 keep clear of the mountains)
+  const sways: SwayInstances[] = [];
+  {
     const rocks: THREE.BufferGeometry[] = [];
     const rand = (() => {
       let s = 99;
       return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
     })();
+    const mk = (parts: THREE.BufferGeometry[]) => mergeGeometries(parts, false)!;
+    const floraMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+    const pineI = new SwayInstances(mk(makePineTree(1, rand)), floraMat, 24, 0.03, 1);
+    const oakI = new SwayInstances(mk(makeOakTree(1, rand, 1)), floraMat, 24, 0.03, 1);
+    const birchI = new SwayInstances(mk(makeBirchTree(1, rand, 1)), floraMat, 24, 0.035, 1);
+    const bushI = new SwayInstances(mk(makeBush(1, rand)), floraMat, 24, 0.06, 1);
+    const white = new THREE.Color(1, 1, 1);
     let rockCount = 0, treeCount = 0, bushCount = 0;
 
     for (let row = 1; row < h - 1; row++) {
@@ -386,7 +365,6 @@ export function buildScene(
           const rk = makeRock(s, rand);
           rk.translate(ox, 0.1 * s, oz);
           rocks.push(rk);
-          // a couple of companion pebbles
           for (let k = 0; k < 2; k++) {
             const pb = makeRock(0.25 + rand() * 0.2, rand);
             pb.translate(ox + (rand() - 0.5) * 0.5, 0.02, oz + (rand() - 0.5) * 0.5);
@@ -397,18 +375,11 @@ export function buildScene(
           map.tiles[idx] = 2;
           const kind = rand();
           const sc = 0.8 + rand() * 0.4;
-          const parts = kind < 0.5 ? makePineTree(sc, rand) : kind < 0.8 ? makeOakTree(sc, rand) : makeBirchTree(sc, rand);
-          for (const part of parts) {
-            part.translate(ox, 0, oz);
-            flora.push(part);
-          }
+          (kind < 0.5 ? pineI : kind < 0.8 ? oakI : birchI).add(ox, 0, oz, rand() * Math.PI * 2, sc, white);
           treeCount++;
         } else if (roll >= 0.22 && roll < 0.31 && bushCount < 10) {
           map.tiles[idx] = 2;
-          for (const part of makeBush(0.9 + rand() * 0.5, rand)) {
-            part.translate(ox, 0, oz);
-            flora.push(part);
-          }
+          bushI.add(ox, 0, oz, rand() * Math.PI * 2, 0.9 + rand() * 0.5, white);
           bushCount++;
         }
       }
@@ -423,31 +394,60 @@ export function buildScene(
       m.receiveShadow = true;
       root.add(m);
     }
-    if (flora.length > 0) {
-      const m = new THREE.Mesh(
-        mergeGeometries(flora, false),
-        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 })
-      );
-      m.castShadow = true;
-      m.receiveShadow = true;
-      root.add(m);
+    for (const si of [pineI, oakI, birchI, bushI]) {
+      si.finalize();
+      si.mesh.castShadow = true;
+      si.mesh.receiveShadow = true;
+      root.add(si.mesh);
+      sways.push(si);
     }
   }
+
+  // 7b. Ancient ruins around the board (outside the playable tiles)
+  const ruins = buildRuins(map, backdrop.heightAt);
+  root.add(ruins.group);
 
   // 8. Fence along the open edges, then grass + flowers (after tiles are final)
   const fence = buildFence(map, river);
   if (fence) root.add(fence);
-  root.add(buildGroundDetail(map, backdrop.heightAt, river));
+  const detail = buildGroundDetail(map, backdrop.heightAt, river);
+  root.add(detail.group);
+
+  // 9. Ambient life: wind, birds flying through, smoke + embers
+  const ambient = new Ambient(new THREE.Vector3(w / 2, 0, h / 2));
+  root.add(ambient.group);
+  for (const camp of ruins.campfires) ambient.addCampfire(camp);
+  ambient.setTower(bx, tower.topY, bz);
+  let ratio = 1;
 
   return {
     root,
     floor,
     path,
-    base,
-    shrine: { group: shrineGroup, crystal: base, light: goalLight, flames: [flameOuter, flameInner], cracks },
+    base: tower.crystal,
+    shrine: {
+      group: tower.group,
+      crystal: tower.crystal,
+      light: tower.light,
+      flames: tower.flames,
+      cracks: tower.cracks,
+      crystalHomeY: tower.crystalHomeY,
+      crystalBrokenY: tower.crystalBrokenY,
+      topY: tower.topY,
+    },
+    setShrineState: (r: number) => {
+      ratio = r;
+      ambient.setShrineRatio(r);
+    },
+    attachFx: (fx: FxLike) => ambient.attachFx(fx),
     update: (time: number) => {
+      ambient.update(time); // advances the wind first
       river.update(time);
       backdrop.update(time);
+      detail.update();
+      for (const sw of sways) sw.update();
+      for (const rn of ruins.runes) rn.rotation.y = time * 1.2;
+      tower.setState(ratio, time);
     },
   };
 }

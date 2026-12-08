@@ -4,6 +4,8 @@ import type { MapDef } from "../data/types.ts";
 import type { RiverBuildResult } from "./river.ts";
 import { EXT_BED_Y, EXT_WATER_Y } from "./river.ts";
 import { colorizeGeometry, makeBirchTree, makeOakTree, makePeak, makePineTree } from "./mountains.ts";
+import { SwayInstances } from "./ambient.ts";
+import { nearRuin, ruinSites } from "./ruins.ts";
 
 // ---------------------------------------------------------------------------
 // Backdrop: everything that makes the board sit *in* a world.
@@ -226,12 +228,14 @@ const ROCK = new THREE.Color(0x6b7280);
 const SNOW = new THREE.Color(0xf1f5f9);
 const MUD = new THREE.Color(0x7a6a4a);
 const SAND = new THREE.Color(0xa89870);
+const PAVE = new THREE.Color(0x8b8a7a);
 
 export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
   const group = new THREE.Group();
   const w = map.width, h = map.height;
   const center = new THREE.Vector3(w / 2, 0, h / 2);
   const heightAt = makeHeightFn(map, river);
+  const sites = ruinSites(map);
   const distToBoard = (x: number, z: number) => {
     const dx = x < 0 ? -x : x > w ? x - w : 0;
     const dz = z < 0 ? -z : z > h ? z - h : 0;
@@ -281,6 +285,10 @@ export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
       c.lerp(ROCK, sstep(0.16, 0.36, steep) * Math.max(far, 0.35));
       c.lerp(ROCK, sstep(7, 12, y));
       c.lerp(SNOW, sstep(15, 20, y));
+      for (const st of sites) {
+        const dd = Math.hypot(x - st.x, z - st.z);
+        if (dd < st.r) c.lerp(PAVE, (1 - sstep(st.r * 0.45, st.r, dd)) * 0.55);
+      }
       if (y < -0.04) c.lerp(MUD, sstep(-0.04, -0.2, y));
       else if (z > h - 0.5 && y < 0.05) c.lerp(SAND, 0.35);
       col[i * 3] = c.r;
@@ -297,6 +305,7 @@ export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
   }
 
   // 2. distant mountain ranges, taller toward the north-west
+  const peakFootprints: Array<{ x: number; z: number; r: number }> = [];
   {
     const peaks: THREE.BufferGeometry[] = [];
     const n = 38;
@@ -312,6 +321,7 @@ export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
       p.rotateY(rand() * TAU);
       p.translate(x, heightAt(x, z) - 1.5, z);
       peaks.push(p);
+      peakFootprints.push({ x, z, r });
     }
     const mesh = new THREE.Mesh(
       mergeGeometries(peaks, false),
@@ -320,66 +330,71 @@ export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
     group.add(mesh);
   }
 
-  // 3. instanced forest (4 draw calls)
+  // 3. instanced forest (4 draw calls), swaying in the wind
+  const sways: SwayInstances[] = [];
   {
     const mergeTree = (parts: THREE.BufferGeometry[]) => mergeGeometries(parts, false)!;
-    const kinds = [
-      { geo: mergeTree(makePineTree(1, rand)), count: 0, mats: [] as THREE.Matrix4[], tint: [] as THREE.Color[] },
-      { geo: mergeTree(makePineTree(1.25, rand)), count: 0, mats: [] as THREE.Matrix4[], tint: [] as THREE.Color[] },
-      { geo: mergeTree(makeOakTree(1, rand, 0)), count: 0, mats: [] as THREE.Matrix4[], tint: [] as THREE.Color[] },
-      { geo: mergeTree(makeBirchTree(1, rand, 0)), count: 0, mats: [] as THREE.Matrix4[], tint: [] as THREE.Color[] },
+    const geos = [
+      mergeTree(makePineTree(1, rand)),
+      mergeTree(makePineTree(1.25, rand)),
+      mergeTree(makeOakTree(1, rand, 0)),
+      mergeTree(makeBirchTree(1, rand, 0)),
     ];
+    const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
+    const inst = geos.map((g) => new SwayInstances(g, treeMat, 400, 0.03, 1));
     const taken = new Set<number>();
     const cell = 1.5;
-    const dummy = new THREE.Object3D();
     const target = 500;
+    const tint = new THREE.Color();
     let placed = 0;
     for (let attempt = 0; attempt < 6000 && placed < target; attempt++) {
       const x = -70 + rand() * (w + 140);
       const z = -70 + rand() * (h + 140);
       const d = distToBoard(x, z);
       const nwSide = x < 0 || z < 0;
-      if (d < (nwSide ? 8 : 2.4)) continue; // keep clear of the board + the massifs
+      // Mehr Abstand zum Nord-/West-Gebirgsmassiv halten
+      if (d < (nwSide ? 15.0 : 3.4)) continue;
+      if (nearRuin(sites, x, z, 1.0)) continue;
       if (z > h - 1 && Math.abs(x - river.extX(z)) < 4.2) continue; // river corridor
+      // Keine Bäume in oder an den großen Bergkegeln
+      if (peakFootprints.some((pk) => Math.hypot(x - pk.x, z - pk.z) < pk.r * 1.15)) continue;
+
       const mask = forestMask(x, z);
-      const near = 1 - sstep(2.4, 30, d) * 0.55; // thicker near the board, thinner far away
+      const near = 1 - sstep(2.4, 30, d) * 0.55;
       if (rand() > sstep(0.4, 0.62, mask) * near) continue;
+
+      // Baumgrenze deutlich unterhalb der Felszone (Fels startet ab y = 7)
       const y = heightAt(x, z);
-      if (y < -0.02 || y > 9) continue;
-      if (Math.abs(heightAt(x + 1, z) - y) > 1.2 || Math.abs(heightAt(x, z + 1) - y) > 1.2) continue;
+      if (y < -0.02 || y > 4.2) continue;
+
+      // Steigung in alle 4 Richtungen prüfen, damit kein Baum am Hang/Fels steht
+      const maxSlope = Math.max(
+        Math.abs(heightAt(x + 1, z) - y),
+        Math.abs(heightAt(x - 1, z) - y),
+        Math.abs(heightAt(x, z + 1) - y),
+        Math.abs(heightAt(x, z - 1) - y)
+      );
+      if (maxSlope > 0.45) continue;
+
       const key = Math.floor(x / cell) * 100003 + Math.floor(z / cell);
       if (taken.has(key)) continue;
       taken.add(key);
 
-      const alt = sstep(2, 8, y);
+      const alt = sstep(1.5, 4.2, y);
       const r = rand();
-      const kind = alt > 0.5 ? (r < 0.8 ? 1 : 0) : r < 0.38 ? 0 : r < 0.5 ? 1 : r < 0.82 ? 2 : 3;
-      const s = 0.85 + rand() * 0.7 + sstep(10, 60, d) * 0.4;
-      dummy.position.set(x, y - 0.04, z);
-      dummy.rotation.set((rand() - 0.5) * 0.06, rand() * TAU, (rand() - 0.5) * 0.06);
-      dummy.scale.setScalar(s);
-      dummy.updateMatrix();
-      const k = kinds[kind];
-      k.mats.push(dummy.matrix.clone());
+      const kind = alt > 0.55 ? (r < 0.8 ? 1 : 0) : r < 0.38 ? 0 : r < 0.5 ? 1 : r < 0.82 ? 2 : 3;
+      const sc = 0.85 + rand() * 0.7 + sstep(10, 60, d) * 0.4;
       const t = 0.88 + rand() * 0.22;
-      k.tint.push(new THREE.Color(t, t * (0.97 + rand() * 0.06), t));
-      k.count++;
+      tint.setRGB(t, t * (0.97 + rand() * 0.06), t);
+      inst[kind].add(x, y - 0.04, z, rand() * TAU, sc, tint);
       placed++;
     }
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
-    for (const k of kinds) {
-      if (k.count === 0) continue;
-      const im = new THREE.InstancedMesh(k.geo, mat, k.count);
-      for (let i = 0; i < k.count; i++) {
-        im.setMatrixAt(i, k.mats[i]);
-        im.setColorAt(i, k.tint[i]);
-      }
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.castShadow = false;
-      im.receiveShadow = false;
-      im.frustumCulled = false;
-      group.add(im);
+    for (const s of inst) {
+      s.finalize();
+      s.mesh.castShadow = false;
+      s.mesh.receiveShadow = false;
+      group.add(s.mesh);
+      sways.push(s);
     }
   }
 
@@ -430,6 +445,7 @@ export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
     heightAt,
     update: (time: number) => {
       clouds.rotation.y = time * 0.006; // slow drift around the valley
+      for (const sw of sways) sw.update();
     },
   };
 }
@@ -481,8 +497,9 @@ export function buildGroundDetail(
   map: MapDef,
   heightAt: (x: number, z: number) => number,
   river: RiverBuildResult
-): THREE.Group {
+): { group: THREE.Group; update: () => void } {
   const group = new THREE.Group();
+  const sites = ruinSites(map);
   const w = map.width, h = map.height;
   const rand = (() => {
     let s = 7777;
@@ -523,34 +540,28 @@ export function buildGroundDetail(
     const d = Math.hypot(dx, dz);
     if ((x < 0 || z < 0) && d < 6.5) continue; // inside the massifs
     if (inRiverCorridor(x, z)) continue;
+    if (sites.some((st) => Math.hypot(x - st.x, z - st.z) < st.r * 0.6)) continue; // keep the paving clear
     if (rand() > 1 - d / 12) pts.push([x, z]);
   }
   const maxTufts = 4200;
   const count = Math.min(maxTufts, pts.length);
-  const tuft = new THREE.InstancedMesh(
+  const tuft = new SwayInstances(
     tuftGeometry(),
     new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide }),
-    Math.max(1, count)
+    Math.max(1, count),
+    0.3, // lean amount in the wind
+    3 // update every 3rd tuft per frame: grass moves slowly, this is plenty
   );
-  const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
   for (let i = 0; i < count; i++) {
     const [x, z] = pts[i];
-    dummy.position.set(x, heightAt(x, z) - 0.005, z);
-    dummy.rotation.set(0, rand() * TAU, 0);
-    dummy.scale.setScalar(0.8 + rand() * 0.7);
-    dummy.updateMatrix();
-    tuft.setMatrixAt(i, dummy.matrix);
     grassColorAt(x, z, tint).multiplyScalar(1.1 + rand() * 0.35);
-    tuft.setColorAt(i, tint);
+    tuft.add(x, heightAt(x, z) - 0.005, z, rand() * TAU, 0.8 + rand() * 0.7, tint);
   }
-  tuft.count = count;
-  tuft.instanceMatrix.needsUpdate = true;
-  if (tuft.instanceColor) tuft.instanceColor.needsUpdate = true;
-  tuft.castShadow = false;
-  tuft.receiveShadow = true;
-  tuft.frustumCulled = false;
-  group.add(tuft);
+  tuft.finalize();
+  tuft.mesh.castShadow = false;
+  tuft.mesh.receiveShadow = true;
+  group.add(tuft.mesh);
 
   // ---- wild flowers (one merged mesh)
   const petals = [0xf8f4ea, 0xffd84a, 0xf0709a, 0xa77be6, 0xff9a3c].map((c) => new THREE.Color(c));
@@ -597,5 +608,5 @@ export function buildGroundDetail(
     fm.castShadow = false;
     group.add(fm);
   }
-  return group;
+  return { group, update: () => tuft.update() };
 }
