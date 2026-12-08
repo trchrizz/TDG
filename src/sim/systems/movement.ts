@@ -1,18 +1,20 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
+import { mapPaths } from "../../data/types.ts";
 
 export function registerMovement(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Enemy, Movable, Status, Dead } = c;
 
   world.defineSystem(
     (entities, { dt, ctx }) => {
-      const wps = ctx.map.waypoints;
-      const last = wps.length - 1;
+      const paths = mapPaths(ctx.map);
 
       for (const e of entities) {
         const pos = e.get(Position);
         const vel = e.get(Velocity);
         const en = e.get(Enemy);
+        const wps = paths[en.pathIndex] ?? paths[0];
+        const last = wps.length - 1;
 
         let speed = en.speed;
         if (e.has(Status)) {

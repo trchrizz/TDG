@@ -2,7 +2,7 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
-import { ENEMY_DEFS } from "../../data/types.ts";
+import { ENEMY_DEFS, mapPaths } from "../../data/types.ts";
 
 export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Enemy, Health, Movable, Dead } = c;
@@ -57,7 +57,14 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       Math.round((def.reward * (1 + (w - 1) * 0.04)) / (1 + (w - 1) * 0.02))
     );
 
-    const startWp = ctx.map.waypoints[0];
+    // Pick this enemy's route with the run's seeded rng, so path choice is
+    // deterministic per save (rngState resumes identically). Later tuning can
+    // swap this for per-enemy weights (e.g. runners favor the short route).
+    // All routes share the spawn tile today, but read it from the chosen
+    // route so future maps may give each route its own entrance.
+    const paths = mapPaths(ctx.map);
+    const pathIndex = ctx.rng.int(paths.length);
+    const startWp = paths[pathIndex][0];
     const e = world.createEntity();
     e.add(Position, { x: ctx.tileCenterX[startWp], y: ctx.tileCenterY[startWp] });
     e.add(Velocity, { dx: 0, dy: 0 });
@@ -67,6 +74,7 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
     });
     e.add(Enemy, {
       defId: def.id,
+      pathIndex,
       waypointIndex: 0,
       reward,
       damage: def.damage,

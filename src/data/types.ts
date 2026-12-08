@@ -87,8 +87,21 @@ export interface MapDef {
   // Row-major grid of tile kinds.
   tiles: number[];
   // Waypoint tile indices (row * width + col) the enemies follow, in order.
+  // Reference path: used by the render layer for scenery placement (spawn
+  // cave, beacon, river source). Sim gameplay uses `paths` below instead.
   waypoints: number[];
+  // Alternate routes to the base, in order. Routes may share a trunk and
+  // merge back (plain-01 splits at the row-3 junction); they need not start
+  // at the same tile, but the first waypoint of each route is the spawn tile
+  // and the last is the beacon tile. When omitted, every enemy follows
+  // `waypoints`. Use mapPaths() to read this uniformly.
+  paths?: number[][];
   startWave: WaveDef;
+}
+
+/** All enemy routes for a map, normalizing maps without `paths`. */
+export function mapPaths(map: MapDef): readonly number[][] {
+  return map.paths ?? [map.waypoints];
 }
 
 export const TOWER_DEFS: Record<string, TowerDef> = {
@@ -213,17 +226,33 @@ export const MAPS: Record<string, MapDef> = {
     tiles: /* prettier-ignore */ new Array(16 * 12).fill(0).map((_, i) => {
       const col = i % 16;
       const row = Math.floor(i / 16);
-      // Horizontal corridors between the connectors, vertical connectors at cols 2 and 13.
-      // Row 3 runs cols 2->13, row 8 runs cols 13->0 (base). Corridors are clipped so
-      // no brown tiles spill past where the monsters actually turn.
+      // Three routes share a trunk down col 2 (rows 0-3), split at the row-3
+      // junction, and merge back before the beacon at (row 8, col 0):
+      //   short:  col 2 straight down to row 8, west to the beacon.
+      //   medium: row 3 east to col 13, col 13 south to row 8, row 8 west.
+      //   long:   row 3 east to col 14, col 14 south to row 10, row 10 west,
+      //           col 0 north into the beacon.
       const onPath =
-        (col === 2 && row <= 3) ||
+        (col === 2 && row <= 8) ||
+        (row === 3 && col >= 2 && col <= 14) ||
         (col === 13 && row >= 3 && row <= 8) ||
-        (row === 3 && col >= 2 && col <= 13) ||
-        (row === 8 && col >= 0 && col <= 13);
+        (row === 8 && col >= 0 && col <= 13) ||
+        (col === 14 && row >= 3 && row <= 10) ||
+        (row === 10 && col >= 0 && col <= 14) ||
+        (col === 0 && row >= 8 && row <= 10);
       return onPath ? 1 : 0;
     }),
+    // Reference path for scenery (== the medium route).
     waypoints: [2, 50, 61, 141, 128],
+    paths: [
+      // Short — 10 tiles: trunk, straight down col 2, west to the beacon.
+      [2, 50, 130, 128],
+      // Medium — 32 tiles: trunk, row 3 east, col 13 south, row 8 west.
+      [2, 50, 61, 141, 128],
+      // Long — 38 tiles: trunk, row 3 east to col 14, col 14 south to row 10,
+      // row 10 west, col 0 north into the beacon.
+      [2, 50, 62, 174, 160, 128],
+    ],
     startWave: {
       groups: [
         { defId: "grunt", count: 8, spacing: 0.8 },

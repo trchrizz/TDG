@@ -1,5 +1,6 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
+import { mapPaths } from "../../data/types.ts";
 import { SpatialHash } from "../spatial.ts";
 
 // Per-sim scratch (was module-level when a single world was assumed).
@@ -42,7 +43,7 @@ export function registerTargeting(world: ECSWorld, c: SimComponents) {
 
   world.defineSystem(
     (entities, { ctx }) => {
-      const wps = ctx.map.waypoints;
+      const paths = mapPaths(ctx.map);
       hash.setPositions(px, py);
 
       for (const tower of entities) {
@@ -87,6 +88,7 @@ export function registerTargeting(world: ECSWorld, c: SimComponents) {
               score = -e.get(Health).current;
               break;
             case "last": {
+              const wps = paths[en.pathIndex] ?? paths[0];
               const wpIdx = wps[Math.min(en.waypointIndex, wps.length - 1)];
               const wpDist = Math.hypot(ctx.tileCenterX[wpIdx] - epos.x, ctx.tileCenterY[wpIdx] - epos.y);
               score = en.waypointIndex - wpDist * 0.01;
@@ -94,6 +96,7 @@ export function registerTargeting(world: ECSWorld, c: SimComponents) {
             }
             case "first":
             default: {
+              const wps = paths[en.pathIndex] ?? paths[0];
               const wpIdx = wps[Math.min(en.waypointIndex, wps.length - 1)];
               const wpDist = Math.hypot(ctx.tileCenterX[wpIdx] - epos.x, ctx.tileCenterY[wpIdx] - epos.y);
               score = -en.waypointIndex + wpDist * 0.01;

@@ -66,6 +66,8 @@ export function defineComponents(world: ECSWorld): SimComponents {
     Health: world.defineComponent<{ current: number; max: number }>("Health"),
     Enemy: world.defineComponent<{
       defId: string;
+      // Index into mapPaths(ctx.map) — which route this enemy walks.
+      pathIndex: number;
       waypointIndex: number;
       reward: number;
       damage: number;

@@ -13,7 +13,7 @@
 // are therefore written in exact pathCoords order (1:1 with instance IDs),
 // with waypoint-derived direction data looked up per cell.
 import * as THREE from "three";
-import type { MapDef } from "../data/types.ts";
+import { mapPaths, type MapDef } from "../data/types.ts";
 
 export interface PathTelegraph {
   attach: (geo: THREE.BufferGeometry) => void;
@@ -28,33 +28,37 @@ export function createPathTelegraph(
   h: number,
   pathCoords: ReadonlyArray<readonly [number, number]>
 ): PathTelegraph {
-  // 1. Walk waypoints to record distance step & forward direction per grid cell.
+  // 1. Walk every route to record distance step & forward direction per grid
+  //    cell. Routes that share tiles (trunk / merge segments) simply let the
+  //    later route overwrite the cell — shared segments run the same direction.
   const cellData = new Map<number, { step: number; dx: number; dz: number }>();
-  let step = 0;
 
-  for (let i = 0; i < map.waypoints.length - 1; i++) {
-    const a = map.waypoints[i];
-    const b = map.waypoints[i + 1];
-    let c = a % w;
-    let r = Math.floor(a / w);
-    const tc = b % w;
-    const tr = Math.floor(b / w);
-    const dc = Math.sign(tc - c);
-    const dr = Math.sign(tr - r);
-    const len = Math.hypot(dc, dr) || 1;
-    const ndx = dc / len;
-    const ndz = dr / len;
+  for (const wps of mapPaths(map)) {
+    let step = 0;
+    for (let i = 0; i < wps.length - 1; i++) {
+      const a = wps[i];
+      const b = wps[i + 1];
+      let c = a % w;
+      let r = Math.floor(a / w);
+      const tc = b % w;
+      const tr = Math.floor(b / w);
+      const dc = Math.sign(tc - c);
+      const dr = Math.sign(tr - r);
+      const len = Math.hypot(dc, dr) || 1;
+      const ndx = dc / len;
+      const ndz = dr / len;
 
-    while (c !== tc || r !== tr) {
-      cellData.set(r * w + c, { step, dx: ndx, dz: ndz });
-      c += dc;
-      r += dr;
-      step++;
-    }
+      while (c !== tc || r !== tr) {
+        cellData.set(r * w + c, { step, dx: ndx, dz: ndz });
+        c += dc;
+        r += dr;
+        step++;
+      }
 
-    // Record the final waypoint cell too, so the last tile gets a direction.
-    if (i === map.waypoints.length - 2) {
-      cellData.set(tr * w + tc, { step, dx: ndx, dz: ndz });
+      // Record the final waypoint cell too, so the last tile gets a direction.
+      if (i === wps.length - 2) {
+        cellData.set(tr * w + tc, { step, dx: ndx, dz: ndz });
+      }
     }
   }
 
