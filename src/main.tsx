@@ -1,10 +1,8 @@
 // Entry point: boot the headless sim + Three.js render + Preact/Zustand HUD.
-import "./sim/systems"; // registers all sim systems
 import { buildContext, startWave, waveClearBonus } from "./sim/context.ts";
+import { createSim } from "./sim/sim.ts";
 import { startSim, setSpeed, stopSim } from "./sim/runner.ts";
 import { placeTower, upgradeTower, sellTower, towerAt, canPlaceAt, cycleTargeting } from "./sim/build.ts";
-import { resetWorld, Tower } from "./sim/world.ts";
-import { getContext, setContext } from "./sim/ctxRef.ts";
 import { Game } from "./render/game.ts";
 import { TOWER_DEFS } from "./data/types.ts";
 import { useUI, type HUDHandlers } from "./ui/store.ts";
@@ -17,11 +15,14 @@ async function init() {
   const canvas = document.createElement("canvas");
   document.getElementById("app")!.appendChild(canvas);
 
+  // Phase 3.2: the sim bundle (world + components + systems) and the run
+  // context are created here and injected everywhere — no singletons.
+  const sim = createSim();
+  const Tower = sim.comps.Tower;
   let ctx = buildContext(MAP_ID, { gold: 200, lives: 20 });
-  setContext(ctx);
 
   const game = new Game(canvas);
-  await game.start(MAP_ID);
+  await game.start(MAP_ID, sim, ctx);
 
   let selected: any = null;
   let selectedTile: { col: number; row: number } | null = null;
@@ -63,7 +64,7 @@ async function init() {
     onConfirmBuild: () => {
       if (!buildTile) return;
       const { col, row, previewDefId } = buildTile;
-      const res = placeTower(getContext(), col, row, previewDefId);
+      const res = placeTower(sim, ctx, col, row, previewDefId);
       if (!res.ok) {
         useUI.getState().setMessage(reason(res.reason));
         return;
@@ -80,7 +81,7 @@ async function init() {
     onRestart: restart,
     onUpgrade: () => {
       if (selected) {
-        const res = upgradeTower(ctx, selected);
+        const res = upgradeTower(sim, ctx, selected);
         if (!res.ok) {
           useUI.getState().setMessage(reason(res.reason));
         } else {
@@ -93,14 +94,14 @@ async function init() {
     },
     onSell: () => {
       if (selected) {
-        sellTower(ctx, selected);
+        sellTower(sim, ctx, selected);
         closeAllPopovers();
         useUI.getState().setMessage("Tower sold.");
       }
     },
     onCycleTarget: () => {
       if (selected) {
-        cycleTargeting(selected);
+        cycleTargeting(sim, selected);
         refreshSelected();
       }
     },
@@ -170,7 +171,7 @@ async function init() {
     const row = Math.floor(grid.y);
 
     // 1. Existing tower -> open Upgrade / Sell popover
-    const existing = towerAt(col, row);
+    const existing = towerAt(sim, col, row);
     if (existing) {
       buildTile = null;
       useUI.getState().setBuildMenu(null);
@@ -187,7 +188,7 @@ async function init() {
     }
 
     // 2. Empty buildable tile -> open floating Build Picker + range preview
-    if (canPlaceAt(getContext(), col, row)) {
+    if (canPlaceAt(sim, ctx, col, row)) {
       if (buildTile && buildTile.col === col && buildTile.row === row) {
         closeAllPopovers();
         useUI.getState().setMessage("");
@@ -216,18 +217,18 @@ async function init() {
 
   function restart() {
     stopSim();
-    resetWorld();
+    sim.world.clear();
     ctx = buildContext(MAP_ID, { gold: 200, lives: 20 });
-    setContext(ctx);
+    game.setContext(ctx);
     bindRunCallbacks(ctx);
     lastBuildDefId = "cannon";
     closeAllPopovers();
     useUI.getState().setMessage("");
     useUI.getState().setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, false);
-    startSim(ctx, () => game.renderFrame());
+    startSim(sim, ctx, () => game.renderFrame());
   }
 
-  startSim(ctx, () => game.renderFrame());
+  startSim(sim, ctx, () => game.renderFrame());
 
   const tick = () => {
     const s = useUI.getState();
@@ -245,7 +246,7 @@ async function init() {
   };
   tick();
 
-  (window as any).tdg = { ctx, game, startWave, getContext, useUI };
+  (window as any).tdg = { ctx, sim, game, startWave, getCtx: () => ctx, useUI };
 }
 
 init();

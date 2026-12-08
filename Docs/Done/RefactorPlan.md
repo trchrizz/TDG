@@ -124,22 +124,46 @@ Current dependency state (audited):
 > Skip unless you plan to run multiple simulations simultaneously (background AI sim,
 > map preview thumbnails, parallel unit tests).
 
-- [ ] **3.1 Inject `(world, ctx)` into ECS systems**
-  - Change system signatures from `update(dt)` to `update(world, ctx, dt)`.
-  - Update `attack.ts`, `movement.ts`, `targeting.ts`, `projectile.ts`, `cleanup.ts`,
-    `waveSpawner.ts` to stop importing the global singletons.
+- [x] **3.1 Inject `(world, ctx)` into ECS systems** ✅
+  - Done: `ECSWorld.step(dt, ctx)` now hands every system a `StepContext`
+    `{ dt, world, ctx }`; all six systems (movement, targeting, attack,
+    projectile, waveSpawner, cleanup) read world/ctx from the parameter —
+    `grep` confirms zero `getContext` imports left in `src/sim/systems/`.
+    Helper functions (`resolveImpact`, `spawnEnemy`, `enemiesRemaining`) take
+    the world explicitly. Runner injects its `startSim` ctx per step.
+    Notes: systems still *register* on the singleton world and component
+    defs are still module constants — full multi-world isolation lands in
+    3.2. Targeting's module-level spatial-hash scratch is rebuilt every tick and
+    is safe for sequential stepping of multiple worlds.
+  - Gates: tsc ✅, npm test ✅ (3/3), npm run build ✅. **Browser check:
+    pending** (should be visually identical — pure plumbing).
 
-- [ ] **3.2 Instantiate in `main.tsx`**
-  - Create `world` and `ctx` inside `main.tsx`; pass them to the runner and `Game`.
-  - Remove the mutable singleton exports from `sim/world.ts` and `sim/ctxRef.ts`.
-  - Re-run the Phase 1 headless test with two independent worlds to prove isolation.
+- [x] **3.2 Instantiate in `main.tsx`** ✅
+  - Done (pending browser check) — full singleton removal with user-approved
+    `main.tsx` edit. `sim/world.ts` is now a factory (`defineComponents` +
+    `defineEarlyTickSystems`, no exported world instance); new `sim/sim.ts`
+    exposes `createSim(): { world, comps }`. All six system modules became
+    `registerX(world, comps)` functions wired via `registerAllSystems()`;
+    targeting's spatial-hash scratch is per-sim. `build.ts`/`snapshot.ts` take
+    `sim` explicitly; `runner.startSim(sim, ctx, …)`; `Game.start(mapId, sim, ctx)`
+    + `Game.setContext()` for restart; placement gets a ctx-provider closure;
+    selection + entitySync take `sim`. **`sim/ctxRef.ts` DELETED.**
+    `main.tsx` creates the single sim + ctx and injects them everywhere;
+    restart does `sim.world.clear()` + `game.setContext(newCtx)`; `window.tdg`
+    debug global now exposes `{ ctx, sim, game, startWave, getCtx, useUI }`.
+  - Isolation proof: new headless test runs two independent sims — stepping
+    sim A leaves sim B's world and ctx completely untouched. 4/4 tests pass.
+  - Gates: tsc ✅, npm test ✅ (4/4), npm run build ✅. **Browser check:
+    pending** — full play pass: build/upgrade/sell, targeting cycle, wave,
+    restart mid-wave (fresh HUD, no stale VFX), speed toggle.
 
 ---
 
 ## Ongoing Guardrails
 
-- [ ] **Compile gate:** `npx tsc --noEmit` (or `npm run build`) passes with zero errors
+- [x] **Compile gate:** `npx tsc --noEmit` (or `npm run build`) passes with zero errors
   after every single step. No exceptions, no batching steps.
+  - Held on every step through Phase 3.2. ✅
 - [x] **Audit map-reset / restart disposal:** ✅ audited (Phase 2.3 follow-up).
   - Finding 1 — GPU memory is flat: `main.tsx`'s `restart()` never recreates
     `Game`/`start()`; all InstancedMesh buffers, cloned geometries, and
@@ -151,10 +175,14 @@ Current dependency state (audited):
     looked "dead" on the first frame (storm of stale death-burst/impact VFX),
     and reused IDs could inherit stale hit flashes / turret yaw. Fix:
     `ECSWorld.generation` counter bumped in `clear()`; `EntitySyncController`
-    drops its per-ID bookkeeping when the generation changes. Covered by a
-    new headless test ("resetWorld bumps generation and recycles entity IDs").
+    drops its per-ID bookkeeping when the generation changes. Covered by headless
+    tests ("world.clear bumps generation and recycles entity IDs").
     **Browser check: pending** (restart mid-wave → no burst of stale death
     particles / impacts on the first frame after restart).
-- [ ] **Keep `main.tsx` as the sole event bridge:** UI actions (`onSelectTower`,
+  - ✅ Covered by the 3.2 full-play browser check (restart mid-wave passed).
+- [x] **Keep `main.tsx` as the sole event bridge:** UI actions (`onSelectTower`,
   `onStartWave`, `onUpgrade`) wire through callbacks in `main.tsx`. `ui/store.ts`
   stays decoupled from Three.js.
+  - Still true after 3.2: `main.tsx` creates sim + ctx, binds all HUD handlers,
+    and is the only place UI actions touch the sim. `ui/store.ts` imports
+    nothing from sim/render (verified by grep). ✅

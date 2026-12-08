@@ -1,6 +1,8 @@
+import type { GameContext } from "./context.ts";
+
 export type EntityId = number;
 
-interface ComponentDef {
+export interface ComponentDef {
   id: number;
   factory: () => any;
   store: Map<EntityId, any>;
@@ -38,8 +40,17 @@ export class Entity {
   }
 }
 
+// Per-step context handed to every system (Phase 3.1): the fixed timestep,
+// the world being stepped, and the run's GameContext. Systems receive these
+// by injection instead of importing module-level singletons.
+export interface StepContext {
+  dt: number;
+  world: ECSWorld;
+  ctx: GameContext;
+}
+
 interface SystemDef {
-  fn: (entities: Iterable<Entity>, ctx: { dt: number }) => void;
+  fn: (entities: Iterable<Entity>, step: StepContext) => void;
   with: ComponentDef[];
   without: ComponentDef[];
 }
@@ -84,7 +95,7 @@ export class ECSWorld {
   }
 
   defineSystem(
-    fn: (entities: Iterable<Entity>, ctx: { dt: number }) => void,
+    fn: (entities: Iterable<Entity>, step: StepContext) => void,
     opts: { with?: ComponentDef[]; without?: ComponentDef[] } = {}
   ): void {
     this.systems.push({
@@ -94,20 +105,20 @@ export class ECSWorld {
     });
   }
 
-  step(dt: number) {
+  step(dt: number, ctx: GameContext) {
+    const step: StepContext = { dt, world: this, ctx };
     for (const sys of this.systems) {
       const entities = this.match(sys.with);
       if (entities.length > 0 && sys.without.length > 0) {
         let write = 0;
-        for (let i = 0; i < entities.length; i++) {
-          const e = entities[i];
+        for (const e of entities) {
           if (!this.hasAny(e.id, sys.without)) {
             entities[write++] = e;
           }
         }
         entities.length = write;
       }
-      sys.fn(entities, { dt });
+      sys.fn(entities, step);
     }
   }
 

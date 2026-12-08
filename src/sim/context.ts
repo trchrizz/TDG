@@ -2,6 +2,7 @@
 // Kept as plain numbers/objects so the fixed-timestep loop stays allocation-free.
 
 import { MAPS, type MapDef } from "../data/types.ts";
+import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
 
 export interface GameContext {
   map: MapDef;
@@ -19,6 +20,10 @@ export interface GameContext {
   waveGroups: { defId: string; count: number; spacing: number; spawned: number; timer: number }[];
   waveActive: boolean;
   betweenWaves: boolean;
+  // Deterministic randomness: seed + live PRNG stream. `rngState` is the
+  // serializable part (persist it with run saves; restore via buildContext).
+  seed: number;
+  rng: Rng;
   // Entity id counters.
   nextId: number;
   // Callbacks for the run layer to react to sim events.
@@ -28,7 +33,10 @@ export interface GameContext {
   onWaveCleared: () => void;
 }
 
-export function buildContext(mapId: string, opts: { gold?: number; lives?: number }): GameContext {
+export function buildContext(
+  mapId: string,
+  opts: { gold?: number; lives?: number; seed?: number; rngState?: number } = {}
+): GameContext {
   const map = MAPS[mapId];
   if (!map) throw new Error(`Unknown map: ${mapId}`);
   const tileCenterX = new Float32Array(map.width * map.height);
@@ -52,6 +60,8 @@ export function buildContext(mapId: string, opts: { gold?: number; lives?: numbe
     waveGroups: [],
     waveActive: false,
     betweenWaves: true,
+    seed: opts.seed ?? DEFAULT_SEED,
+    rng: createRng(opts.seed ?? DEFAULT_SEED, opts.rngState),
     nextId: 1,
     onEnemyReachesEnd: () => {},
     onGoldChange: () => {},
@@ -117,8 +127,12 @@ export function startWave(ctx: GameContext) {
   ctx.betweenWaves = false;
 }
 
-// Gold awarded when a wave is fully cleared. Grows with the wave index so
-// later waves reward the escalating difficulty.
+// Gold awarded when a wave is fully cleared. Grows with the wave index and
+// steepens after wave 5 so later waves fund the escalating difficulty (and
+// tower upgrades) instead of leaving players gold-poor mid-run.
 export function waveClearBonus(ctx: GameContext): number {
-  return 25 + ctx.waveIndex * 8;
+  const w = ctx.waveIndex;
+  // Base: 30 + 12/wave. Past wave 5, add an accelerating kicker (+3/wave^1.3).
+  const kicker = w > 5 ? 3 * Math.pow(w - 5, 1.3) : 0;
+  return Math.round(30 + w * 12 + kicker);
 }

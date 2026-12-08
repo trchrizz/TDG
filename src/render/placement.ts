@@ -5,7 +5,8 @@
 // selected tower), and the build-mode def.
 import * as THREE from "three";
 import { canPlaceAt } from "../sim/build.ts";
-import { getContext } from "../sim/ctxRef.ts";
+import type { Sim } from "../sim/sim.ts";
+import type { GameContext } from "../sim/context.ts";
 import { TOWER_DEFS } from "../data/types.ts";
 import type { CameraController } from "./camera.ts";
 import type { SelectionInfo } from "./selection.ts";
@@ -24,7 +25,9 @@ export class PlacementController {
 
   constructor(
     private scene: THREE.Scene,
-    private camera: CameraController
+    private camera: CameraController,
+    private sim: Sim,
+    private ctxProvider: () => GameContext
   ) {
     this.tileMesh = new THREE.Mesh(
       new THREE.BoxGeometry(0.95, 0.06, 0.95),
@@ -91,7 +94,7 @@ export class PlacementController {
     this.hoverRow = row;
     // Always reflect buildability: green on free tiles, red on paths,
     // stones, trees, and occupied tiles.
-    this.hoverValid = canPlaceAt(getContext(), col, row);
+    this.hoverValid = canPlaceAt(this.sim, this.ctxProvider(), col, row);
   }
 
   clearHover() {

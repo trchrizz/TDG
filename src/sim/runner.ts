@@ -3,13 +3,17 @@
 // The sim runs on a constant dt = 1/60s driven by an accumulator, separate
 // from requestAnimationFrame. Game speed (1x/2x/3x) simply steps the sim
 // multiple times per render frame for deterministic results.
-import { world } from "./world.ts";
-import { getContext, setContext } from "./ctxRef.ts";
+//
+// Phase 3.2: no singletons — startSim receives the sim bundle and run
+// context explicitly and injects both into every step.
+import type { Sim } from "./sim.ts";
 import type { GameContext } from "./context.ts";
 
 const DT = 1 / 60;
 const MAX_STEPS = 8;
 
+let sim: Sim | null = null;
+let simCtx: GameContext | null = null;
 let acc = 0;
 let last = 0;
 let speed = 1;
@@ -17,9 +21,10 @@ let running = false;
 let rafId = 0;
 let render: () => void = () => {};
 
-export function startSim(ctx: GameContext, renderFn: () => void) {
+export function startSim(bundle: Sim, ctx: GameContext, renderFn: () => void) {
   stopSim();
-  setContext(ctx);
+  sim = bundle;
+  simCtx = ctx;
   render = renderFn;
   acc = 0;
   running = true;
@@ -28,12 +33,12 @@ export function startSim(ctx: GameContext, renderFn: () => void) {
 }
 
 function frame(now: number) {
-  if (!running) return;
+  if (!running || !sim || !simCtx) return;
   rafId = requestAnimationFrame(frame);
 
   // Pause simulation ticks once lives reach 0, but keep rendering so the
   // beacon shatter particles, camera controls, and UI stay responsive.
-  if (getContext().lives <= 0) {
+  if (simCtx.lives <= 0) {
     last = now;
     acc = 0;
     render();
@@ -46,7 +51,9 @@ function frame(now: number) {
 
   let steps = 0;
   while (acc >= DT && steps < MAX_STEPS) {
-    world.step(DT);
+    // Phase 3.1: the run context is injected per step — systems no longer
+    // read it from a module-level singleton.
+    sim.world.step(DT, simCtx);
     acc -= DT;
     steps++;
   }

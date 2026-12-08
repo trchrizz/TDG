@@ -13,6 +13,7 @@ import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import type { CameraController } from "./camera.ts";
 import type { FX } from "./vfx.ts";
 import { buildSnapshot } from "../sim/snapshot.ts";
+import type { Sim } from "../sim/sim.ts";
 import {
   ENEMY_DEFS,
   TOWER_DEFS,
@@ -95,7 +96,8 @@ export class EntitySyncController {
   constructor(
     threeScene: THREE.Scene,
     private camera: CameraController,
-    private particles: FX
+    private particles: FX,
+    private sim: Sim
   ) {
     this.fleet = new EnemyFleet(ENEMY_DEFS, 1024);
     // HP bars: left-anchored unit plane for the fill (scaled by hp ratio),
@@ -339,7 +341,7 @@ export class EntitySyncController {
 
   update(dt: number, simTime: number) {
     this.simTime = simTime;
-    const snap = buildSnapshot();
+    const snap = buildSnapshot(this.sim);
     if (snap.generation !== this.lastGeneration) {
       this.lastGeneration = snap.generation;
       this.resetBookkeeping();

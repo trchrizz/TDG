@@ -3,7 +3,7 @@
 // projected "Lv N" tier badges, and the upgrade "+1" level-pop FX. Behavior is
 // identical to the previous inline implementation in game.ts / placement.ts.
 import * as THREE from "three";
-import { world, Tower, Position } from "../sim/world.ts";
+import type { Sim } from "../sim/sim.ts";
 import type { CameraController } from "./camera.ts";
 import type { FX } from "./vfx.ts";
 
@@ -23,7 +23,8 @@ export class SelectionController {
   constructor(
     private camera: CameraController,
     private canvas: HTMLCanvasElement,
-    private fx: FX
+    private fx: FX,
+    private sim: Sim
   ) {}
 
   // --- Public API ---------------------------------------------------------
@@ -71,8 +72,9 @@ export class SelectionController {
     const cw = this.canvas.clientWidth || window.innerWidth;
     const ch = this.canvas.clientHeight || window.innerHeight;
     const liveUpgraded = new Set<number>();
+    const { Tower, Position } = this.sim.comps;
 
-    for (const t of world.query(Tower, Position)) {
+    for (const t of this.sim.world.query(Tower, Position)) {
       const tw = t.get(Tower);
       if (tw.tier <= 0) continue;
       liveUpgraded.add(t.id);
