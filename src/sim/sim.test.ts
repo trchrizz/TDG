@@ -8,6 +8,7 @@ import { world, resetWorld, Tower, Enemy, Position, Health, Projectile } from ".
 import { buildContext, startWave } from "./context.ts";
 import { setContext } from "./ctxRef.ts";
 import { placeTower } from "./build.ts";
+import { buildSnapshot } from "./snapshot.ts";
 
 const DT = 1 / 60;
 const FRAMES = 300; // 5 simulated seconds
@@ -66,4 +67,28 @@ test("resetWorld bumps generation and recycles entity IDs", () => {
   const res = placeTower(ctx, 5, 2, "cannon");
   assert.equal(res.ok, true);
   assert.ok(res.entity!.id < 10, "entity IDs should restart low after reset");
+});
+
+test("buildSnapshot exposes render-readable state without world access", () => {
+  resetWorld();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 20 });
+  setContext(ctx);
+  const res = placeTower(ctx, 5, 2, "cannon");
+  assert.equal(res.ok, true);
+  startWave(ctx);
+  for (let frame = 0; frame < 120; frame++) {
+    world.step(DT);
+    const snap = buildSnapshot();
+    assert.equal(snap.generation, world.generation);
+    assert.ok(snap.towers.length >= 1, "snapshot must include placed towers");
+    for (const t of snap.towers) {
+      assert.ok(Number.isFinite(t.x) && Number.isFinite(t.z), "tower position finite");
+      assert.ok(t.targetX == null || Number.isFinite(t.targetX), "target resolved or null");
+    }
+    for (const e of snap.enemies) {
+      assert.ok(Number.isFinite(e.x) && Number.isFinite(e.z), "enemy position finite");
+      assert.ok(e.hp <= e.hpMax, "enemy hp within bounds");
+    }
+  }
+  assert.ok(buildSnapshot().enemies.length > 0 || ctx.lives < 20, "wave should have progressed");
 });

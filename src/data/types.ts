@@ -232,3 +232,49 @@ export const MAPS: Record<string, MapDef> = {
     },
   },
 };
+// --- Render-side read-only simulation view (Phase 2.4) ---------------------
+// SimSnapshot describes ONLY what render/ is allowed to read: positions, HP
+// ratios, tower levels, active projectiles. Built by sim/snapshot.ts from the
+// ECS world; render code must never mutate it (all fields are plain values).
+
+export interface SnapshotEnemy {
+  id: number;
+  defId: string;
+  x: number;
+  z: number;
+  hp: number;
+  hpMax: number;
+  status: { kind: "slow" | "burn"; factor: number } | null;
+}
+
+export interface SnapshotProjectile {
+  id: number;
+  x: number;
+  z: number;
+  dx: number; // velocity x component
+  dy: number; // velocity z component
+  visual: string;
+  radius: number;
+}
+
+export interface SnapshotTower {
+  id: number;
+  defId: string;
+  x: number;
+  z: number;
+  tier: number;
+  recoil: number;
+  // Resolved world position of the current target (turret aim), or null when
+  // the tower has no living target. Render never looks the target up itself.
+  targetX: number | null;
+  targetZ: number | null;
+}
+
+export interface SimSnapshot {
+  // Bumped by the sim on every world reset — render drops per-ID bookkeeping
+  // when it changes (entity IDs recycle from 1 after a reset).
+  generation: number;
+  enemies: SnapshotEnemy[];
+  projectiles: SnapshotProjectile[];
+  towers: SnapshotTower[];
+}
