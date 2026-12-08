@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { MapDef } from "../data/types.ts";
+import { ruinSites } from "./ruins.ts";
 
 const TAU = Math.PI * 2;
 
@@ -88,7 +89,7 @@ const P_GRASS = new THREE.Color(0x5b8c47);
 const P_SNOW_EDGE = new THREE.Color(0xcfe0f5);
 const P_SNOW = new THREE.Color(0xf8fafc);
 
-// Sanfter, bewaldeter Vorgebirgs-Hügel (abgerundete Kuppe, grasig-moosig mit Felsakzenten)
+// Sanfter, bewaldeter Vorgebirgs-Hügel (grüne Kuppe, ohne Schnee)
 function makeHill(
   radius: number,
   height: number,
@@ -107,7 +108,6 @@ function makeHill(
     const hNorm = clamp01((y + height * 0.5) / height);
     const ang = Math.atan2(z, x);
 
-    // Kegel zu einer breiteren, sanften Hügelkuppe abrunden
     const domeY = Math.sin(hNorm * (Math.PI * 0.5)) * height;
     const radialWiden = 1 + Math.sin(hNorm * Math.PI) * 0.22;
     const ridge = 1 + a1 * Math.sin(ang * 2 + ph1) + a2 * Math.sin(ang * 4 + ph2);
@@ -129,9 +129,8 @@ function makeHill(
       const yN = clamp01(y / Math.max(0.1, height));
       const rockPatch = hash3(x * 0.6, y * 0.8, z * 0.6);
       tmp.lerpColors(P_GRASS, P_MOSS, clamp01(yN * 1.15));
-      // Felsige Stellen an steileren Flanken
-      if (yN > 0.35 && rockPatch > 0.58) {
-        tmp.lerp(P_ROCK, clamp01((rockPatch - 0.58) * 2.2) * 0.65);
+      if (yN > 0.42 && rockPatch > 0.62) {
+        tmp.lerp(P_ROCK, clamp01((rockPatch - 0.62) * 2.2) * 0.55);
       }
       return tmp;
     },
@@ -139,8 +138,7 @@ function makeHill(
   );
 }
 
-// Faceted mountain: a continuous (seam-free) ridged silhouette, stepped strata
-// ledges, mossy foothills, ragged snow line and per-face shading.
+// Faceted mountain: wenn snowLineY > height, bleibt der Gipfel reiner Fels (lila Zone)
 export function makePeak(
   radius: number,
   height: number,
@@ -183,19 +181,19 @@ export function makePeak(
     (x, y, z) => {
       const ang = Math.atan2(z, x);
       const snowStart = snowLineY + Math.sin(ang * 3 + snowPhase) * 0.25 * (height / 4.5);
-      const rockEnd = Math.min(snowStart, height * 0.65);
+      const rockEnd = Math.min(snowStart, height * 0.68);
       const yN = y / height;
 
       if (y < rockEnd) {
         tmp.lerpColors(P_BASE, P_ROCK, Math.max(0, y / Math.max(0.1, rockEnd)));
       } else if (y < snowStart) {
-        tmp.copy(P_ROCK2);
+        tmp.lerpColors(P_ROCK, P_ROCK2, clamp01((y - rockEnd) / Math.max(0.2, height - rockEnd)));
       } else {
         const t = Math.min(1, (y - snowStart) / (0.65 * (height / 4.5)));
         tmp.lerpColors(P_SNOW_EDGE, P_SNOW, t);
         return tmp;
       }
-      if (yN < 0.28) tmp.lerp(P_MOSS, (1 - yN / 0.28) * 0.85);
+      if (yN < 0.3) tmp.lerp(P_MOSS, (1 - yN / 0.3) * 0.85);
       tmp.multiplyScalar(0.95 + 0.05 * Math.sin(y * 11 + snowPhase));
       return tmp;
     },
@@ -273,7 +271,6 @@ export function makeOakTree(scale: number, rand: () => number, detail = 1): THRE
   const barkDark = new THREE.Color(0x432e1e);
   const tmp = new THREE.Color();
 
-  // Durchgehender Hauptstamm bis tief in die Krone (keine V-Gabel darunter)
   const trunkH = 0.68 * scale;
   const trunk = new THREE.CylinderGeometry(0.05 * scale, 0.105 * scale, trunkH, 6);
   trunk.translate(0, trunkH * 0.5, 0);
@@ -383,8 +380,16 @@ export function makeRock(scale: number, rand: () => number): THREE.BufferGeometr
 }
 
 // ---------------------------------------------------------------------------
-// Back mountains + spawn cave (Foothills -> Mid Ridge -> Deep Alpine Massif)
+// Back mountains + spawn cave
 // ---------------------------------------------------------------------------
+
+interface PeakInfo {
+  x: number;
+  z: number;
+  r: number;
+  height: number;
+  snowLineY: number; // Welt-Y ab dem Schnee beginnt
+}
 
 export function buildBackMountainsAndCave(
   map: MapDef,
@@ -394,6 +399,7 @@ export function buildBackMountainsAndCave(
   const w = map.width;
   const h = map.height;
   const rand = makeRng(4242);
+  const sites = ruinSites(map);
 
   const wp0 = map.waypoints[0];
   const wp1 = map.waypoints[1] ?? wp0;
@@ -421,6 +427,7 @@ export function buildBackMountainsAndCave(
 
   const mountainParts: THREE.BufferGeometry[] = [];
   const foothills: Array<{ x: number; z: number; r: number }> = [];
+  const allPeaks: PeakInfo[] = [];
 
   const distToBoard = (x: number, z: number): number => {
     const dx = x < 0 ? -x : x > w ? x - w : 0;
@@ -428,10 +435,18 @@ export function buildBackMountainsAndCave(
     return Math.hypot(dx, dz);
   };
 
-  // Strenge Spielfeld-Grenze: kein Hügel oder Berg ragt weiter ins Feld als vorher
+  // Strenge Spielfeld-Grenze: ragt nicht weiter ins Spielfeld hinein
   const MAX_EDGE_OVERLAP = 0.35;
   const isOutsideBoard = (x: number, z: number, radius: number, spread = 1.32): boolean => {
     return distToBoard(x, z) >= radius * spread - MAX_EDGE_OVERLAP;
+  };
+
+  // Ruinen-Schutz (hält u.a. die Ruine im roten Bereich rechts & Lagerfeuer-Ruine frei)
+  const hitsRuin = (x: number, z: number, radius: number, extraBuffer = 0.85): boolean => {
+    for (const st of sites) {
+      if (Math.hypot(x - st.x, z - st.z) < st.r + radius + extraBuffer) return true;
+    }
+    return false;
   };
 
   const hitsFrontClearing = (x: number, z: number, extraMargin = 0): boolean => {
@@ -445,10 +460,11 @@ export function buildBackMountainsAndCave(
     return false;
   };
 
-  // Stufe 1: Sanfte grüne/moosige Vorgebirgs-Hügel direkt am Rand
+  // Stufe 1: Grüne Vorgebirgs-Hügel (grüne Markierung -> hier wachsen Laubbäume)
   const addFoothill = (cx: number, cz: number, mainR: number, mainH: number) => {
     if (!isOutsideBoard(cx, cz, mainR, 1.24)) return;
     if (hitsFrontClearing(cx, cz)) return;
+    if (hitsRuin(cx, cz, mainR * 1.15, 0.95)) return;
 
     const hill = makeHill(mainR, mainH, 9, rand, 5);
     hill.rotateY(rand() * TAU);
@@ -456,12 +472,15 @@ export function buildBackMountainsAndCave(
     mountainParts.push(hill);
     foothills.push({ x: cx, z: cz, r: mainR });
 
-    // Kleiner Nebenhügel für weichere Übergänge
     const ang = rand() * TAU;
     const sx = cx + Math.cos(ang) * mainR * 0.45;
     const sz = cz + Math.sin(ang) * mainR * 0.45;
     const subR = mainR * 0.72;
-    if (isOutsideBoard(sx, sz, subR, 1.24) && !hitsFrontClearing(sx, sz)) {
+    if (
+      isOutsideBoard(sx, sz, subR, 1.24) &&
+      !hitsFrontClearing(sx, sz) &&
+      !hitsRuin(sx, sz, subR * 1.15, 0.95)
+    ) {
       const sub = makeHill(subR, mainH * 0.68, 7, rand, 4);
       sub.rotateY(rand() * TAU);
       sub.translate(sx, -0.06, sz);
@@ -469,22 +488,37 @@ export function buildBackMountainsAndCave(
     }
   };
 
-  // Stufe 2 & 3: Felsige Kämme & mächtige Schneegipfel tief dahinter
+  // Stufe 2 & 3: Felsige Kämme & Alpengipfel
+  // snowRatio === null -> reiner Felsgipfel ohne Schnee!
   const addAlpinePeak = (
     cx: number,
     cz: number,
     mainR: number,
     mainH: number,
-    snowRatio = 0.56
+    snowRatio: number | null,
+    withConiferSlope = true
   ) => {
     if (!isOutsideBoard(cx, cz, mainR, 1.32)) return;
+    if (hitsRuin(cx, cz, mainR * 1.1, 0.7)) return;
 
-    const main = makePeak(mainR, mainH, 9, rand, mainH * snowRatio, 7);
+    const yBase = -0.18;
+    const localSnowY = snowRatio !== null ? mainH * snowRatio : mainH + 10;
+    const main = makePeak(mainR, mainH, 9, rand, localSnowY, 7);
     main.rotateY(rand() * TAU);
-    main.translate(cx, -0.18, cz);
+    main.translate(cx, yBase, cz);
     mountainParts.push(main);
+    allPeaks.push({
+      x: cx,
+      z: cz,
+      r: mainR * 1.35,
+      height: mainH,
+      snowLineY: yBase + localSnowY,
+    });
 
-    // 2 kräftige Schultergipfel pro Massivberg
+    if (withConiferSlope) {
+      foothills.push({ x: cx, z: cz, r: mainR });
+    }
+
     for (let s = 0; s < 2; s++) {
       const ang = rand() * TAU;
       const dist = mainR * (0.42 + rand() * 0.24);
@@ -492,90 +526,162 @@ export function buildBackMountainsAndCave(
       const sz = cz + Math.sin(ang) * dist;
       const subR = mainR * (0.62 + rand() * 0.16);
       if (!isOutsideBoard(sx, sz, subR, 1.32)) continue;
+      if (hitsRuin(sx, sz, subR * 1.1, 0.7)) continue;
 
       const subH = mainH * (0.56 + rand() * 0.22);
-      const sub = makePeak(subR, subH, 8, rand, subH * (snowRatio + 0.05), 6);
+      const subSnowY = snowRatio !== null ? subH * (snowRatio + 0.06) : subH + 10;
+      const sub = makePeak(subR, subH, 8, rand, subSnowY, 6);
       sub.rotateY(rand() * TAU);
-      sub.translate(sx, -0.18, sz);
+      sub.translate(sx, yBase, sz);
       mountainParts.push(sub);
+      allPeaks.push({
+        x: sx,
+        z: sz,
+        r: subR * 1.35,
+        height: subH,
+        snowLineY: yBase + subSnowY,
+      });
     }
   };
 
   // -------------------------------------------------------------------------
-  // A) STUFE 1: Vorgebirgs-Hügel (breiter über die Spielfeldecken hinaus)
+  // A) STUFE 1: Grüne Vorgebirgs-Hügel (grüne Markierung)
+  //    Rechts vor der Ruine (x > w - 0.6) stoppen sie, damit der rote Bereich
+  //    komplett frei bleibt.
   // -------------------------------------------------------------------------
-  // Nord-Vorgebirge (x von -4.5 bis w + 4.5)
-  for (let x = -4.5; x <= w + 4.5; x += 1.55) {
-    const flankFade = 1 - Math.min(0.35, Math.max(0, (x - w) / 10));
-    const r = (1.35 + rand() * 0.35) * flankFade;
-    const hHill = (1.35 + rand() * 0.75) * flankFade;
+  // Nord-Vorgebirge
+  for (let x = -3.8; x <= w - 0.6; x += 1.5) {
+    const r = 1.35 + rand() * 0.32;
+    const hHill = 1.35 + rand() * 0.7;
     const zPos = -(r * 1.18 - 0.25) - rand() * 0.35;
-    addFoothill(x + (rand() - 0.5) * 0.35, zPos, r, hHill);
+    addFoothill(x + (rand() - 0.5) * 0.32, zPos, r, hHill);
   }
-  // West-Vorgebirge (z von -2.5 bis h + 4.5)
-  for (let z = -2.5; z <= h + 4.5; z += 1.55) {
-    const flankFade = 1 - Math.min(0.35, Math.max(0, (z - h) / 10));
-    const r = (1.35 + rand() * 0.35) * flankFade;
-    const hHill = (1.35 + rand() * 0.75) * flankFade;
+  // West-Vorgebirge
+  for (let z = -2.2; z <= h + 1.2; z += 1.5) {
+    const r = 1.35 + rand() * 0.32;
+    const hHill = 1.35 + rand() * 0.7;
     const xPos = -(r * 1.18 - 0.25) - rand() * 0.35;
-    addFoothill(xPos, z + (rand() - 0.5) * 0.35, r, hHill);
+    addFoothill(xPos, z + (rand() - 0.5) * 0.32, r, hHill);
   }
 
   // -------------------------------------------------------------------------
-  // B) STUFE 2: Felsiger Mittelkamm (wächst aus den Hügeln heraus)
+  // B) STUFE 2: Vordere/mittlere Felskette (lila Markierung)
+  //    NICHT auf jedem Gipfel Schnee: ~70% reiner Fels, nur ~30% leicht angezuckert
   // -------------------------------------------------------------------------
-  // Nord-Mittelkamm (x von -8 bis w + 7)
-  for (let x = -8.0; x <= w + 7.0; x += 2.3) {
-    const flankTaper = x > w ? Math.max(0.55, 1 - (x - w) / 14) : 1;
-    const r = (2.15 + rand() * 0.45) * flankTaper;
-    const hMid = (3.8 + rand() * 1.5) * flankTaper;
-    const zPos = -3.4 - rand() * 1.1;
-    addAlpinePeak(x + (rand() - 0.5) * 0.5, zPos, r, hMid, 0.64);
+  // Nord-Mittelkamm
+  for (let x = -7.5; x <= w + 1.5; x += 2.2) {
+    const r = 2.1 + rand() * 0.45;
+    const hMid = 3.7 + rand() * 1.5;
+    const zPos = -3.5 - rand() * 1.0;
+    const hasSnow = rand() < 0.28 && hMid > 4.4;
+    addAlpinePeak(
+      x + (rand() - 0.5) * 0.45,
+      zPos,
+      r,
+      hMid,
+      hasSnow ? 0.78 + rand() * 0.08 : null
+    );
   }
-  // West-Mittelkamm (z von -5 bis h + 7)
-  for (let z = -5.0; z <= h + 7.0; z += 2.3) {
-    const flankTaper = z > h ? Math.max(0.55, 1 - (z - h) / 14) : 1;
-    const r = (2.15 + rand() * 0.45) * flankTaper;
-    const hMid = (3.8 + rand() * 1.5) * flankTaper;
-    const xPos = -3.4 - rand() * 1.1;
-    addAlpinePeak(xPos, z + (rand() - 0.5) * 0.5, r, hMid, 0.64);
+  // West-Mittelkamm
+  for (let z = -4.8; z <= h + 1.5; z += 2.2) {
+    const r = 2.1 + rand() * 0.45;
+    const hMid = 3.7 + rand() * 1.5;
+    const xPos = -3.5 - rand() * 1.0;
+    const hasSnow = rand() < 0.28 && hMid > 4.4;
+    addAlpinePeak(
+      xPos,
+      z + (rand() - 0.5) * 0.45,
+      r,
+      hMid,
+      hasSnow ? 0.78 + rand() * 0.08 : null
+    );
   }
 
   // -------------------------------------------------------------------------
-  // C) STUFE 3: Tiefes, breites Hauptmassiv (doppelt so groß wie vorher!)
+  // C) STUFE 3: Tiefes, breites Alpen-Hauptmassiv im Hintergrund (doppelt so groß)
   // -------------------------------------------------------------------------
-  // Nord-Hauptkette (x von -13 bis w + 11, weit nach hinten bis z = -11)
-  for (let x = -13.0; x <= w + 11.0; x += 3.2) {
-    const flankTaper = x > w ? Math.max(0.5, 1 - (x - w) / 18) : 1;
-    const r = (3.2 + rand() * 0.8) * flankTaper;
-    const hHigh = (6.8 + rand() * 2.4) * flankTaper;
-    const zPos = -7.2 - rand() * 2.4;
-    addAlpinePeak(x + (rand() - 0.5) * 0.7, zPos, r, hHigh, 0.52);
+  // Nord-Hauptkette
+  for (let x = -12.5; x <= w + 3.5; x += 3.1) {
+    const r = 3.2 + rand() * 0.8;
+    const hHigh = 6.8 + rand() * 2.5;
+    const zPos = -7.4 - rand() * 2.3;
+    addAlpinePeak(x + (rand() - 0.5) * 0.65, zPos, r, hHigh, 0.52, false);
   }
-  // West-Hauptkette (z von -9 bis h + 11, weit nach hinten bis x = -11)
-  for (let z = -9.0; z <= h + 11.0; z += 3.2) {
-    const flankTaper = z > h ? Math.max(0.5, 1 - (z - h) / 18) : 1;
-    const r = (3.2 + rand() * 0.8) * flankTaper;
-    const hHigh = (6.8 + rand() * 2.4) * flankTaper;
-    const xPos = -7.2 - rand() * 2.4;
-    addAlpinePeak(xPos, z + (rand() - 0.5) * 0.7, r, hHigh, 0.52);
+  // West-Hauptkette
+  for (let z = -9.0; z <= h + 3.0; z += 3.1) {
+    const r = 3.2 + rand() * 0.8;
+    const hHigh = 6.8 + rand() * 2.5;
+    const xPos = -7.4 - rand() * 2.3;
+    addAlpinePeak(xPos, z + (rand() - 0.5) * 0.65, r, hHigh, 0.52, false);
   }
 
-  // Mächtiges Nord-West-Eckmassiv im Hintergrund (doppelt so groß wie bisher 4.6)
-  addAlpinePeak(-7.8, -7.8, 4.4, 9.8, 0.48);
-  addAlpinePeak(-11.2, -5.2, 3.8, 8.6, 0.5);
-  addAlpinePeak(-5.2, -11.2, 3.8, 8.6, 0.5);
+  // Mächtiges Nord-West-Eckmassiv im Hintergrund
+  addAlpinePeak(-7.8, -7.8, 4.4, 9.8, 0.48, false);
+  addAlpinePeak(-11.2, -5.2, 3.8, 8.6, 0.5, false);
+  addAlpinePeak(-5.2, -11.2, 3.8, 8.6, 0.5, false);
 
-  // Flankierende Felsgipfel links & rechts der Spawn-Höhle
+  // -------------------------------------------------------------------------
+  // D) ORANGE LINIEN: Geschwungene Gebirgs-Ausläufer links & rechts
+  // -------------------------------------------------------------------------
+  // 1. Linker Ausläufer (schwingt vom linken Gebirgsende in S-Kurve nach außen-unten)
+  {
+    const steps = 7;
+    for (let i = 0; i < steps; i++) {
+      const t = i / (steps - 1);
+      const sx = -3.4 - t * 10.5 - Math.sin(t * Math.PI) * 2.2;
+      const sz = (h - 0.8) + t * 10.2 + Math.sin(t * Math.PI * 0.8) * 1.5;
+      const taper = 1 - t * 0.62;
+      const r = (2.6 * taper) + rand() * 0.35;
+      const hSpur = (5.6 * taper) + rand() * 0.8;
+      // Vordere Ausläufer-Gipfel teils felsig, teils leicht verschneit
+      const snow = t < 0.45 && rand() < 0.55 ? 0.68 + t * 0.2 : null;
+      addAlpinePeak(sx + (rand() - 0.5) * 0.4, sz + (rand() - 0.5) * 0.4, r, hSpur, snow);
+
+      // Sanfter grüner Vorhügel entlang der Innenseite des Ausläufers
+      if (i % 2 === 0) {
+        addFoothill(sx + r * 0.72, sz - r * 0.35, 1.25 * taper + 0.4, 1.3 * taper + 0.4);
+      }
+    }
+  }
+
+  // 2. Rechter Ausläufer (verläuft hinter dem roten Ruinen-Bereich geschwungen nach rechts)
+  {
+    const steps = 8;
+    for (let i = 0; i < steps; i++) {
+      const t = i / (steps - 1);
+      const sx = (w - 0.5) + t * 14.5;
+      // Bleibt klar hinter der Ruine (z <= -3.0) und schwingt sanft nach rechts aus
+      const sz = -4.8 + Math.sin(t * Math.PI * 0.85) * 1.4 + t * 1.5;
+      const taper = 1 - t * 0.58;
+      const r = (2.75 * taper) + rand() * 0.4;
+      const hSpur = (6.0 * taper) + rand() * 0.9;
+      const snow = t < 0.5 && rand() < 0.6 ? 0.64 + t * 0.22 : null;
+      addAlpinePeak(sx + (rand() - 0.5) * 0.4, sz + (rand() - 0.5) * 0.4, r, hSpur, snow);
+
+      // Hintere Begleitkette für Tiefe im rechten Ausläufer
+      if (i < steps - 1) {
+        const backR = (3.1 * taper) + rand() * 0.45;
+        const backH = (7.2 * taper) + rand() * 1.1;
+        addAlpinePeak(sx + 0.8, sz - 3.2 - rand() * 1.1, backR, backH, 0.56, false);
+      }
+
+      // Flache Vorgebirgs-Hügel nur hinter der Ruine (z <= -2.3)
+      if (i % 2 === 1 && sz + r * 0.68 <= -2.2) {
+        addFoothill(sx, sz + r * 0.68, 1.2 * taper + 0.45, 1.25 * taper + 0.4);
+      }
+    }
+  }
+
+  // Flankierende Felsgipfel links & rechts der Spawn-Höhle (felsig ohne Schnee)
   for (const side of [-1, 1]) {
-    const flank = makePeak(1.3, 2.9, 7, rand, 1.9, 5);
+    const flank = makePeak(1.3, 2.7, 7, rand, 10, 5);
     const offset = new THREE.Vector3(side * 1.4, -0.08, -1.35).applyAxisAngle(
       new THREE.Vector3(0, 1, 0),
       caveYaw
     );
     const fx = caveX + offset.x;
     const fz = caveZ + offset.z;
-    if (isOutsideBoard(fx, fz, 1.3, 1.25)) {
+    if (isOutsideBoard(fx, fz, 1.3, 1.25) && !hitsRuin(fx, fz, 1.3, 0.7)) {
       flank.translate(fx, offset.y, fz);
       mountainParts.push(flank);
       foothills.push({ x: fx, z: fz, r: 1.3 });
@@ -583,36 +689,88 @@ export function buildBackMountainsAndCave(
   }
 
   // -------------------------------------------------------------------------
-  // Bäume ausschließlich am flachen Fuß der vorderen Vorgebirgs-Hügel
+  // BÄUME:
+  //   1. Grüne Zone (Vorgebirgs-Hügel & Fuß): Laubbäume (Eiche & Birke)
+  //   2. Berghänge (unterhalb der Schneegrenze): Nadelbäume (Kiefer)
   // -------------------------------------------------------------------------
   if (mountainParts.length > 0) {
-    const mergedPeaks = mergeGeometries(mountainParts, false)!;
+    const mergedTerrain = mergeGeometries(mountainParts, false)!;
     const placedTrees: Array<[number, number]> = [];
 
+    // Hilfsfunktion: prüft, ob die Baumspitze (y + treeH) sicher unter der Schneegrenze liegt
+    const isBelowSnowLine = (tx: number, tz: number, treeTopY: number): boolean => {
+      for (const pk of allPeaks) {
+        const d = Math.hypot(tx - pk.x, tz - pk.z);
+        if (d < pk.r * 1.15) {
+          // Tiefster möglicher Schneerand des Gipfels minus Sicherheitsabstand
+          const lowestSnow = pk.snowLineY - 0.28 * (pk.height / 4.5) - 0.2;
+          if (treeTopY >= lowestSnow) return false;
+        }
+      }
+      return true;
+    };
+
+    // 1) LAUBBÄUME im grünen Bereich (Vorgebirge & Fuß)
     for (const fh of foothills) {
-      let placedForHill = 0;
-      for (let attempt = 0; attempt < 20 && placedForHill < 3; attempt++) {
+      let deciduousPlaced = 0;
+      for (let attempt = 0; attempt < 26 && deciduousPlaced < 4; attempt++) {
         const a = rand() * TAU;
-        const rho = fh.r * (0.76 + rand() * 0.34);
+        const rho = fh.r * (0.35 + rand() * 0.72);
         const tx = fh.x + Math.cos(a) * rho;
         const tz = fh.z + Math.sin(a) * rho;
 
         if (distToBoard(tx, tz) < 0.3) continue;
         if (hitsFrontClearing(tx, tz, 0.1)) continue;
-        if (placedTrees.some(([px, pz]) => Math.hypot(tx - px, tz - pz) < 0.58)) continue;
+        if (hitsRuin(tx, tz, 0.45, 0.5)) continue;
+        if (placedTrees.some(([px, pz]) => Math.hypot(tx - px, tz - pz) < 0.56)) continue;
 
-        // Wahre Oberflächenhöhe prüfen: nur im flachen Fußbereich (y <= 0.35)
-        const y = surfaceY(mergedPeaks, tx, tz);
-        if (!Number.isFinite(y) || y < -0.05 || y > 0.35) continue;
+        const y = surfaceY(mergedTerrain, tx, tz);
+        // Laubbäume nur auf den grünen Vorgebirgshügeln & am Fuß (y <= 0.72)
+        if (!Number.isFinite(y) || y < -0.04 || y > 0.72) continue;
 
-        const s = 0.52 + rand() * 0.38;
-        const parts = rand() < 0.72 ? makePineTree(s, rand) : makeBirchTree(s * 1.05, rand);
+        const s = 0.52 + rand() * 0.36;
+        if (!isBelowSnowLine(tx, tz, y + 1.05 * s)) continue;
+
+        const parts = rand() < 0.62 ? makeOakTree(s, rand, 1) : makeBirchTree(s * 1.05, rand, 1);
         for (const p of parts) {
           p.translate(tx, y - 0.03, tz);
           mountainParts.push(p);
         }
         placedTrees.push([tx, tz]);
-        placedForHill++;
+        deciduousPlaced++;
+      }
+    }
+
+    // 2) NADELBÄUME auf den Bergen & Ausläufern unterhalb der Schneegrenze
+    for (const pk of allPeaks) {
+      let conifersPlaced = 0;
+      const targetConifers = pk.height > 5 ? 5 : 4;
+      for (let attempt = 0; attempt < 34 && conifersPlaced < targetConifers; attempt++) {
+        const a = rand() * TAU;
+        const rho = pk.r * (0.32 + rand() * 0.55);
+        const tx = pk.x + Math.cos(a) * rho;
+        const tz = pk.z + Math.sin(a) * rho;
+
+        if (distToBoard(tx, tz) < 0.45) continue;
+        if (hitsFrontClearing(tx, tz, 0.25)) continue;
+        if (hitsRuin(tx, tz, 0.5, 0.6)) continue;
+        if (placedTrees.some(([px, pz]) => Math.hypot(tx - px, tz - pz) < 0.52)) continue;
+
+        const y = surfaceY(mergedTerrain, tx, tz);
+        // Berghänge oberhalb der Talsohle, aber strikt unter der Schneegrenze
+        if (!Number.isFinite(y) || y < 0.25 || y > 3.6) continue;
+
+        const s = 0.5 + rand() * 0.42;
+        const treeTopY = y + 1.18 * s;
+        if (!isBelowSnowLine(tx, tz, treeTopY)) continue;
+
+        const parts = makePineTree(s, rand);
+        for (const p of parts) {
+          p.translate(tx, y - 0.04, tz);
+          mountainParts.push(p);
+        }
+        placedTrees.push([tx, tz]);
+        conifersPlaced++;
       }
     }
 
