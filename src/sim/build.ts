@@ -1,7 +1,9 @@
 // Tower placement logic. Pure sim (no Three.js): validates a grid cell and
 // creates the tower entity. The UI calls these after raycasting a tile.
-import { world, Position, Tower, Movable, towerStats } from "./world.ts";
-import { getContext } from "./ctxRef.ts";
+// Phase 3.2: sim + ctx are injected — no module-level singletons.
+import type { Sim } from "./sim.ts";
+import type { GameContext } from "./context.ts";
+import { towerStats } from "./world.ts";
 import { TOWER_DEFS, type TargetingMode } from "../data/types.ts";
 
 const TARGET_MODES: TargetingMode[] = ["first", "strongest", "closest", "last"];
@@ -12,7 +14,8 @@ export interface PlacementResult {
   entity?: any;
 }
 
-export function cycleTargeting(tower: any): TargetingMode {
+export function cycleTargeting(sim: Sim, tower: any): TargetingMode {
+  const { Tower } = sim.comps;
   const t = tower.get(Tower);
   const idx = TARGET_MODES.indexOf(t.targeting ?? "first");
   t.targeting = TARGET_MODES[(idx + 1) % TARGET_MODES.length];
@@ -20,17 +23,18 @@ export function cycleTargeting(tower: any): TargetingMode {
   return t.targeting;
 }
 
-export function canPlaceAt(ctx: ReturnType<typeof getContext>, col: number, row: number): boolean {
+export function canPlaceAt(sim: Sim, ctx: GameContext, col: number, row: number): boolean {
   if (col < 0 || row < 0 || col >= ctx.map.width || row >= ctx.map.height) return false;
   const idx = row * ctx.map.width + col;
   const kind = ctx.map.tiles[idx];
   if (kind !== 0) return false; // path or obstacle
-  return towerAt(col, row) == null;
+  return towerAt(sim, col, row) == null;
 }
 
 // Find an existing tower entity occupying a tile (for sell / upgrade).
-export function towerAt(col: number, row: number): any {
-  for (const t of world.query(Tower, Movable)) {
+export function towerAt(sim: Sim, col: number, row: number): any {
+  const { Tower, Movable, Position } = sim.comps;
+  for (const t of sim.world.query(Tower, Movable)) {
     const pos = t.get(Position);
     if (Math.floor(pos.x) === col && Math.floor(pos.y) === row) return t;
   }
@@ -38,18 +42,20 @@ export function towerAt(col: number, row: number): any {
 }
 
 export function placeTower(
-  ctx: ReturnType<typeof getContext>,
+  sim: Sim,
+  ctx: GameContext,
   col: number,
   row: number,
   defId: string
 ): PlacementResult {
+  const { Tower, Movable, Position } = sim.comps;
   const def = TOWER_DEFS[defId];
   if (!def) return { ok: false, reason: "unknown-tower" };
   if (ctx.gold < def.cost) return { ok: false, reason: "not-enough-gold" };
-  if (!canPlaceAt(ctx, col, row)) return { ok: false, reason: "invalid-tile" };
-  if (towerAt(col, row)) return { ok: false, reason: "occupied" };
+  if (!canPlaceAt(sim, ctx, col, row)) return { ok: false, reason: "invalid-tile" };
+  if (towerAt(sim, col, row)) return { ok: false, reason: "occupied" };
   const stats = towerStats(defId, 0);
-  const e = world.createEntity();
+  const e = sim.world.createEntity();
   e.add(Position, { x: col + 0.5, y: row + 0.5 });
   e.add(Tower, {
     defId: def.id,
@@ -72,7 +78,8 @@ export function placeTower(
   return { ok: true, entity: e };
 }
 
-export function upgradeTower(ctx: ReturnType<typeof getContext>, tower: any): PlacementResult {
+export function upgradeTower(sim: Sim, ctx: GameContext, tower: any): PlacementResult {
+  const { Tower } = sim.comps;
   const t = tower.get(Tower);
   const def = TOWER_DEFS[t.defId];
   const tier = t.tier;
@@ -93,7 +100,8 @@ export function upgradeTower(ctx: ReturnType<typeof getContext>, tower: any): Pl
   return { ok: true };
 }
 
-export function sellTower(ctx: ReturnType<typeof getContext>, tower: any): PlacementResult {
+export function sellTower(sim: Sim, ctx: GameContext, tower: any): PlacementResult {
+  const { Tower } = sim.comps;
   if (!tower || !tower.has(Tower)) return { ok: false, reason: "unknown-tower" };
   const t = tower.get(Tower);
   const def = TOWER_DEFS[t.defId];

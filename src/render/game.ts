@@ -4,7 +4,8 @@ import { buildScene, makeLights, makeFog, SKY_HORIZON, type Scene } from "./scen
 import { applyStudioEnvironment } from "./procedural.ts";
 import { CameraController } from "./camera.ts";
 import { FX } from "./vfx.ts";
-import { getContext } from "../sim/ctxRef.ts";
+import type { Sim } from "../sim/sim.ts";
+import type { GameContext } from "../sim/context.ts";
 import { MAPS } from "../data/types.ts";
 import { PlacementController } from "./placement.ts";
 import { SelectionController } from "./selection.ts";
@@ -12,6 +13,10 @@ import { EntitySyncController } from "./entitySync.ts";
 
 export class Game {
   private scene!: Scene;
+  // Injected run state (Phase 3.2): main.tsx owns the sim bundle and the
+  // current GameContext; restart() swaps the context via setContext().
+  private sim!: Sim;
+  private ctx!: GameContext;
   private renderer!: AnyRenderer;
   private pipeline!: RenderPipeline;
   private threeScene!: THREE.Scene;
@@ -39,13 +44,15 @@ export class Game {
     this.camera = new CameraController(this.canvas);
   }
 
-  async start(mapId = "plain-01") {
+  async start(mapId: string, sim: Sim, ctx: GameContext) {
+    this.sim = sim;
+    this.ctx = ctx;
     this.renderer = createRenderer(this.canvas);
     this.threeScene = new THREE.Scene();
     this.threeScene.background = this.bg;
     this.threeScene.fog = makeFog(this.bg);
 
-    const map = MAPS[mapId] ?? getContext().map;
+    const map = MAPS[mapId] ?? this.ctx.map;
     this.threeScene.add(makeLights(map.width / 2, map.height / 2));
 
     // Studio reflections: one-time PMREM env map so metal/crystal parts pick
@@ -56,7 +63,7 @@ export class Game {
     this.scene = buildScene(map);
     this.threeScene.add(this.scene.root);
     this.camera.focus(map.width / 2, map.height / 2);
-    this.maxLives = Math.max(1, getContext().lives);
+    this.maxLives = Math.max(1, this.ctx.lives);
     this.prevLives = this.maxLives;
     this.flameOut = false;
 
@@ -66,14 +73,20 @@ export class Game {
 
     // ECS-to-render sync: enemy fleet + hp bars, projectile visuals, tower
     // instanced meshes. Owns and adds all of its own meshes to the scene.
-    this.entitySync = new EntitySyncController(this.threeScene, this.camera, this.particles);
+    this.entitySync = new EntitySyncController(this.threeScene, this.camera, this.particles, this.sim);
 
     // Placement indicators (tile highlight + range ring) and selection
     // feedback (float panel, tier badges, level pops).
-    this.placement = new PlacementController(this.threeScene, this.camera);
-    this.selection = new SelectionController(this.camera, this.canvas, this.particles);
+    this.placement = new PlacementController(this.threeScene, this.camera, this.sim, () => this.ctx);
+    this.selection = new SelectionController(this.camera, this.canvas, this.particles, this.sim);
 
     this.bindResize();
+  }
+
+  // Swap the active run context (restart). Placement reads it lazily via the
+  // provider closure handed to it in start().
+  setContext(ctx: GameContext) {
+    this.ctx = ctx;
   }
 
   // --- Placement/selection API (delegates to the extracted controllers) ---
@@ -142,7 +155,7 @@ export class Game {
     // The shrine flame IS the run's lives: it burns bright at full health,
     // dims + cracks as monsters leak through, and the beacon breaks and the
     // flame goes out when the last life is lost. Restart relights it.
-    const ctx = getContext();
+    const ctx = this.ctx;
     const ratio = Math.max(0, Math.min(1, ctx.lives / this.maxLives));
     const shrine = this.scene.shrine;
     const shrinePos = this.scene.base.parent?.position;

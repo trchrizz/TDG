@@ -1,87 +1,92 @@
 // Tower combat: fire projectiles / beams at the acquired target when ready.
-import { world, Position, Velocity, Tower, Projectile, Enemy, Health, Status, Movable, Dead } from "../world.ts";
+import type { ECSWorld } from "../ecs.ts";
+import type { SimComponents } from "../world.ts";
 
-world.defineSystem(
-  (entities) => {
-    for (const tower of entities) {
-      const t = tower.get(Tower);
-      if (t.cooldownTimer > 0 || t.targetId == null) continue;
-      const target = world.getEntity(t.targetId);
-      if (!target || !target.has(Enemy) || target.has(Dead)) {
-        t.targetId = null;
-        continue;
-      }
-      const tpos = tower.get(Position);
-      const epos = target.get(Position);
-      let dx = epos.x - tpos.x;
-      let dy = epos.y - tpos.y;
-      const dist = Math.hypot(dx, dy) || 1;
-      dx /= dist;
-      dy /= dist;
+export function registerAttack(world: ECSWorld, c: SimComponents) {
+  const { Position, Velocity, Tower, Projectile, Enemy, Health, Status, Movable, Dead } = c;
 
-      // Recoil juice.
-      t.recoil = 1;
+  world.defineSystem(
+    (entities) => {
+      for (const tower of entities) {
+        const t = tower.get(Tower);
+        if (t.cooldownTimer > 0 || t.targetId == null) continue;
+        const target = world.getEntity(t.targetId);
+        if (!target || !target.has(Enemy) || target.has(Dead)) {
+          t.targetId = null;
+          continue;
+        }
+        const tpos = tower.get(Position);
+        const epos = target.get(Position);
+        let dx = epos.x - tpos.x;
+        let dy = epos.y - tpos.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        dx /= dist;
+        dy /= dist;
 
-      if (t.kind === "beam") {
-        // Instant hit.
-        applyHit(target, t.damage, t.status);
+        // Recoil juice.
+        t.recoil = 1;
+
+        if (t.kind === "beam") {
+          // Instant hit.
+          applyHit(target, t.damage, t.status);
+          t.cooldownTimer = t.cooldown;
+          continue;
+        }
+
+        // Spawn a projectile for projectile / aoe payloads.
+        const p = world.createEntity();
+        p.add(Position, { x: tpos.x, y: tpos.y });
+        p.add(Velocity, { dx: dx * t.projectileSpeed, dy: dy * t.projectileSpeed });
+        p.add(Projectile, {
+          targetId: t.targetId,
+          targetX: epos.x,
+          targetY: epos.y,
+          speed: t.projectileSpeed,
+          damage: t.damage,
+          radius: t.splashRadius,
+          kind: t.kind,
+          // Per-tower projectile visual for the render layer.
+          visual:
+            t.defId === "cannon" ? "shell"
+            : t.defId === "splash" ? "bomb"
+            : t.defId === "sniper" ? "bullet"
+            : t.defId === "frost" ? "frost"
+            : t.kind === "aoe" ? "bomb"
+            : "shell",
+          tracer: t.defId === "sniper" || t.defId === "frost",
+          status: t.status,
+        });
+        p.add(Movable, null);
         t.cooldownTimer = t.cooldown;
-        continue;
       }
+    },
+    { with: [Tower, Movable] }
+  );
 
-      // Spawn a projectile for projectile / aoe payloads.
-      const p = world.createEntity();
-      p.add(Position, { x: tpos.x, y: tpos.y });
-      p.add(Velocity, { dx: dx * t.projectileSpeed, dy: dy * t.projectileSpeed });
-      p.add(Projectile, {
-        targetId: t.targetId,
-        targetX: epos.x,
-        targetY: epos.y,
-        speed: t.projectileSpeed,
-        damage: t.damage,
-        radius: t.splashRadius,
-        kind: t.kind,
-        // Per-tower projectile visual for the render layer.
-        visual:
-          t.defId === "cannon" ? "shell"
-          : t.defId === "splash" ? "bomb"
-          : t.defId === "sniper" ? "bullet"
-          : t.defId === "frost" ? "frost"
-          : t.kind === "aoe" ? "bomb"
-          : "shell",
-        tracer: t.defId === "sniper" || t.defId === "frost",
-        status: t.status,
-      });
-      p.add(Movable, null);
-      t.cooldownTimer = t.cooldown;
+  function applyHit(target: any, damage: number, status: any) {
+    if (!target || !target.has(Health) || target.has(Dead)) return;
+    target.get(Health).current -= damage;
+    if (!status) return;
+
+    const resistance = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
+    const factor = Math.max(0, status.factor * (1 - resistance));
+    const dps = status.kind === "burn" ? status.damagePerSecond : 0;
+
+    if (target.has(Status)) {
+      const cur = target.get(Status);
+      if (cur.remaining > 0 && cur.kind === status.kind) {
+        cur.factor = Math.max(cur.factor, factor);
+        cur.damagePerSecond = Math.max(cur.damagePerSecond, dps);
+        cur.remaining = Math.max(cur.remaining, status.duration);
+        return;
+      }
     }
-  },
-  { with: [Tower, Movable] }
-);
 
-function applyHit(target: any, damage: number, status: any) {
-  if (!target || !target.has(Health) || target.has(Dead)) return;
-  target.get(Health).current -= damage;
-  if (!status) return;
-
-  const resistance = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
-  const factor = Math.max(0, status.factor * (1 - resistance));
-  const dps = status.kind === "burn" ? status.damagePerSecond : 0;
-
-  if (target.has(Status)) {
-    const cur = target.get(Status);
-    if (cur.remaining > 0 && cur.kind === status.kind) {
-      cur.factor = Math.max(cur.factor, factor);
-      cur.damagePerSecond = Math.max(cur.damagePerSecond, dps);
-      cur.remaining = Math.max(cur.remaining, status.duration);
-      return;
-    }
+    target.add(Status, {
+      kind: status.kind,
+      factor,
+      damagePerSecond: dps,
+      remaining: status.duration,
+    });
   }
-
-  target.add(Status, {
-    kind: status.kind,
-    factor,
-    damagePerSecond: dps,
-    remaining: status.duration,
-  });
 }

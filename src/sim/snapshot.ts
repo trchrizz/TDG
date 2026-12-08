@@ -1,19 +1,9 @@
-// Read-only snapshot of the sim world for the render layer (Phase 2.4).
-// Lives in sim/ (not render/) so the dependency direction stays correct:
-// sim knows nothing about render, render consumes the SimSnapshot type from
-// data/types.ts and never touches ECS component stores directly.
-import {
-  world,
-  Position,
-  Enemy,
-  Projectile,
-  Tower,
-  Movable,
-  Dead,
-  Status,
-  Health,
-  Velocity,
-} from "./world.ts";
+// Read-only snapshot of the sim world for the render layer (Phase 2.4,
+// instance-based since 3.2). Lives in sim/ (not render/) so the dependency
+// direction stays correct: sim knows nothing about render, render consumes
+// the SimSnapshot type from data/types.ts and never touches ECS component
+// stores directly.
+import type { Sim } from "./sim.ts";
 import type {
   SimSnapshot,
   SnapshotEnemy,
@@ -27,7 +17,9 @@ import type {
  * resolved to positions (living targets only), status narrowed to the two
  * fields the visuals use.
  */
-export function buildSnapshot(): SimSnapshot {
+export function buildSnapshot(sim: Sim): SimSnapshot {
+  const { world } = sim;
+  const { Position, Enemy, Projectile, Tower, Movable, Dead, Status, Health, Velocity } = sim.comps;
   const enemies: SnapshotEnemy[] = [];
   for (const e of world.query(Enemy, Movable, Position)) {
     if (e.has(Dead)) continue;
