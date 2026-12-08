@@ -221,31 +221,40 @@ export function makePineTree(scale: number, rand: () => number): THREE.BufferGeo
 export function makeOakTree(scale: number, rand: () => number, detail = 1): THREE.BufferGeometry[] {
   const parts: THREE.BufferGeometry[] = [];
   const bark = new THREE.Color(0x5a3f2a);
+  const barkDark = new THREE.Color(0x432e1e);
   const tmp = new THREE.Color();
-  const trunk = new THREE.CylinderGeometry(0.055 * scale, 0.105 * scale, 0.5 * scale, 6);
-  trunk.translate(0, 0.25 * scale, 0);
-  parts.push(colorizeGeometry(trunk, () => bark));
-  // two stubby limbs
-  for (const s of [-1, 1]) {
-    const limb = new THREE.CylinderGeometry(0.025 * scale, 0.04 * scale, 0.26 * scale, 5);
-    limb.rotateZ(s * 0.7);
-    limb.translate(s * 0.08 * scale, 0.52 * scale, 0);
-    parts.push(colorizeGeometry(limb, () => bark));
-  }
+
+  // Durchgehender Hauptstamm bis tief in die Krone (keine V-Gabel darunter)
+  const trunkH = 0.68 * scale;
+  const trunk = new THREE.CylinderGeometry(0.05 * scale, 0.105 * scale, trunkH, 6);
+  trunk.translate(0, trunkH * 0.5, 0);
+  parts.push(
+    colorizeGeometry(trunk, (_x, y) => tmp.copy(barkDark).lerp(bark, clamp01(y / (0.25 * scale))))
+  );
+
+  // Dezenter Wurzelansatz am Boden
+  const root = new THREE.ConeGeometry(0.135 * scale, 0.1 * scale, 6);
+  root.translate(0, 0.05 * scale, 0);
+  parts.push(colorizeGeometry(root, () => barkDark));
+
   const base = new THREE.Color().setHSL(0.27 + rand() * 0.06, 0.45, 0.28 + rand() * 0.06);
   const dark = base.clone().multiplyScalar(0.62);
   const light = base.clone().multiplyScalar(1.3);
-  const blobs = 4 + Math.floor(rand() * 2);
+
+  // Volle, mehrteilige Krone, die den oberen Stamm sauber umschließt
+  const blobs = 5 + Math.floor(rand() * 2);
   for (let i = 0; i < blobs; i++) {
-    const a = (i / blobs) * TAU + rand();
-    const rr = (0.27 + rand() * 0.08) * scale;
-    const b = lumpy(rr, detail, 0.14, 0.85);
-    const bx = Math.cos(a) * 0.17 * scale * (i === 0 ? 0 : 1);
-    const bz = Math.sin(a) * 0.17 * scale * (i === 0 ? 0 : 1);
-    const by = (0.7 + rand() * 0.25 + (i === 0 ? 0.12 : 0)) * scale;
+    const isTop = i === 0;
+    const a = ((i - 1) / Math.max(1, blobs - 1)) * TAU + rand() * 0.45;
+    const rr = (isTop ? 0.31 : 0.25 + rand() * 0.06) * scale;
+    const b = lumpy(rr, detail, 0.14, 0.84);
+    const rad = isTop ? 0.03 * scale : (0.16 + rand() * 0.04) * scale;
+    const bx = Math.cos(a) * rad;
+    const bz = Math.sin(a) * rad;
+    const by = (isTop ? 0.84 : 0.63 + rand() * 0.12) * scale;
     b.translate(bx, by, bz);
     parts.push(
-      colorizeGeometry(b, (_x, y) => tmp.copy(dark).lerp(light, clamp01((y - 0.45 * scale) / (0.7 * scale))), 0.06)
+      colorizeGeometry(b, (_x, y) => tmp.copy(dark).lerp(light, clamp01((y - 0.42 * scale) / (0.65 * scale))), 0.06)
     );
   }
   return parts;
@@ -256,8 +265,10 @@ export function makeBirchTree(scale: number, rand: () => number, detail = 1): TH
   const white = new THREE.Color(0xe9e5d8);
   const mark = new THREE.Color(0x2b2a28);
   const tmp = new THREE.Color();
-  const th = 0.66 * scale;
-  const trunk = new THREE.CylinderGeometry(0.035 * scale, 0.055 * scale, th, 6);
+
+  // Schlanker Stamm läuft bis weit in die untere Krone hinein
+  const th = 0.86 * scale;
+  const trunk = new THREE.CylinderGeometry(0.03 * scale, 0.058 * scale, th, 6);
   trunk.translate(0, th / 2, 0);
   parts.push(
     colorizeGeometry(trunk, (_x, y, z) => {
@@ -265,15 +276,22 @@ export function makeBirchTree(scale: number, rand: () => number, detail = 1): TH
       return band - Math.floor(band) < 0.14 ? mark : white;
     })
   );
+
   const base = new THREE.Color().setHSL(0.19 + rand() * 0.06, 0.55, 0.42 + rand() * 0.06);
   const dark = base.clone().multiplyScalar(0.7);
   const light = base.clone().multiplyScalar(1.25);
-  for (let i = 0; i < 3; i++) {
-    const a = rand() * TAU;
-    const b = lumpy((0.2 + rand() * 0.06) * scale, detail, 0.16, 1.1);
-    b.translate(Math.cos(a) * 0.1 * scale * (i ? 1 : 0), (0.72 + i * 0.17) * scale, Math.sin(a) * 0.1 * scale * (i ? 1 : 0));
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU + rand() * 0.6;
+    const rr = (i === 3 ? 0.18 : 0.21 + rand() * 0.05) * scale;
+    const b = lumpy(rr, detail, 0.16, 1.08);
+    const spread = i === 0 || i === 3 ? 0.03 * scale : 0.1 * scale;
+    b.translate(
+      Math.cos(a) * spread,
+      (0.65 + i * 0.15) * scale,
+      Math.sin(a) * spread
+    );
     parts.push(
-      colorizeGeometry(b, (_x, y) => tmp.copy(dark).lerp(light, clamp01((y - 0.55 * scale) / (0.6 * scale))), 0.06)
+      colorizeGeometry(b, (_x, y) => tmp.copy(dark).lerp(light, clamp01((y - 0.5 * scale) / (0.65 * scale))), 0.06)
     );
   }
   return parts;

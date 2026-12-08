@@ -481,6 +481,14 @@ export class FX {
     this.meshes = [this.decals.mesh, this.smoke.mesh, this.rings.mesh, this.frost.mesh, this.glow.mesh];
   }
 
+  /** Public emit hooks for ambient effects (campfire smoke, embers, tower smoke). */
+  emitGlow(o: SpriteOpts) {
+    this.glow.emit(o);
+  }
+  emitSmoke(o: SpriteOpts) {
+    this.smoke.emit(o);
+  }
+
   /** Call once per frame, before render. */
   update(dt: number, camera: THREE.Camera) {
     this.lastDt = Math.max(1e-3, dt);

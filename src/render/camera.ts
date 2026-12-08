@@ -4,10 +4,10 @@ export class CameraController {
   // far must cover the sky dome (radius 300) in scene.ts, else the sky is
   // clipped and only the flat fog color shows. (The constructor already calls
   // updateProjectionMatrix(); resize() keeps it in sync.)
-  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 600);
+  camera = new THREE.PerspectiveCamera(40, 1, 0.1, 600);
   private target = new THREE.Vector3(8, 0, 6);
-  private distance = 22;
-  private pitch = 0.92;
+  private distance = 24;
+  private pitch = 0.7; // lower than before: shows the valley, tower and sky, like the reference
   private yaw = Math.PI / 4;
   private last = { x: 0, y: 0 };
   private pointers = new Map<number, { x: number; y: number }>();

@@ -211,6 +211,7 @@ export class Game {
     this.frostBolts.mesh.frustumCulled = false;
     this.frostBolts.mesh.castShadow = false;
     this.particles = new FX();
+    this.scene.attachFx(this.particles); // smoke + embers for campfires and the beacon tower
     // One InstancedMesh per tower recipe,
     // four tower types render in 4 draw calls total. Vertex colors bake the
     // stone/metal/trim detail; per-instance colors apply the faction tint on
@@ -905,38 +906,36 @@ export class Game {
     const crystalMat = shrine.crystal.material as THREE.MeshStandardMaterial;
     crystalMat.emissiveIntensity = lit ? 0.25 + 1.15 * ratio : 0;
 
-    // Cracks appear proportionally to damage; at 0 lives the beacon "breaks":
+    // The tower grows more cracks (and glowing ones) the more lives are lost, windows dim,
+    // smoke thickens: all driven by the scene. At 0 lives the beacon "breaks":
     // crystal slumps, one last shatter, flame out for good.
-    const cracksOn = Math.ceil((1 - ratio) * shrine.cracks.length);
-    for (let i = 0; i < shrine.cracks.length; i++) {
-      shrine.cracks[i].visible = i < cracksOn;
-    }
+    this.scene.setShrineState(ratio);
     if (lit) {
       this.flameOut = false;
       shrine.crystal.rotation.z = 0;
-      shrine.crystal.position.y = 0.48;
+      shrine.crystal.position.y = shrine.crystalHomeY;
     } else if (!this.flameOut) {
       this.flameOut = true;
       shrine.crystal.rotation.z = 0.5;
-      shrine.crystal.position.y = 0.34;
+      shrine.crystal.position.y = shrine.crystalBrokenY;
       if (shrinePos) {
-        this.particles.burst(shrinePos.x, 0.6, shrinePos.z, 4, 0.8, 0.6, 0.62, 0.7, 24);
+        this.particles.burst(shrinePos.x, shrine.topY, shrinePos.z, 4, 0.8, 0.6, 0.62, 0.7, 24);
       }
     }
 
     // Gently rotate (and hover, while lit) the goal crystal above its shrine.
     this.scene.base.rotation.y = this.simTime * 1.4;
-    if (lit) this.scene.base.position.y = 0.48 + Math.sin(this.simTime * 3) * 0.05;
+    if (lit) this.scene.base.position.y = shrine.crystalHomeY + Math.sin(this.simTime * 3) * 0.04;
 
     // Occasional floating golden mote around the goal crystal (only while lit).
     if (lit && Math.random() < dt * 4) {
       const bp = this.scene.base.parent?.position;
       if (bp) {
         const ang = Math.random() * Math.PI * 2;
-        const rad = 0.15 + Math.random() * 0.25;
+        const rad = 0.06 + Math.random() * 0.14;
         this.particles.spawn(
           bp.x + Math.cos(ang) * rad,
-          0.35,
+          shrine.topY - 0.3,
           bp.z + Math.sin(ang) * rad,
           0,
           0.65,
