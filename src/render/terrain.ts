@@ -187,7 +187,7 @@ function buildClouds(center: THREE.Vector3): THREE.Group {
   const bottom = new THREE.Color(0xb4c4dc);
   for (let i = 0; i < 10; i++) {
     const ang = rand() * TAU;
-    const dist = 58 + rand() * 50;
+    const dist = (58 + rand() * 50) * 0.67 * 0.67; // ring now ~55% closer than original (two rounds of -33%)
     const cx = Math.cos(ang) * dist, cz = Math.sin(ang) * dist, cy = 12 + rand() * 11;
     const blobs = 5 + Math.floor(rand() * 4);
     const spread = 3 + rand() * 3;
