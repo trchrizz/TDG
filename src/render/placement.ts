@@ -1,13 +1,14 @@
-// Placement & hover-preview controller — extracted from game.ts (Phase 2.1).
-// Owns everything ground-indicator related: the hovered tile highlight, the
-// range ring (placement preview OR selected tower), the build-mode def, the
-// selected tile, and the floating upgrade/sell panel pinning. Behavior is
-// identical to the previous inline implementation in game.ts.
+// Placement & hover-preview controller — extracted from game.ts (Phase 2.1),
+// slimmed in Phase 2.2: selection state now lives in SelectionController and
+// is passed into update() for the range-ring priority logic.
+// Owns the hovered tile highlight, the range ring (placement preview OR
+// selected tower), and the build-mode def.
 import * as THREE from "three";
 import { canPlaceAt } from "../sim/build.ts";
 import { getContext } from "../sim/ctxRef.ts";
 import { TOWER_DEFS } from "../data/types.ts";
 import type { CameraController } from "./camera.ts";
+import type { SelectionInfo } from "./selection.ts";
 
 export class PlacementController {
   // Tile highlight: a flat square sitting just above the ground plane.
@@ -20,17 +21,10 @@ export class PlacementController {
   private hoverRow = -1;
   private hoverValid = true;
   private previewDefId: string | null = null;
-  private selectedCol = -1;
-  private selectedRow = -1;
-  private selectedRange = 0;
-
-  // Scratch so per-frame projection allocates nothing.
-  private tmpVec = new THREE.Vector3();
 
   constructor(
     private scene: THREE.Scene,
-    private camera: CameraController,
-    private canvas: HTMLCanvasElement
+    private camera: CameraController
   ) {
     this.tileMesh = new THREE.Mesh(
       new THREE.BoxGeometry(0.95, 0.06, 0.95),
@@ -112,20 +106,9 @@ export class PlacementController {
     this.previewDefId = null;
   }
 
-  setSelectedTile(col: number, row: number, range: number) {
-    this.selectedCol = col;
-    this.selectedRow = row;
-    this.selectedRange = range;
-  }
-
-  clearSelected() {
-    this.selectedCol = -1;
-    this.selectedRow = -1;
-    this.selectedRange = 0;
-  }
-
-  // Per-frame indicator refresh: tile highlight, range ring, float panel pin.
-  update() {
+  // Per-frame indicator refresh: tile highlight + range ring.
+  // `selection` (when non-null) wins the range ring over the build preview.
+  update(selection: SelectionInfo | null) {
     // Tile highlight follows the hover tile.
     if (this.hoverCol >= 0) {
       this.tileMesh.visible = true;
@@ -145,11 +128,11 @@ export class PlacementController {
     let rx = 0;
     let rz = 0;
     let range = 0;
-    if (this.selectedCol >= 0) {
+    if (selection) {
       ringVisible = true;
-      rx = this.selectedCol + 0.5;
-      rz = this.selectedRow + 0.5;
-      range = this.selectedRange;
+      rx = selection.col + 0.5;
+      rz = selection.row + 0.5;
+      range = selection.range;
     } else if (this.previewDefId && this.hoverCol >= 0) {
       ringVisible = true;
       rx = this.hoverCol + 0.5;
@@ -161,26 +144,6 @@ export class PlacementController {
       this.rangeRing.position.set(rx, 0.05, rz);
       const r = Math.max(0.5, range);
       this.rangeRing.scale.set(r, r, r);
-    }
-
-    // Floating upgrade/sell panel: pin it above the selected tower by
-    // projecting its world position to screen space every frame, so it tracks
-    // the tower while the camera pans/zooms. (Preact toggles its content.)
-    const el = document.getElementById("floatpanel");
-    if (el && this.selectedCol >= 0) {
-      this.tmpVec
-        .set(this.selectedCol + 0.5, 1.15, this.selectedRow + 0.5)
-        .project(this.camera.camera);
-      const cw = this.canvas.clientWidth || window.innerWidth;
-      const ch = this.canvas.clientHeight || window.innerHeight;
-      const rawX = (this.tmpVec.x * 0.5 + 0.5) * cw;
-      const rawY = (-this.tmpVec.y * 0.5 + 0.5) * ch;
-      const halfW = (el.offsetWidth || 230) * 0.5 + 10;
-      const clampedX = Math.max(halfW, Math.min(cw - halfW, rawX));
-      const flipBelow = rawY < (el.offsetHeight || 190) + 56;
-      el.classList.toggle("flipped", flipBelow);
-      const yOffset = flipBelow ? "18px" : "-100%";
-      el.style.transform = `translate(${clampedX.toFixed(1)}px, ${rawY.toFixed(1)}px) translate(-50%, ${yOffset})`;
     }
   }
 }

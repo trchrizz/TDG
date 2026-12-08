@@ -65,16 +65,36 @@ Current dependency state (audited):
     thin delegation wrappers so `main.tsx` is untouched. game.ts: 993 → 862 lines.
   - Note: float-panel pinning + selection state sit in placement.ts for now (they
     share the range-ring update path); 2.2 lifts them out.
-  - Gates: tsc ✅, npm test ✅, npm run build ✅. **Browser check: pending.**
+  - Gates: tsc ✅, npm test ✅, npm run build ✅. **Browser check: PASS** (place,
+    sell, upgrade, rings all verified).
   - Move out of `game.ts`: grid raycasting (`camera.pickGrid`), hovered tile coordinates,
     ghost tower mesh, range circle indicator, `canPlaceAt` checks.
   - Expose a small controller: `updateHover`, `tryPlace`, `setBuildMode`.
 
-- [ ] **2.2 Extract Selection & Diegetic Feedback → `src/render/selection.ts`**
+- [x] **2.2 Extract Selection & Diegetic Feedback → `src/render/selection.ts`** ✅
+  - Done: `SelectionController` owns selected-tile state, float-panel pinning,
+    "Lv N" tier badges, and the "+1" level-pop FX. `PlacementController.update()`
+    now receives selection info as a parameter (selection still wins the range
+    ring over the build preview — identical priority). game.ts: 862 → 816 lines.
+  - Gates: tsc ✅, npm test ✅, npm run build ✅. **Browser check: PASS** (panel
+    tracks selection, upgrade "+1" pop + Lv badge, sell clears both).
   - Move out of `game.ts`: selected tower/enemy state, selection highlight rings,
     "level pop" / floating upgrade FX spawning.
 
-- [ ] **2.3 Extract ECS-to-Render Sync → `src/render/entitySync.ts`**
+- [x] **2.3 Extract ECS-to-Render Sync → `src/render/entitySync.ts`** ✅
+  - Done: `EntitySyncController` owns the enemy loop (fleet upsert, status tints,
+    hit-flash decay, HP-bar billboards, death-burst diffs), the projectile loop
+    (per-visual switch, `renderBolt`, impact diffs), and the tower loop (instanced
+    meshes, tier attachments, turret yaw smoothing with `turnToward`/`IDLE_HOLD`/
+    `TURN_RATE`, muzzle glow, active-ID tracking + pruning). Constructor creates all
+    instanced meshes/fleet and adds them to the scene; `game.ts` calls
+    `entitySync.update(dt, simTime)` from `renderFrame`. Only ordering change:
+    `particles.update` now runs after the tower sync instead of between projectile
+    and tower loops (the two are independent — no shared state).
+    game.ts: 816 → 215 lines (lifecycle & frame-loop coordinator, under estimate).
+  - Gates: tsc ✅, npm test ✅, npm run build ✅. **Browser check: PASS** (enemy
+    movement, HP bars, death bursts, all four projectile visuals + impacts, turret
+    tracking/sway/fixed frost spire, muzzle glow, mid-wave sell/upgrade pruning).
   - Isolate the loop that reads world entities and updates tower InstancedMesh matrices,
     enemy transforms, and health bars.
   - End state: `game.ts` is a clean ~300-line lifecycle & frame-loop coordinator.
@@ -108,10 +128,21 @@ Current dependency state (audited):
 
 - [ ] **Compile gate:** `npx tsc --noEmit` (or `npm run build`) passes with zero errors
   after every single step. No exceptions, no batching steps.
-- [ ] **Audit map-reset / restart disposal:** `renderer.ts` and `ambient.ts` already
-  implement clean `.dispose()`. Verify `game.ts` / `scene.ts` also dispose cloned
-  geometries, InstancedMesh buffers, and procedural textures on match restart / map
-  switch so GPU memory stays flat across sessions.
+- [x] **Audit map-reset / restart disposal:** ✅ audited (Phase 2.3 follow-up).
+  - Finding 1 — GPU memory is flat: `main.tsx`'s `restart()` never recreates
+    `Game`/`start()`; all InstancedMesh buffers, cloned geometries, and
+    procedural textures are created once in `start()` and pruned via
+    `syncActive` thereafter. No disposal gap on restart (map switch doesn't
+    exist yet — if it's added, `Game.start` must dispose the old scene first).
+  - Finding 2 (bug, fixed) — stale render state survived restarts: `clear()`
+    recycles entity IDs from 1, so the previous run's enemies/projectiles all
+    looked "dead" on the first frame (storm of stale death-burst/impact VFX),
+    and reused IDs could inherit stale hit flashes / turret yaw. Fix:
+    `ECSWorld.generation` counter bumped in `clear()`; `EntitySyncController`
+    drops its per-ID bookkeeping when the generation changes. Covered by a
+    new headless test ("resetWorld bumps generation and recycles entity IDs").
+    **Browser check: pending** (restart mid-wave → no burst of stale death
+    particles / impacts on the first frame after restart).
 - [ ] **Keep `main.tsx` as the sole event bridge:** UI actions (`onSelectTower`,
   `onStartWave`, `onUpgrade`) wire through callbacks in `main.tsx`. `ui/store.ts`
   stays decoupled from Three.js.

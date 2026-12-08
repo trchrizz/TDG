@@ -44,6 +44,7 @@ Account-Free PC ↔ Mobile Transfer
 
 Add a Copy Save Code / Import Save Code button in the settings menu that serializes the meta-save to compressed Base64. Players can move progress between PC and phone immediately without forcing sign-ups.
 
+WebGPU: the effects use plain MeshBasicMaterial, generated textures and built-in blend modes, with no custom shaders, so they should run on WebGPU unchanged. I haven't tried them on a WebGPU renderer. The enemy animation shader is the only WebGL-specific piece left, and it now sits in one function, createEnemyMaterial(). When you switch, that function gets replaced with a TSL material. I can write it once you pick a three.js version, since the TSL API shifts between releases.
 
 
 1. Headless Determinism & Automated Balancing
