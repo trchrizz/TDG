@@ -23,9 +23,6 @@ export function hash3(x: number, y: number, z: number): number {
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
-// Exported so scene.ts / river.ts / terrain.ts build vertex-colored, merge-
-// friendly geometry with zero textures. `faceJitter` > 0 gives every triangle
-// its own slight brightness, which is what makes low-poly rock read as faceted.
 export function colorizeGeometry(
   geo: THREE.BufferGeometry,
   colorAt: (x: number, y: number, z: number) => THREE.Color,
@@ -80,15 +77,67 @@ export function surfaceY(geo: THREE.BufferGeometry, x: number, z: number): numbe
 }
 
 // ---------------------------------------------------------------------------
-// Peaks
+// Foothills & Alpine Peaks
 // ---------------------------------------------------------------------------
 
 const P_BASE = new THREE.Color(0x3a4458);
 const P_ROCK = new THREE.Color(0x66748c);
 const P_ROCK2 = new THREE.Color(0x7d889c);
 const P_MOSS = new THREE.Color(0x4d7046);
+const P_GRASS = new THREE.Color(0x5b8c47);
 const P_SNOW_EDGE = new THREE.Color(0xcfe0f5);
 const P_SNOW = new THREE.Color(0xf8fafc);
+
+// Sanfter, bewaldeter Vorgebirgs-Hügel (abgerundete Kuppe, grasig-moosig mit Felsakzenten)
+function makeHill(
+  radius: number,
+  height: number,
+  radialSegs: number,
+  rand: () => number,
+  heightSegs = 5
+): THREE.BufferGeometry {
+  const cone = new THREE.ConeGeometry(radius, height, radialSegs, heightSegs);
+  const pos = cone.attributes.position;
+  const ph1 = rand() * TAU, ph2 = rand() * TAU;
+  const a1 = 0.1 + rand() * 0.08, a2 = 0.06 + rand() * 0.05;
+  const seed = rand() * 50;
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const hNorm = clamp01((y + height * 0.5) / height);
+    const ang = Math.atan2(z, x);
+
+    // Kegel zu einer breiteren, sanften Hügelkuppe abrunden
+    const domeY = Math.sin(hNorm * (Math.PI * 0.5)) * height;
+    const radialWiden = 1 + Math.sin(hNorm * Math.PI) * 0.22;
+    const ridge = 1 + a1 * Math.sin(ang * 2 + ph1) + a2 * Math.sin(ang * 4 + ph2);
+    const jit = 0.95 + hash3(x + seed, y, z) * 0.1;
+    const k = radialWiden * ridge * jit;
+
+    pos.setX(i, x * k);
+    pos.setZ(i, z * k);
+    pos.setY(
+      i,
+      domeY + (hNorm > 0.05 ? (hash3(x, y + seed, z) - 0.5) * height * 0.05 : 0)
+    );
+  }
+
+  const tmp = new THREE.Color();
+  return colorizeGeometry(
+    cone,
+    (x, y, z) => {
+      const yN = clamp01(y / Math.max(0.1, height));
+      const rockPatch = hash3(x * 0.6, y * 0.8, z * 0.6);
+      tmp.lerpColors(P_GRASS, P_MOSS, clamp01(yN * 1.15));
+      // Felsige Stellen an steileren Flanken
+      if (yN > 0.35 && rockPatch > 0.58) {
+        tmp.lerp(P_ROCK, clamp01((rockPatch - 0.58) * 2.2) * 0.65);
+      }
+      return tmp;
+    },
+    0.07
+  );
+}
 
 // Faceted mountain: a continuous (seam-free) ridged silhouette, stepped strata
 // ledges, mossy foothills, ragged snow line and per-face shading.
@@ -112,10 +161,13 @@ export function makePeak(
     const hNorm = (y + height * 0.5) / height;
     if (hNorm < 0.96) {
       const ang = Math.atan2(z, x);
-      // integer harmonics -> continuous around the circle, so no seam cracks
-      const ridge = 1 + a1 * Math.sin(ang * 3 + ph1) + a2 * Math.sin(ang * 5 + ph2) + 0.05 * Math.sin(ang * 8 + ph3);
+      const ridge =
+        1 +
+        a1 * Math.sin(ang * 3 + ph1) +
+        a2 * Math.sin(ang * 5 + ph2) +
+        0.05 * Math.sin(ang * 8 + ph3);
       const ledge = hNorm * 5.0;
-      const terrace = 1 + (ledge - Math.floor(ledge) - 0.5) * 0.09; // stepped strata ledges
+      const terrace = 1 + (ledge - Math.floor(ledge) - 0.5) * 0.09;
       const jit = 0.93 + hash3(x + seed, y, z) * 0.14;
       const k = ridge * terrace * jit;
       pos.setX(i, x * k);
@@ -130,7 +182,7 @@ export function makePeak(
     cone,
     (x, y, z) => {
       const ang = Math.atan2(z, x);
-      const snowStart = snowLineY + Math.sin(ang * 3 + snowPhase) * 0.18 * (height / 3.3);
+      const snowStart = snowLineY + Math.sin(ang * 3 + snowPhase) * 0.25 * (height / 4.5);
       const rockEnd = Math.min(snowStart, height * 0.65);
       const yN = y / height;
 
@@ -139,12 +191,11 @@ export function makePeak(
       } else if (y < snowStart) {
         tmp.copy(P_ROCK2);
       } else {
-        const t = Math.min(1, (y - snowStart) / (0.5 * (height / 3.3)));
+        const t = Math.min(1, (y - snowStart) / (0.65 * (height / 4.5)));
         tmp.lerpColors(P_SNOW_EDGE, P_SNOW, t);
         return tmp;
       }
-      // mossy / grassy foot so peaks grow out of the meadow instead of sitting on it
-      if (yN < 0.3) tmp.lerp(P_MOSS, (1 - yN / 0.3) * 0.8);
+      if (yN < 0.28) tmp.lerp(P_MOSS, (1 - yN / 0.28) * 0.85);
       tmp.multiplyScalar(0.95 + 0.05 * Math.sin(y * 11 + snowPhase));
       return tmp;
     },
@@ -156,7 +207,6 @@ export function makePeak(
 // Vegetation + rocks (all vertex-colored, mergeable)
 // ---------------------------------------------------------------------------
 
-// Cone with a ragged skirt (per-vertex radial jitter on the base ring).
 function raggedCone(r: number, h: number, seg: number, jitter: number): THREE.BufferGeometry {
   const c = new THREE.ConeGeometry(r, h, seg, 1);
   const p = c.attributes.position;
@@ -172,7 +222,6 @@ function raggedCone(r: number, h: number, seg: number, jitter: number): THREE.Bu
   return c;
 }
 
-// Displaced icosphere used for foliage blobs and rocks.
 function lumpy(r: number, detail: number, jitter: number, flatten = 1): THREE.BufferGeometry {
   const g = new THREE.IcosahedronGeometry(r, detail);
   const p = g.attributes.position;
@@ -232,7 +281,6 @@ export function makeOakTree(scale: number, rand: () => number, detail = 1): THRE
     colorizeGeometry(trunk, (_x, y) => tmp.copy(barkDark).lerp(bark, clamp01(y / (0.25 * scale))))
   );
 
-  // Dezenter Wurzelansatz am Boden
   const root = new THREE.ConeGeometry(0.135 * scale, 0.1 * scale, 6);
   root.translate(0, 0.05 * scale, 0);
   parts.push(colorizeGeometry(root, () => barkDark));
@@ -241,7 +289,6 @@ export function makeOakTree(scale: number, rand: () => number, detail = 1): THRE
   const dark = base.clone().multiplyScalar(0.62);
   const light = base.clone().multiplyScalar(1.3);
 
-  // Volle, mehrteilige Krone, die den oberen Stamm sauber umschließt
   const blobs = 5 + Math.floor(rand() * 2);
   for (let i = 0; i < blobs; i++) {
     const isTop = i === 0;
@@ -266,7 +313,6 @@ export function makeBirchTree(scale: number, rand: () => number, detail = 1): TH
   const mark = new THREE.Color(0x2b2a28);
   const tmp = new THREE.Color();
 
-  // Schlanker Stamm läuft bis weit in die untere Krone hinein
   const th = 0.86 * scale;
   const trunk = new THREE.CylinderGeometry(0.03 * scale, 0.058 * scale, th, 6);
   trunk.translate(0, th / 2, 0);
@@ -322,7 +368,6 @@ export function makeBush(scale: number, rand: () => number): THREE.BufferGeometr
   return parts;
 }
 
-// Chunky boulder with mossy top.
 export function makeRock(scale: number, rand: () => number): THREE.BufferGeometry {
   const g = lumpy(0.22 * scale, 1, 0.22, 0.72);
   g.rotateY(rand() * Math.PI * 2);
@@ -338,7 +383,7 @@ export function makeRock(scale: number, rand: () => number): THREE.BufferGeometr
 }
 
 // ---------------------------------------------------------------------------
-// Back mountains + spawn cave
+// Back mountains + spawn cave (Foothills -> Mid Ridge -> Deep Alpine Massif)
 // ---------------------------------------------------------------------------
 
 export function buildBackMountainsAndCave(
@@ -350,7 +395,6 @@ export function buildBackMountainsAndCave(
   const h = map.height;
   const rand = makeRng(4242);
 
-  // Spawn & base coordinates so front mountains frame both without overlapping them.
   const wp0 = map.waypoints[0];
   const wp1 = map.waypoints[1] ?? wp0;
   const spawnX = (wp0 % w) + 0.5;
@@ -376,8 +420,7 @@ export function buildBackMountainsAndCave(
   }
 
   const mountainParts: THREE.BufferGeometry[] = [];
-
-  // The continuous terrain (terrain.ts) carries the massifs now; no floating shelves.
+  const foothills: Array<{ x: number; z: number; r: number }> = [];
 
   const distToBoard = (x: number, z: number): number => {
     const dx = x < 0 ? -x : x > w ? x - w : 0;
@@ -385,111 +428,194 @@ export function buildBackMountainsAndCave(
     return Math.hypot(dx, dz);
   };
 
-  const MAX_EDGE_OVERLAP = 0.5;
-  const isWithinEdgeOverlap = (x: number, z: number, radius: number): boolean => {
-    const maxFootprint = radius * 1.3;
-    return distToBoard(x, z) >= maxFootprint - MAX_EDGE_OVERLAP;
+  // Strenge Spielfeld-Grenze: kein Hügel oder Berg ragt weiter ins Feld als vorher
+  const MAX_EDGE_OVERLAP = 0.35;
+  const isOutsideBoard = (x: number, z: number, radius: number, spread = 1.32): boolean => {
+    return distToBoard(x, z) >= radius * spread - MAX_EDGE_OVERLAP;
   };
 
-  // Pines / birches growing on the lower slopes, seated on the real surface.
-  const growSlopeTrees = (peak: THREE.BufferGeometry, cx: number, cz: number, r: number, count: number) => {
-    for (let k = 0; k < count; k++) {
-      const a = rand() * TAU;
-      const rho = r * (0.45 + rand() * 0.45);
-      const tx = cx + Math.cos(a) * rho;
-      const tz = cz + Math.sin(a) * rho;
-      if (distToBoard(tx, tz) < 0.25) continue;
-      if (Math.hypot(tx - spawnX, tz - spawnZ) < 1.6) continue;
-      if (Math.hypot(tx - baseX, tz - baseZ) < 1.4) continue;
-      const y = surfaceY(peak, tx, tz);
-      if (!Number.isFinite(y) || y > 2.4 || y < -0.1) continue;
-      const s = 0.5 + rand() * 0.4;
-      const parts = rand() < 0.75 ? makePineTree(s, rand) : makeBirchTree(s * 1.1, rand);
-      for (const p of parts) {
-        p.translate(tx, y - 0.04, tz);
-        mountainParts.push(p);
+  const hitsFrontClearing = (x: number, z: number, extraMargin = 0): boolean => {
+    if (Math.hypot(x - spawnX, z - spawnZ) < 1.7 + extraMargin) return true;
+    if (Math.hypot(x - baseX, z - baseZ) < 1.5 + extraMargin) return true;
+    if (riverColsAtNorth) {
+      for (const rCol of riverColsAtNorth) {
+        if (Math.hypot(x - (rCol + 0.5), z - 0) < 1.5 + extraMargin) return true;
       }
     }
+    return false;
   };
 
-  const addMassif = (
-    cx: number,
-    cz: number,
-    mainR: number,
-    mainH: number,
-    checkFrontClearings: boolean
-  ) => {
-    if (!isWithinEdgeOverlap(cx, cz, mainR)) return;
+  // Stufe 1: Sanfte grüne/moosige Vorgebirgs-Hügel direkt am Rand
+  const addFoothill = (cx: number, cz: number, mainR: number, mainH: number) => {
+    if (!isOutsideBoard(cx, cz, mainR, 1.24)) return;
+    if (hitsFrontClearing(cx, cz)) return;
 
-    if (checkFrontClearings) {
-      if (Math.hypot(cx - spawnX, cz - spawnZ) < 1.65) return;
-      if (Math.hypot(cx - baseX, cz - baseZ) < 1.45) return;
-      if (riverColsAtNorth) {
-        for (const rCol of riverColsAtNorth) {
-          if (Math.hypot(cx - (rCol + 0.5), cz - 0) < 1.45) return;
-        }
-      }
-    }
+    const hill = makeHill(mainR, mainH, 9, rand, 5);
+    hill.rotateY(rand() * TAU);
+    hill.translate(cx, -0.06, cz);
+    mountainParts.push(hill);
+    foothills.push({ x: cx, z: cz, r: mainR });
 
-    const main = makePeak(mainR, mainH, 8, rand, mainH * 0.62, 6);
-    main.rotateY(rand() * Math.PI * 2);
-    main.translate(cx, -0.05, cz);
-    mountainParts.push(main);
-    growSlopeTrees(main, cx, cz, mainR, mainH < 2.6 ? 4 : 2);
-
-    for (let s = 0; s < 2; s++) {
-      const ang = rand() * Math.PI * 2;
-      const dist = mainR * (0.4 + rand() * 0.25);
-      const sx = cx + Math.cos(ang) * dist;
-      const sz = cz + Math.sin(ang) * dist;
-      const subR = mainR * (0.65 + rand() * 0.16);
-
-      if (!isWithinEdgeOverlap(sx, sz, subR)) continue;
-      if (checkFrontClearings) {
-        if (Math.hypot(sx - spawnX, sz - spawnZ) < 1.55) continue;
-        if (Math.hypot(sx - baseX, sz - baseZ) < 1.35) continue;
-      }
-
-      const subH = mainH * (0.55 + rand() * 0.2);
-      const sub = makePeak(subR, subH, 7, rand, subH * 0.62, 5);
-      sub.rotateY(rand() * Math.PI * 2);
-      sub.translate(sx, -0.05, sz);
+    // Kleiner Nebenhügel für weichere Übergänge
+    const ang = rand() * TAU;
+    const sx = cx + Math.cos(ang) * mainR * 0.45;
+    const sz = cz + Math.sin(ang) * mainR * 0.45;
+    const subR = mainR * 0.72;
+    if (isOutsideBoard(sx, sz, subR, 1.24) && !hitsFrontClearing(sx, sz)) {
+      const sub = makeHill(subR, mainH * 0.68, 7, rand, 4);
+      sub.rotateY(rand() * TAU);
+      sub.translate(sx, -0.06, sz);
       mountainParts.push(sub);
     }
   };
 
-  // Front North foothills
-  for (let x = -0.9; x <= w + 0.1; x += 1.45) {
-    const r = 1.1 + rand() * 0.25;
-    addMassif(x + (rand() - 0.5) * 0.3, -(r * 1.22 - 0.42) - rand() * 0.1, r, 1.65 + rand() * 0.85, true);
-  }
-  // Front West foothills
-  for (let z = 0.7; z <= h + 0.1; z += 1.45) {
-    const r = 1.1 + rand() * 0.25;
-    addMassif(-(r * 1.22 - 0.42) - rand() * 0.1, z + (rand() - 0.5) * 0.3, r, 1.65 + rand() * 0.85, true);
-  }
-  // Back North higher snow-capped range
-  for (let x = -2.0; x <= w - 0.2; x += 1.75) {
-    const r = 1.85 + rand() * 0.35;
-    addMassif(x + (rand() - 0.5) * 0.35, -(r * 1.22 - 0.12) - rand() * 0.18, r, 3.3 + rand() * 1.35, false);
-  }
-  // Back West higher snow-capped range
-  for (let z = -0.2; z <= h - 0.2; z += 1.75) {
-    const r = 1.85 + rand() * 0.35;
-    addMassif(-(r * 1.22 - 0.12) - rand() * 0.18, z + (rand() - 0.5) * 0.35, r, 3.3 + rand() * 1.35, false);
-  }
-  // Grand snow-capped corner summit in the North-West
-  addMassif(-2.05, -2.05, 2.55, 4.6, false);
+  // Stufe 2 & 3: Felsige Kämme & mächtige Schneegipfel tief dahinter
+  const addAlpinePeak = (
+    cx: number,
+    cz: number,
+    mainR: number,
+    mainH: number,
+    snowRatio = 0.56
+  ) => {
+    if (!isOutsideBoard(cx, cz, mainR, 1.32)) return;
 
-  // Gatekeeper peaks framing the cave entrance snugly
+    const main = makePeak(mainR, mainH, 9, rand, mainH * snowRatio, 7);
+    main.rotateY(rand() * TAU);
+    main.translate(cx, -0.18, cz);
+    mountainParts.push(main);
+
+    // 2 kräftige Schultergipfel pro Massivberg
+    for (let s = 0; s < 2; s++) {
+      const ang = rand() * TAU;
+      const dist = mainR * (0.42 + rand() * 0.24);
+      const sx = cx + Math.cos(ang) * dist;
+      const sz = cz + Math.sin(ang) * dist;
+      const subR = mainR * (0.62 + rand() * 0.16);
+      if (!isOutsideBoard(sx, sz, subR, 1.32)) continue;
+
+      const subH = mainH * (0.56 + rand() * 0.22);
+      const sub = makePeak(subR, subH, 8, rand, subH * (snowRatio + 0.05), 6);
+      sub.rotateY(rand() * TAU);
+      sub.translate(sx, -0.18, sz);
+      mountainParts.push(sub);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // A) STUFE 1: Vorgebirgs-Hügel (breiter über die Spielfeldecken hinaus)
+  // -------------------------------------------------------------------------
+  // Nord-Vorgebirge (x von -4.5 bis w + 4.5)
+  for (let x = -4.5; x <= w + 4.5; x += 1.55) {
+    const flankFade = 1 - Math.min(0.35, Math.max(0, (x - w) / 10));
+    const r = (1.35 + rand() * 0.35) * flankFade;
+    const hHill = (1.35 + rand() * 0.75) * flankFade;
+    const zPos = -(r * 1.18 - 0.25) - rand() * 0.35;
+    addFoothill(x + (rand() - 0.5) * 0.35, zPos, r, hHill);
+  }
+  // West-Vorgebirge (z von -2.5 bis h + 4.5)
+  for (let z = -2.5; z <= h + 4.5; z += 1.55) {
+    const flankFade = 1 - Math.min(0.35, Math.max(0, (z - h) / 10));
+    const r = (1.35 + rand() * 0.35) * flankFade;
+    const hHill = (1.35 + rand() * 0.75) * flankFade;
+    const xPos = -(r * 1.18 - 0.25) - rand() * 0.35;
+    addFoothill(xPos, z + (rand() - 0.5) * 0.35, r, hHill);
+  }
+
+  // -------------------------------------------------------------------------
+  // B) STUFE 2: Felsiger Mittelkamm (wächst aus den Hügeln heraus)
+  // -------------------------------------------------------------------------
+  // Nord-Mittelkamm (x von -8 bis w + 7)
+  for (let x = -8.0; x <= w + 7.0; x += 2.3) {
+    const flankTaper = x > w ? Math.max(0.55, 1 - (x - w) / 14) : 1;
+    const r = (2.15 + rand() * 0.45) * flankTaper;
+    const hMid = (3.8 + rand() * 1.5) * flankTaper;
+    const zPos = -3.4 - rand() * 1.1;
+    addAlpinePeak(x + (rand() - 0.5) * 0.5, zPos, r, hMid, 0.64);
+  }
+  // West-Mittelkamm (z von -5 bis h + 7)
+  for (let z = -5.0; z <= h + 7.0; z += 2.3) {
+    const flankTaper = z > h ? Math.max(0.55, 1 - (z - h) / 14) : 1;
+    const r = (2.15 + rand() * 0.45) * flankTaper;
+    const hMid = (3.8 + rand() * 1.5) * flankTaper;
+    const xPos = -3.4 - rand() * 1.1;
+    addAlpinePeak(xPos, z + (rand() - 0.5) * 0.5, r, hMid, 0.64);
+  }
+
+  // -------------------------------------------------------------------------
+  // C) STUFE 3: Tiefes, breites Hauptmassiv (doppelt so groß wie vorher!)
+  // -------------------------------------------------------------------------
+  // Nord-Hauptkette (x von -13 bis w + 11, weit nach hinten bis z = -11)
+  for (let x = -13.0; x <= w + 11.0; x += 3.2) {
+    const flankTaper = x > w ? Math.max(0.5, 1 - (x - w) / 18) : 1;
+    const r = (3.2 + rand() * 0.8) * flankTaper;
+    const hHigh = (6.8 + rand() * 2.4) * flankTaper;
+    const zPos = -7.2 - rand() * 2.4;
+    addAlpinePeak(x + (rand() - 0.5) * 0.7, zPos, r, hHigh, 0.52);
+  }
+  // West-Hauptkette (z von -9 bis h + 11, weit nach hinten bis x = -11)
+  for (let z = -9.0; z <= h + 11.0; z += 3.2) {
+    const flankTaper = z > h ? Math.max(0.5, 1 - (z - h) / 18) : 1;
+    const r = (3.2 + rand() * 0.8) * flankTaper;
+    const hHigh = (6.8 + rand() * 2.4) * flankTaper;
+    const xPos = -7.2 - rand() * 2.4;
+    addAlpinePeak(xPos, z + (rand() - 0.5) * 0.7, r, hHigh, 0.52);
+  }
+
+  // Mächtiges Nord-West-Eckmassiv im Hintergrund (doppelt so groß wie bisher 4.6)
+  addAlpinePeak(-7.8, -7.8, 4.4, 9.8, 0.48);
+  addAlpinePeak(-11.2, -5.2, 3.8, 8.6, 0.5);
+  addAlpinePeak(-5.2, -11.2, 3.8, 8.6, 0.5);
+
+  // Flankierende Felsgipfel links & rechts der Spawn-Höhle
   for (const side of [-1, 1]) {
-    const flank = makePeak(1.15, 2.55, 7, rand, 1.6, 5);
-    const offset = new THREE.Vector3(side * 1.35, -0.05, -1.25).applyAxisAngle(new THREE.Vector3(0, 1, 0), caveYaw);
-    flank.translate(caveX + offset.x, offset.y, caveZ + offset.z);
-    mountainParts.push(flank);
+    const flank = makePeak(1.3, 2.9, 7, rand, 1.9, 5);
+    const offset = new THREE.Vector3(side * 1.4, -0.08, -1.35).applyAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      caveYaw
+    );
+    const fx = caveX + offset.x;
+    const fz = caveZ + offset.z;
+    if (isOutsideBoard(fx, fz, 1.3, 1.25)) {
+      flank.translate(fx, offset.y, fz);
+      mountainParts.push(flank);
+      foothills.push({ x: fx, z: fz, r: 1.3 });
+    }
   }
 
+  // -------------------------------------------------------------------------
+  // Bäume ausschließlich am flachen Fuß der vorderen Vorgebirgs-Hügel
+  // -------------------------------------------------------------------------
   if (mountainParts.length > 0) {
+    const mergedPeaks = mergeGeometries(mountainParts, false)!;
+    const placedTrees: Array<[number, number]> = [];
+
+    for (const fh of foothills) {
+      let placedForHill = 0;
+      for (let attempt = 0; attempt < 20 && placedForHill < 3; attempt++) {
+        const a = rand() * TAU;
+        const rho = fh.r * (0.76 + rand() * 0.34);
+        const tx = fh.x + Math.cos(a) * rho;
+        const tz = fh.z + Math.sin(a) * rho;
+
+        if (distToBoard(tx, tz) < 0.3) continue;
+        if (hitsFrontClearing(tx, tz, 0.1)) continue;
+        if (placedTrees.some(([px, pz]) => Math.hypot(tx - px, tz - pz) < 0.58)) continue;
+
+        // Wahre Oberflächenhöhe prüfen: nur im flachen Fußbereich (y <= 0.35)
+        const y = surfaceY(mergedPeaks, tx, tz);
+        if (!Number.isFinite(y) || y < -0.05 || y > 0.35) continue;
+
+        const s = 0.52 + rand() * 0.38;
+        const parts = rand() < 0.72 ? makePineTree(s, rand) : makeBirchTree(s * 1.05, rand);
+        for (const p of parts) {
+          p.translate(tx, y - 0.03, tz);
+          mountainParts.push(p);
+        }
+        placedTrees.push([tx, tz]);
+        placedForHill++;
+      }
+    }
+
     const mountainMesh = new THREE.Mesh(
       mergeGeometries(mountainParts, false),
       new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.04 })
