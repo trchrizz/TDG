@@ -58,6 +58,28 @@ export interface EnemyDef {
   damage: number;
   // Status resistance (0 = fully susceptible, 1 = immune).
   statusResistance?: number;
+  // --- Tuning fields (0..1 unless noted) ---------------------------------
+  // Chance a hit from this enemy crits (melee/contact — wired later).
+  critChance: number;
+  // Damage multiplier applied when a crit lands.
+  critBoost: number;
+  // Route odds: the three chances are normalized against each other (they
+  // need not sum to 1). If all are 0 the enemy falls back to "mid".
+  chanceShort: number;
+  chanceMid: number;
+  chanceLong: number;
+  // Chance this enemy drops multiplied gold (multiplier TBD in tuning).
+  chanceGoldMulti: number;
+  // Chance this enemy spawns as an elite (stats/reward scaling TBD).
+  chanceElite: number;
+  // Chance status effects (slow / burn) are fully immune on this enemy.
+  immuneChance: number;
+  // Chance this enemy drops an item of each kind on death (0..1). Effects
+  // (shield amount, buff magnitude) TBD in tuning.
+  probItemShield: number;
+  probItemDmgBoost: number;
+  probItemAtkSpeed: number;
+  probItemGoldMulti: number;
   meshRecipe: string;
   color: [number, number, number];
 }
@@ -67,6 +89,9 @@ export interface WaveEntry {
   defId: string;
   count: number;
   spacing: number;
+  // Route this group walks. When omitted, enemies take the long route
+  // (per-enemy default weights come later via EnemyDef).
+  route?: RouteName;
 }
 
 export interface WaveDef {
@@ -86,22 +111,32 @@ export interface MapDef {
   height: number;
   // Row-major grid of tile kinds.
   tiles: number[];
-  // Waypoint tile indices (row * width + col) the enemies follow, in order.
-  // Reference path: used by the render layer for scenery placement (spawn
-  // cave, beacon, river source). Sim gameplay uses `paths` below instead.
+  // Waypoint tile indices (row * width + col), in order. Kept as an alias of
+  // `routes.mid` for legacy render helpers (spawn cave, beacon, river source).
   waypoints: number[];
-  // Alternate routes to the base, in order. Routes may share a trunk and
-  // merge back (plain-01 splits at the row-3 junction); they need not start
-  // at the same tile, but the first waypoint of each route is the spawn tile
-  // and the last is the beacon tile. When omitted, every enemy follows
-  // `waypoints`. Use mapPaths() to read this uniformly.
-  paths?: number[][];
+  // The three named routes enemies can walk. When omitted, every enemy
+  // follows `waypoints`. Use mapRoutes() to read this uniformly.
+  routes?: MapRoutes;
   startWave: WaveDef;
 }
 
-/** All enemy routes for a map, normalizing maps without `paths`. */
-export function mapPaths(map: MapDef): readonly number[][] {
-  return map.paths ?? [map.waypoints];
+// --- Routes ---------------------------------------------------------------
+// Maps may define up to three named routes (short / mid / long) from the
+// spawn cave to the beacon. Routes may share a trunk and merge back; every
+// route starts at the spawn tile and ends at the beacon tile.
+
+export const ROUTE_ORDER = ["short", "mid", "long"] as const;
+export type RouteName = (typeof ROUTE_ORDER)[number];
+
+export interface MapRoutes {
+  short: number[];
+  mid: number[];
+  long: number[];
+}
+
+/** Named routes for a map, normalizing maps without `routes`. */
+export function mapRoutes(map: MapDef): MapRoutes {
+  return map.routes ?? { short: map.waypoints, mid: map.waypoints, long: map.waypoints };
 }
 
 export const TOWER_DEFS: Record<string, TowerDef> = {
@@ -180,6 +215,18 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 20,
     speed: 2.2,
     damage: 1,
+    critChance: 0.05,
+    critBoost: 2,
+    chanceShort: 0.25,
+    chanceMid: 0.5,
+    chanceLong: 0.25,
+    chanceGoldMulti: 0.05,
+    chanceElite: 0.03,
+    immuneChance: 0,
+    probItemShield: 0,
+    probItemDmgBoost: 0.02,
+    probItemAtkSpeed: 0.02,
+    probItemGoldMulti: 0.03,
     meshRecipe: "grunt",
     color: [0.75, 0.35, 0.35],
   },
@@ -190,6 +237,18 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 12,
     speed: 4.2,
     damage: 1,
+    critChance: 0.1,
+    critBoost: 2,
+    chanceShort: 0.05,
+    chanceMid: 0.1,
+    chanceLong: 0.85,
+    chanceGoldMulti: 0.1,
+    chanceElite: 0.05,
+    immuneChance: 0.25,
+    probItemShield: 0.02,
+    probItemDmgBoost: 0.05,
+    probItemAtkSpeed: 0.05,
+    probItemGoldMulti: 0.08,
     meshRecipe: "runner",
     color: [0.85, 0.6, 0.25],
   },
@@ -201,6 +260,18 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     speed: 1.4,
     damage: 3,
     statusResistance: 0.5,
+    critChance: 0,
+    critBoost: 2,
+    chanceShort: 0.05,
+    chanceMid: 0.7,
+    chanceLong: 0.25,
+    chanceGoldMulti: 0.15,
+    chanceElite: 0.1,
+    immuneChance: 0.5,
+    probItemShield: 0.1,
+    probItemDmgBoost: 0.1,
+    probItemAtkSpeed: 0.05,
+    probItemGoldMulti: 0.15,
     meshRecipe: "tank",
     color: [0.45, 0.6, 0.4],
   },
@@ -211,10 +282,61 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 600,
     speed: 1.2,
     damage: 10,
+    critChance: 0.25,
+    critBoost: 2.5,
+    chanceShort: 0.03,
+    chanceMid: 0.91,
+    chanceLong: 0.06,
+    chanceGoldMulti: 1,
+    chanceElite: 0.5,
+    immuneChance: 0.75,
+    probItemShield: 0.5,
+    probItemDmgBoost: 0.5,
+    probItemAtkSpeed: 0.25,
+    probItemGoldMulti: 1,
     meshRecipe: "boss",
     color: [0.6, 0.25, 0.7],
   },
 };
+
+// plain-01 routes (tile index = row * 16 + col). All three share the trunk
+// (0,2) -> (3,2), split at the row-3 junction, and re-merge at (10,4) ->
+// (10,1) -> (8,1) -> (8,0) for the final approach to the beacon.
+const PLAIN01_ROUTES: MapRoutes = {
+  // 24 tiles: row 3 east to col 6, dip to row 5, cut south down col 4 to
+  // row 10, west to col 1, north into the beacon.
+  short: [2, 50, 54, 86, 84, 164, 161, 129, 128],
+  // 33 tiles: row 3 east to col 10, south to row 6, west one, south to row 8,
+  // west to col 4, then the shared merge tail.
+  mid: [2, 50, 58, 106, 105, 137, 132, 164, 161, 129, 128],
+  // 40 tiles: row 3 east to col 10, north to row 1, east along row 1 to
+  // col 14, south to row 6, west one to col 13, south to row 9, west to
+  // col 10, north to row 8, west to col 4, then the shared merge tail.
+  long: [2, 50, 58, 26, 30, 110, 109, 157, 154, 138, 132, 164, 161, 129, 128],
+};
+
+// Paint tile === 1 on every cell walked by any route (waypoints are connected
+// by axis-aligned runs, so walking each segment covers the whole road).
+function buildRouteTiles(width: number, height: number, routes: MapRoutes): number[] {
+  const tiles = new Array(width * height).fill(0);
+  for (const wps of [routes.short, routes.mid, routes.long]) {
+    for (let i = 0; i < wps.length - 1; i++) {
+      let c = wps[i] % width;
+      let r = Math.floor(wps[i] / width);
+      const tc = wps[i + 1] % width;
+      const tr = Math.floor(wps[i + 1] / width);
+      const dc = Math.sign(tc - c);
+      const dr = Math.sign(tr - r);
+      while (c !== tc || r !== tr) {
+        tiles[r * width + c] = 1;
+        c += dc;
+        r += dr;
+      }
+    }
+    tiles[wps[wps.length - 1]] = 1;
+  }
+  return tiles;
+}
 
 export const MAPS: Record<string, MapDef> = {
   "plain-01": {
@@ -222,37 +344,13 @@ export const MAPS: Record<string, MapDef> = {
     displayName: "Open Fields",
     width: 16,
     height: 12,
-    // Build a simple looping path through a 16x12 grid.
-    tiles: /* prettier-ignore */ new Array(16 * 12).fill(0).map((_, i) => {
-      const col = i % 16;
-      const row = Math.floor(i / 16);
-      // Three routes share a trunk down col 2 (rows 0-3), split at the row-3
-      // junction, and merge back before the beacon at (row 8, col 0):
-      //   short:  col 2 straight down to row 8, west to the beacon.
-      //   medium: row 3 east to col 13, col 13 south to row 8, row 8 west.
-      //   long:   row 3 east to col 14, col 14 south to row 10, row 10 west,
-      //           col 0 north into the beacon.
-      const onPath =
-        (col === 2 && row <= 8) ||
-        (row === 3 && col >= 2 && col <= 14) ||
-        (col === 13 && row >= 3 && row <= 8) ||
-        (row === 8 && col >= 0 && col <= 13) ||
-        (col === 14 && row >= 3 && row <= 10) ||
-        (row === 10 && col >= 0 && col <= 14) ||
-        (col === 0 && row >= 8 && row <= 10);
-      return onPath ? 1 : 0;
-    }),
-    // Reference path for scenery (== the medium route).
-    waypoints: [2, 50, 61, 141, 128],
-    paths: [
-      // Short — 10 tiles: trunk, straight down col 2, west to the beacon.
-      [2, 50, 130, 128],
-      // Medium — 32 tiles: trunk, row 3 east, col 13 south, row 8 west.
-      [2, 50, 61, 141, 128],
-      // Long — 38 tiles: trunk, row 3 east to col 14, col 14 south to row 10,
-      // row 10 west, col 0 north into the beacon.
-      [2, 50, 62, 174, 160, 128],
-    ],
+    // Tiles are painted from the union of the three routes below, so the road
+    // can never drift out of sync with the waypoints. Shared trunk/merge
+    // segments are simply painted once.
+    tiles: buildRouteTiles(16, 12, PLAIN01_ROUTES),
+    // Legacy render helpers read this; it aliases the mid route.
+    waypoints: PLAIN01_ROUTES.mid,
+    routes: PLAIN01_ROUTES,
     startWave: {
       groups: [
         { defId: "grunt", count: 8, spacing: 0.8 },

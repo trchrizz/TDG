@@ -3,7 +3,7 @@
 // registers every system against them. Multiple independent sims can now run
 // side by side (headless AI, tests, thumbnails).
 import { ECSWorld, type ComponentDef } from "./ecs.ts";
-import { TOWER_DEFS } from "../data/types.ts";
+import { TOWER_DEFS, type RouteName } from "../data/types.ts";
 
 export function towerStats(defId: string, tier: number) {
   const def = TOWER_DEFS[defId];
@@ -66,8 +66,8 @@ export function defineComponents(world: ECSWorld): SimComponents {
     Health: world.defineComponent<{ current: number; max: number }>("Health"),
     Enemy: world.defineComponent<{
       defId: string;
-      // Index into mapPaths(ctx.map) — which route this enemy walks.
-      pathIndex: number;
+      // Named route (map.routes) this enemy walks.
+      route: RouteName;
       waypointIndex: number;
       reward: number;
       damage: number;

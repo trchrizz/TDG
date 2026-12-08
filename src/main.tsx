@@ -11,6 +11,22 @@ import { render } from "preact";
 
 const MAP_ID = "plain-01";
 
+// Testing seed override: ?seed=42 (numeric) or ?seed=abcds / #/abcds (any
+// string, FNV-1a hashed to a uint32). Omit both to keep the fixed default
+// seed. Rerolling a seed = edit the URL and reload.
+function seedFromUrl(): { seed?: number; label?: string } {
+  let raw = new URLSearchParams(window.location.search).get("seed");
+  if (raw == null || raw === "") raw = window.location.hash.replace(/^#\/?/, "");
+  if (!raw) return {};
+  if (/^\d+$/.test(raw)) return { seed: Number(raw) >>> 0, label: raw };
+  let h = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return { seed: h >>> 0, label: raw };
+}
+
 async function init() {
   const canvas = document.createElement("canvas");
   document.getElementById("app")!.appendChild(canvas);
@@ -19,7 +35,8 @@ async function init() {
   // context are created here and injected everywhere — no singletons.
   const sim = createSim();
   const Tower = sim.comps.Tower;
-  let ctx = buildContext(MAP_ID, { gold: 200, lives: 20 });
+  const runSeed = seedFromUrl();
+  let ctx = buildContext(MAP_ID, { gold: 200, lives: 20, seed: runSeed.seed });
 
   const game = new Game(canvas);
   await game.start(MAP_ID, sim, ctx);
@@ -145,6 +162,9 @@ async function init() {
   useUI.getState().bindHandlers(handlers);
 
   render(<HUD />, document.getElementById("hud")!);
+  if (runSeed.label != null) {
+    useUI.getState().setMessage(`Seed: ${runSeed.label}`);
+  }
 
   game.camera.onHover = (e) => {
     if (!buildTile) game.setHover(e.clientX, e.clientY);
@@ -218,7 +238,7 @@ async function init() {
   function restart() {
     stopSim();
     sim.world.clear();
-    ctx = buildContext(MAP_ID, { gold: 200, lives: 20 });
+    ctx = buildContext(MAP_ID, { gold: 200, lives: 20, seed: runSeed.seed });
     game.setContext(ctx);
     bindRunCallbacks(ctx);
     lastBuildDefId = "cannon";
