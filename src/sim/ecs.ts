@@ -7,7 +7,13 @@ interface ComponentDef {
 }
 
 export class Entity {
-  constructor(private world: ECSWorld, public id: EntityId) {}
+  private world: ECSWorld;
+  public id: EntityId;
+
+  constructor(world: ECSWorld, id: EntityId) {
+    this.world = world;
+    this.id = id;
+  }
 
   add(comp: ComponentDef, value?: any): this {
     this.world.addComponent(comp, this.id, value);

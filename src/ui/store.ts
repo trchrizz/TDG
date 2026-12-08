@@ -1,8 +1,10 @@
 // Zustand store for the HUD overlay.
 import { createStore } from "zustand/vanilla";
+import type { TargetingMode } from "../data/types.ts";
 
 export type Speed = 1 | 2 | 3;
-export type TargetingMode = "first" | "strongest" | "closest" | "last";
+// Re-export so existing consumers can keep importing TargetingMode from the store.
+export type { TargetingMode };
 
 export interface HUDHandlers {
   onStartWave: () => void;

@@ -2,8 +2,7 @@
 // creates the tower entity. The UI calls these after raycasting a tile.
 import { world, Position, Tower, Movable, towerStats } from "./world.ts";
 import { getContext } from "./ctxRef.ts";
-import { TOWER_DEFS } from "../data/types.ts";
-import type { TargetingMode } from "../ui/store.ts";
+import { TOWER_DEFS, type TargetingMode } from "../data/types.ts";
 
 const TARGET_MODES: TargetingMode[] = ["first", "strongest", "closest", "last"];
 

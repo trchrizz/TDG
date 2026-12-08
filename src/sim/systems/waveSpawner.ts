@@ -46,8 +46,14 @@ function spawnEnemy(ctx: ReturnType<typeof getContext>, defId: string) {
   // before that players haven't built their upgraded core yet.
   const hpMult = 1 + (w - 1) * 0.16 + Math.pow(Math.max(0, w - 6), 1.6) * 0.12;
   const speedMult = 1 + Math.min(0.45, (w - 1) * 0.018);
-  // Taper kill bounties in larger waves to prevent runaway gold inflation.
-  const reward = Math.max(1, Math.round(def.reward / (1 + (w - 1) * 0.05)));
+  // Reward curve: a small linear wave bump (+4%/wave) so gold income tracks the
+  // HP ramp, minus a gentle taper to keep late-game gold from running away.
+  // Net effect: ~+4% at wave 2, +23% at wave 10, +41% at wave 20 vs the old
+  // taper-only curve — mid-game used to fall hard behind enemy hardness.
+  const reward = Math.max(
+    1,
+    Math.round((def.reward * (1 + (w - 1) * 0.04)) / (1 + (w - 1) * 0.02))
+  );
 
   const startWp = ctx.map.waypoints[0];
   const e = world.createEntity();

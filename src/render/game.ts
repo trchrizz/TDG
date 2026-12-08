@@ -20,8 +20,8 @@ import {
   Health,
 } from "../sim/world.ts";
 import { getContext } from "../sim/ctxRef.ts";
-import { canPlaceAt } from "../sim/build.ts";
 import { ENEMY_DEFS, TOWER_DEFS, MAPS, type EnemyDef } from "../data/types.ts";
+import { PlacementController } from "./placement.ts";
 
 export class Game {
   private scene!: Scene;
@@ -107,16 +107,9 @@ export class Game {
   private prevLives = 20;
   private flameOut = false;
 
-  // Placement indicator: tile highlight + range ring (Milestone 2 item 3).
-  private tileMesh!: THREE.Mesh;
-  private rangeRing!: THREE.Mesh;
-  private hoverCol = -1;
-  private hoverRow = -1;
-  private hoverValid = true;
-  private previewDefId: string | null = null;
-  private selectedCol = -1;
-  private selectedRow = -1;
-  private selectedRange = 0;
+  // Placement indicator: tile highlight + range ring + hover/selection state.
+  // Lives in PlacementController (Phase 2.1 extraction); created in start().
+  private placement!: PlacementController;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.camera = new CameraController(this.canvas);
@@ -300,101 +293,36 @@ export class Game {
       ...[...this.towers.values()].map((m) => m.mesh)
     );
 
-    // Tile highlight: a flat square sitting just above the ground plane.
-    this.tileMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.95, 0.06, 0.95),
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.6,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.35,
-      })
-    );
-    this.tileMesh.position.y = 0.03;
-    this.threeScene.add(this.tileMesh);
-
-    // Range ring: a soft glowing radial-gradient disc whose outer radius is
-    // scaled to the tower range.
-    this.rangeRing = new THREE.Mesh(
-      new THREE.PlaneGeometry(2, 2),
-      new THREE.MeshBasicMaterial({
-        map: this.makeRangeRingTexture(),
-        color: 0x7dd3fc,
-        transparent: true,
-        opacity: 0.85,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      })
-    );
-    this.rangeRing.rotation.x = -Math.PI / 2;
-    this.threeScene.add(this.rangeRing);
+    // Placement indicators (tile highlight, range ring, float panel pin).
+    this.placement = new PlacementController(this.threeScene, this.camera, this.canvas);
 
     this.bindResize();
   }
 
-  private makeRangeRingTexture(): THREE.CanvasTexture {
-    const size = 256;
-    const c = document.createElement("canvas");
-    c.width = c.height = size;
-    const g = c.getContext("2d")!;
-    const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    grad.addColorStop(0.0, "rgba(255,255,255,0.03)");
-    grad.addColorStop(0.78, "rgba(255,255,255,0.08)");
-    grad.addColorStop(0.92, "rgba(255,255,255,0.35)");
-    grad.addColorStop(0.965, "rgba(255,255,255,0.95)");
-    grad.addColorStop(0.99, "rgba(255,255,255,0.4)");
-    grad.addColorStop(1.0, "rgba(255,255,255,0.0)");
-    g.fillStyle = grad;
-    g.fillRect(0, 0, size, size);
-    const tex = new THREE.CanvasTexture(c);
-    tex.needsUpdate = true;
-    return tex;
-  }
-
-  // --- Placement indicator API ---
+  // --- Placement indicator API (delegates to PlacementController) ---
 
   setHover(clientX: number, clientY: number) {
-    const grid = this.camera.pickGrid(clientX, clientY);
-    if (!grid) {
-      this.hoverCol = this.hoverRow = -1;
-      this.hoverValid = true;
-      return;
-    }
-    const col = Math.floor(grid.x);
-    const row = Math.floor(grid.y);
-    this.hoverCol = col;
-    this.hoverRow = row;
-    // Always reflect buildability: green on free tiles, red on paths,
-    // stones, trees, and occupied tiles.
-    this.hoverValid = canPlaceAt(getContext(), col, row);
+    this.placement.updateHover(clientX, clientY);
   }
 
   clearHover() {
-    this.hoverCol = this.hoverRow = -1;
+    this.placement.clearHover();
   }
 
   setPlacement(defId: string | null) {
-    this.previewDefId = defId;
+    this.placement.setBuildMode(defId);
   }
 
   clearPlacement() {
-    this.previewDefId = null;
+    this.placement.clearBuildMode();
   }
 
   setSelectedTile(col: number, row: number, range: number) {
-    this.selectedCol = col;
-    this.selectedRow = row;
-    this.selectedRange = range;
+    this.placement.setSelectedTile(col, row, range);
   }
 
   clearSelected() {
-    this.selectedCol = -1;
-    this.selectedRow = -1;
-    this.selectedRange = 0;
+    this.placement.clearSelected();
   }
 
   // Smoothly rotate `yaw` toward `desired` along the shortest arc, at most
@@ -421,65 +349,6 @@ export class Game {
     el.style.setProperty("--ty", `${((-this.tmpVec.y * 0.5 + 0.5) * ch).toFixed(1)}px`);
     hud.appendChild(el);
     setTimeout(() => el.remove(), 1050);
-  }
-
-  private updatePlacementIndicators() {
-    // Tile highlight follows the hover tile.
-    if (this.hoverCol >= 0) {
-      this.tileMesh.visible = true;
-      this.tileMesh.position.set(this.hoverCol + 0.5, 0.03, this.hoverRow + 0.5);
-      const tint = this.hoverValid
-        ? new THREE.Color(0x44dd66)
-        : new THREE.Color(0xdd4433);
-      const mat = this.tileMesh.material as THREE.MeshStandardMaterial;
-      mat.color.copy(tint);
-      mat.emissive.copy(tint);
-    } else {
-      this.tileMesh.visible = false;
-    }
-
-    // Range ring: prefer the selected tower, else the tower being placed.
-    let ringVisible = false;
-    let rx = 0;
-    let rz = 0;
-    let range = 0;
-    if (this.selectedCol >= 0) {
-      ringVisible = true;
-      rx = this.selectedCol + 0.5;
-      rz = this.selectedRow + 0.5;
-      range = this.selectedRange;
-    } else if (this.previewDefId && this.hoverCol >= 0) {
-      ringVisible = true;
-      rx = this.hoverCol + 0.5;
-      rz = this.hoverRow + 0.5;
-      range = TOWER_DEFS[this.previewDefId].range;
-    }
-    this.rangeRing.visible = ringVisible;
-    if (ringVisible) {
-      this.rangeRing.position.set(rx, 0.05, rz);
-      const r = Math.max(0.5, range);
-      this.rangeRing.scale.set(r, r, r);
-    }
-
-    // Floating upgrade/sell panel: pin it above the selected tower by
-    // projecting its world position to screen space every frame, so it tracks
-    // the tower while the camera pans/zooms. (Preact toggles its content.)
-    const el = document.getElementById("floatpanel");
-    if (el && this.selectedCol >= 0) {
-      this.tmpVec
-        .set(this.selectedCol + 0.5, 1.15, this.selectedRow + 0.5)
-        .project(this.camera.camera);
-      const cw = this.canvas.clientWidth || window.innerWidth;
-      const ch = this.canvas.clientHeight || window.innerHeight;
-      const rawX = (this.tmpVec.x * 0.5 + 0.5) * cw;
-      const rawY = (-this.tmpVec.y * 0.5 + 0.5) * ch;
-      const halfW = (el.offsetWidth || 230) * 0.5 + 10;
-      const clampedX = Math.max(halfW, Math.min(cw - halfW, rawX));
-      const flipBelow = rawY < (el.offsetHeight || 190) + 56;
-      el.classList.toggle("flipped", flipBelow);
-      const yOffset = flipBelow ? "18px" : "-100%";
-      el.style.transform = `translate(${clampedX.toFixed(1)}px, ${rawY.toFixed(1)}px) translate(-50%, ${yOffset})`;
-    }
   }
 
   private bindResize() {
@@ -876,7 +745,7 @@ export class Game {
     this.hpBg.syncActive(this.activeEnemyIds);
     this.hpFg.syncActive(this.activeEnemyIds);
 
-    this.updatePlacementIndicators();
+    this.placement.update();
 
     // --- Life flame & beacon deterioration -------------------------------
     // The shrine flame IS the run's lives: it burns bright at full health,
