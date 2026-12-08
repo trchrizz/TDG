@@ -1,0 +1,117 @@
+# Refactor Plan — Layer Boundaries, game.ts Decomposition, Singleton Decoupling
+
+> **Working agreement for the local AI:** start with small, isolated boundary fixes.
+> Do NOT touch `src/render/game.ts` (993 lines) or global state until Phase 1 is fully
+> green. One extraction per task. `npx tsc --noEmit` must pass with zero errors after
+> every checkbox before moving on.
+
+Current dependency state (audited):
+- `sim/build.ts` → `ui/store.ts` (type import: `TargetingMode`) — backwards, fix in Phase 1.
+- `render/game.ts` → `sim/world.ts`, `sim/ctxRef.ts`, `sim/build.ts` — read-only coupling, fix in Phase 2/3.
+- Globals: `world` (sim/world.ts), `ctx` via `getContext()` (sim/ctxRef.ts) — Phase 3 (optional).
+
+---
+
+## Phase 1: Pure Layer Boundaries (Zero Risk — Start Here)
+
+- [x] **1.1 Move `TargetingMode` to `src/data/types.ts`** ✅
+  - Done: canonical `TargetingMode` now lives in `data/types.ts` (merged with the
+    duplicate `Targeting` union that already existed there). `ui/store.ts` re-exports
+    it; `sim/build.ts` imports from `data/types.ts` only.
+  - Extract `TargetingMode` out of `src/ui/store.ts` into `src/data/types.ts`.
+  - Update imports in `src/sim/build.ts` and `src/ui/store.ts` (store should re-export it
+    if anything else imports it from there, or update all consumers directly).
+  - Goal: `src/sim/` becomes 100% independent of `ui/` and `render/`.
+
+- [x] **1.2 Verify pure simulation isolation** ✅
+  - `npx tsc --noEmit` passes with zero errors.
+  - `grep -rnE "from ['\"][^'\"]*(ui|render)/" src/sim` returns nothing.
+  - Also required: `src/sim/ecs.ts` parameter property expanded to explicit fields
+    (Node's strip-only TS mode rejects `constructor(private ...)`).
+  - Run `npx tsc --noEmit` — must pass with zero errors.
+  - Run: `grep -rn "from '.*\(ui\|render\)/" src/sim` (and double-quote variant) —
+    must return nothing.
+  - Confirm nothing inside `src/sim/` imports from `../ui` or `../render`, not even types.
+
+- [x] **1.3 Add a headless simulation test (~40 lines)** ✅
+  - `src/sim/sim.test.ts` using `node --test` (Node ≥ 22.6 native TS stripping, zero
+    new test deps; added `@types/node` for the compile gate). Script: `npm test`.
+  - Covers: init map → place cannon → start wave → 300 ticks. Asserts enemies spawn,
+    positions stay finite, tower acquires targets, fires projectiles, and earns kill
+    gold (the only gold source in the sim, per cleanup.ts).
+  - `src/sim/` now has zero DOM/Three.js dependencies — exploit that.
+  - Write a test script (vitest or `node --test`) that:
+    1. Initializes a map (`buildContext` from `sim/context.ts`, `resetWorld` from `sim/world.ts`).
+    2. Places one tower (`placeTower` from `sim/build.ts`).
+    3. Starts a wave (`startWave`) and ticks the sim loop 300 frames.
+    4. Asserts basic invariants (e.g., no NaN positions, enemies spawned, tower fired or wave progressed).
+  - This is the automated safety net for Phases 2 and 3. Keep it runnable via `npm test`.
+
+---
+
+## Phase 2: Break Up `render/game.ts` (993 Lines → Focused Modules)
+
+> Extract ONE responsibility at a time. Test in the browser after each extraction.
+> Behavior must stay byte-for-byte identical; this is pure code movement, not redesign.
+>
+> **Prompting rule:** never ask "refactor game.ts". Ask e.g.:
+> "Extract only the hover-preview and tower-placement logic from src/render/game.ts into
+> src/render/placement.ts. Keep all existing behavior identical and update game.ts to call
+> the new module." Feed only `data/types.ts` + the 1–2 files being edited.
+
+- [x] **2.1 Extract Placement & Hover Preview → `src/render/placement.ts`** ✅
+  - Done: `PlacementController` owns hover raycasting, tile highlight, range ring,
+    build-mode def, selected-tile state, and float-panel pinning. `game.ts` keeps
+    thin delegation wrappers so `main.tsx` is untouched. game.ts: 993 → 862 lines.
+  - Note: float-panel pinning + selection state sit in placement.ts for now (they
+    share the range-ring update path); 2.2 lifts them out.
+  - Gates: tsc ✅, npm test ✅, npm run build ✅. **Browser check: pending.**
+  - Move out of `game.ts`: grid raycasting (`camera.pickGrid`), hovered tile coordinates,
+    ghost tower mesh, range circle indicator, `canPlaceAt` checks.
+  - Expose a small controller: `updateHover`, `tryPlace`, `setBuildMode`.
+
+- [ ] **2.2 Extract Selection & Diegetic Feedback → `src/render/selection.ts`**
+  - Move out of `game.ts`: selected tower/enemy state, selection highlight rings,
+    "level pop" / floating upgrade FX spawning.
+
+- [ ] **2.3 Extract ECS-to-Render Sync → `src/render/entitySync.ts`**
+  - Isolate the loop that reads world entities and updates tower InstancedMesh matrices,
+    enemy transforms, and health bars.
+  - End state: `game.ts` is a clean ~300-line lifecycle & frame-loop coordinator.
+
+- [ ] **2.4 Define a read-only `SimSnapshot` interface in `src/data/types.ts`**
+  - Describe ONLY what render/ is allowed to read: positions, rotations, HP ratios,
+    tower levels, active projectiles.
+  - `entitySync.ts` consumes this interface instead of touching world components
+    directly — prevents render code from accidentally mutating sim state.
+
+---
+
+## Phase 3: Decouple Global Singletons (Optional — Only If Needed)
+
+> Skip unless you plan to run multiple simulations simultaneously (background AI sim,
+> map preview thumbnails, parallel unit tests).
+
+- [ ] **3.1 Inject `(world, ctx)` into ECS systems**
+  - Change system signatures from `update(dt)` to `update(world, ctx, dt)`.
+  - Update `attack.ts`, `movement.ts`, `targeting.ts`, `projectile.ts`, `cleanup.ts`,
+    `waveSpawner.ts` to stop importing the global singletons.
+
+- [ ] **3.2 Instantiate in `main.tsx`**
+  - Create `world` and `ctx` inside `main.tsx`; pass them to the runner and `Game`.
+  - Remove the mutable singleton exports from `sim/world.ts` and `sim/ctxRef.ts`.
+  - Re-run the Phase 1 headless test with two independent worlds to prove isolation.
+
+---
+
+## Ongoing Guardrails
+
+- [ ] **Compile gate:** `npx tsc --noEmit` (or `npm run build`) passes with zero errors
+  after every single step. No exceptions, no batching steps.
+- [ ] **Audit map-reset / restart disposal:** `renderer.ts` and `ambient.ts` already
+  implement clean `.dispose()`. Verify `game.ts` / `scene.ts` also dispose cloned
+  geometries, InstancedMesh buffers, and procedural textures on match restart / map
+  switch so GPU memory stays flat across sessions.
+- [ ] **Keep `main.tsx` as the sole event bridge:** UI actions (`onSelectTower`,
+  `onStartWave`, `onUpgrade`) wire through callbacks in `main.tsx`. `ui/store.ts`
+  stays decoupled from Three.js.

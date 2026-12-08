@@ -4,7 +4,9 @@
 // descriptors. Adding a new tower or enemy means writing a new descriptor —
 // never touching core sim or render code.
 
-export type Targeting = "first" | "strongest" | "closest" | "last";
+// Canonical tower target-acquisition modes. Owned by data/ so sim and ui can
+// both import it without importing from each other.
+export type TargetingMode = "first" | "strongest" | "closest" | "last";
 
 export type PayloadKind = "projectile" | "beam" | "aoe";
 
@@ -29,7 +31,7 @@ export interface TowerDef {
   cost: number;
   range: number;
   cooldown: number; // seconds between shots
-  targeting: Targeting;
+  targeting: TargetingMode;
   payload: Payload;
   // Maps to a procedural mesh builder in render/meshes.ts.
   meshRecipe: string;
