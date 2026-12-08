@@ -20,7 +20,7 @@
 * **Zero External Assets (Tabletop Diorama Style):**
 * **Geometry & Materials:** Procedural kitbashing (`mergeGeometries` of Three.js primitives) with baked vertex colors sharing one `MeshStandardMaterial`; 256×256 `<canvas>` noise `bumpMap`/`roughnessMap`; `MeshPhysicalMaterial` (`clearcoat: 1.0`, `iridescence: 0.85`, **never** multi-pass `transmission`).
 * **Framing & Lighting:** Sculpted floating island slab + matching `FogExp2`; one `DirectionalLight` (tight shadow frustum over playable grid) + `HemisphereLight`.
-* **Shaders & Juice:** `InstancedMesh.setColorAt()` for hit flashes and slow/burn tints (`src/render/enemies.ts` — done); turret recoil & sinusoidal walk cycles; pooled burst particles (`src/render/vfx.ts`); stretched additive tracer bolts; river water flow shader (`src/render/river.ts`, `uTime` via `onBeforeCompile`); **pending:** pre-wave path chevrons + SDF vortex over Base Core.
+* **Shaders & Juice:** `InstancedMesh.setColorAt()` for hit flashes and slow/burn tints (`src/render/enemies.ts` — done); turret recoil & sinusoidal walk cycles; pooled burst particles (`src/render/vfx.ts`); stretched additive tracer bolts; river water flow shader (`src/render/river.ts`, `uTime` via `onBeforeCompile`); pre-wave path chevrons (`src/render/pathTelegraph.ts` — done); 16-step SDF vortex over Base Core (`src/render/vortex.ts` — done). **Milestone 3 visuals complete.**
 
 * **PC & Mobile Performance Guardrails:**
 * Static geometry merged at load; dynamic entities batched via `InstancedMesh` writing directly to `instanceMatrix.array` (zero `Matrix4` allocations in loop).
@@ -55,6 +55,5 @@
 1. **Save System (`src/save/`):** Port `driver.ts` + `saveManager.ts` from `StoragePlan.md`; serialize `ctx.rng.state` into `active_run_v1`; wire `saveRun()` after every wave and on `visibilitychange`, `clearRun()` on victory/defeat, resume flow in UI.
 2. **Audio:** Web Audio/Howler SFX pools + polyphony rate-limiting (zero audio code exists today).
 3. **Dynamic Quality:** Rolling frame-time monitor (>22 ms disables shadows/bloom) + mobile 1.5 DPR cap.
-4. **Milestone 3 Visuals:** Pre-wave path telegraphing shader (`onBeforeCompile` on path material), optional 16-step SDF vortex over Base Core.
-5. **Balance Testing:** Expand `sim.test.ts` into a headless 1,000-match deterministic balance suite (leaks/wave, gold-efficiency).
-6. **PWA, Polish & Content:** Wake Lock + auto-pause/save, `vite-plugin-pwa`, instanced floating damage/gold popups, `?debug=1` overlay, and `src/data/` expansion — today there are only **4 towers, 4 enemies, 1 map** (`plain-01`).
+4. **Balance Testing:** Expand `sim.test.ts` into a headless 1,000-match deterministic balance suite (leaks/wave, gold-efficiency).
+5. **PWA, Polish & Content:** Wake Lock + auto-pause/save, `vite-plugin-pwa`, instanced floating damage/gold popups, `?debug=1` overlay, and `src/data/` expansion — today there are only **4 towers, 4 enemies, 1 map** (`plain-01`).
