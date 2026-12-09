@@ -379,10 +379,19 @@ test("upgrade revives instantly and adds the Lv3 second guard", () => {
   assert.equal(up2.ok, true);
   assert.equal(b.get(sim.comps.Building).tier, 2);
   assert.equal(b.get(sim.comps.Building).npcIds.length, 2, "Lv3 garrison size = 2");
+  // Zwei Wächter stehen diagonal versetzt (45°-Linie durch die Tile-Mitte:
+  // hier Achse sülich → Komponenten ±0.16 in x UND y).
+  const xs: number[] = [];
+  const ys: number[] = [];
   for (const id of b.get(sim.comps.Building).npcIds) {
     const p = sim.world.getEntity(id)!.get(sim.comps.Position);
-    assert.ok(Math.abs(p.x - 6.5) < 1e-6 && Math.abs(p.y - 3.5) < 1e-6, "both guards on the blocker tile");
+    assert.ok(Math.abs(Math.abs(p.x - 6.5) - 0.16) < 1e-6, "guard diagonal offset ±0.16 in x");
+    assert.ok(Math.abs(Math.abs(p.y - 3.5) - 0.16) < 1e-6, "guard diagonal offset ±0.16 in y");
+    xs.push(p.x);
+    ys.push(p.y);
   }
+  assert.notEqual(xs[0], xs[1], "the two guards stand side by side, not stacked");
+  assert.notEqual(ys[0], ys[1], "the two guards stand side by side, not stacked");
 });
 
 test("Lv3: two enemies bind two guards; guard death rebinds; sell clears registry", () => {

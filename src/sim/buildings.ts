@@ -65,6 +65,67 @@ const OUTPOST_SLOT_OFFSETS: Array<[number, number]> = [
 ];
 
 /**
+ * Slot-Position eines Garnison-NPCs.
+ * Guard: Mitte des Blocker-Tiles — bei doppelter Garnison (Lv3) stehen die
+ * zwei Wächter diagonal versetzt entlang der 45°-Linie durch die Tile-Mitte
+ * (Richtung Achse + Senkrechte), einer Richtung Straße, einer Richtung
+ * Gebäude, damit sie nicht in der Mitte ineinander clippen. Outpost: feste
+ * Versätze um die Gebäudemitte. `null` nur falls ein Guard keinen Blocker-
+ * Tile hat (defensiv — sollte nie passieren).
+ */
+function garrisonSlotPosition(
+  world: ECSWorld,
+  ctx: GameContext,
+  c: SimComponents,
+  b: any,
+  pos: { x: number; y: number },
+  slotIndex: number,
+  excludeId?: number
+): { x: number; y: number } | null {
+  const def = BUILDING_DEFS[b.defId];
+  if (!def || !def.needsAdjacentPath) {
+    const off = OUTPOST_SLOT_OFFSETS[slotIndex % OUTPOST_SLOT_OFFSETS.length];
+    return { x: pos.x + off[0], y: pos.y + off[1] };
+  }
+  if (b.blockerTileIdx == null) return null;
+  let x = ctx.tileCenterX[b.blockerTileIdx];
+  let y = ctx.tileCenterY[b.blockerTileIdx];
+  const garrisonSize = buildingStats(b.defId, b.tier).garrisonSize;
+  if (garrisonSize < 2) return { x, y };
+  // Diagonal-Versatz: 45°-Linie durch die Tile-Mitte entlang (Achse +
+  // Senkrechte), wobei Achse = Gebäude→Blocker und Senkrechte = 90° links.
+  // Jede Komponente ±0.16 → Wächter ~0.45 auseinander, noch sauber im Tile.
+  const dx = x - pos.x;
+  const dy = y - pos.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const ax = dx / len;
+  const ay = dy / len;
+  const side = slotIndex % 2 === 0 ? -1 : 1;
+  let ox = (ax - ay) * 0.16 * side;
+  let oy = (ay + ax) * 0.16 * side;
+  // Revive-Fallback: falls ein lebender Wächter schon auf dem Zielslot steht
+  // (npcIds.length nach Tod-Filter kann denselben Slot nennen), die andere
+  // Seite wählen — niemals exakt aufeinander spawnen.
+  const occupied = (sx: number, sy: number) => {
+    for (const id of b.npcIds) {
+      if (id === excludeId) continue;
+      const npc = world.getEntity(id);
+      if (!npc || npc.has(c.Dead)) continue;
+      const p = npc.get(c.Position);
+      if (Math.abs(p.x - (x + sx)) < 0.15 && Math.abs(p.y - (y + sy)) < 0.15) return true;
+    }
+    return false;
+  };
+  if (occupied(ox, oy)) {
+    ox = -ox;
+    oy = -oy;
+  }
+  x += ox;
+  y += oy;
+  return { x, y };
+}
+
+/**
  * Spawn-Hilfe: einen Garnison-NPC für `building` erzeugen und an(hängen).
  * Genutzt von placeBuilding, upgradeBuilding (fehlende Slots) UND
  * garrisonSystem (Wellenstart-Auffüllung). Frische NPCs spawnen mit vollen
@@ -86,18 +147,11 @@ export function spawnNpcForBuilding(
   const stats = npcStats(b.defId, b.tier);
   const slotIndex = b.npcIds.length;
 
-  // Position/Heimpunkt: Guard alle auf dem Blocker-Tile (optischer Versatz
-  // kommt vom Render), Outpost um die Gebäudemitte versetzt.
-  let x = pos.x;
-  let y = pos.y;
-  if (def.needsAdjacentPath && b.blockerTileIdx != null) {
-    x = ctx.tileCenterX[b.blockerTileIdx];
-    y = ctx.tileCenterY[b.blockerTileIdx];
-  } else {
-    const off = OUTPOST_SLOT_OFFSETS[slotIndex % OUTPOST_SLOT_OFFSETS.length];
-    x += off[0];
-    y += off[1];
-  }
+  // Position/Heimpunkt: Guard auf dem Blocker-Tile (bei doppelter Garnison
+  // diagonal versetzt), Outpost um die Gebäudemitte versetzt.
+  const slot = garrisonSlotPosition(world, ctx, c, b, pos, slotIndex);
+  const x = slot ? slot.x : pos.x;
+  const y = slot ? slot.y : pos.y;
 
   const e = world.createEntity();
   e.add(Position, { x, y });
@@ -190,15 +244,28 @@ export function upgradeBuilding(
   ctx.onGoldChange(ctx.gold);
 
   // Bestehende lebende NPCs auf neue Stats: max skalieren UND full heal —
-  // sonst wirkt das Upgrade halb kaputt bei halb HP.
+  // sonst wirkt das Upgrade halb kaputt bei halb HP. Zusätzlich Slot-
+  // Umpositionierung: beim Lv3-Guard rutscht der erste Wächter von der
+  // Tile-Mitte auf den diagonalen linken Slot, damit beide nebeneinander
+  // stehen statt einer mittig / einer versetzt.
   const stats = npcStats(b.defId, b.tier);
-  for (const id of b.npcIds) {
+  const bpos = building.get(sim.comps.Position);
+  b.npcIds.forEach((id: number, i: number) => {
     const npc = sim.world.getEntity(id);
-    if (!npc || npc.has(sim.comps.Dead)) continue;
+    if (!npc || npc.has(sim.comps.Dead)) return;
     const h = npc.get(Health);
     h.max = stats.health;
     h.current = stats.health;
-  }
+    const slot = garrisonSlotPosition(sim.world, ctx, sim.comps, b, bpos, i, id);
+    if (slot) {
+      const p = npc.get(sim.comps.Position);
+      p.x = slot.x;
+      p.y = slot.y;
+      const n = npc.get(sim.comps.Npc);
+      n.homeX = slot.x;
+      n.homeY = slot.y;
+    }
+  });
 
   // Fehlende Slots sofort nachspawnen (Sofort-Revive, Barracks-Prinzip):
   // ersetzt tote NPCs und fügt beim Lv3-Guard den 2. Wächter hinzu.
