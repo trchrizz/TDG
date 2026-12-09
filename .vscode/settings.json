@@ -1,0 +1,6 @@
+{
+  // Workspace-TS (5.9.3) statt der mitgelieferten VS-Code-Version nutzen —
+  // sonst kann @types/node@26 (typesVersions "<=5.6") node:test / node:assert
+  // nicht auflösen und sim.test.ts wirft TS2591/TS2307-Fehler im Editor.
+  "typescript.tsdk": "node_modules/typescript/lib"
+}

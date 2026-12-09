@@ -23,6 +23,8 @@ export class Game {
   private threeScene!: THREE.Scene;
   public camera: CameraController;
   private particles!: FX;
+  // Id of the map the current 3D scene was built for (main-menu world switch).
+  private mapId = "";
   private bg = new THREE.Color(SKY_HORIZON); // richer twilight-azure valley atmosphere
   private simTime = 0;
   private lastFrame = 0;
@@ -48,6 +50,7 @@ export class Game {
   async start(mapId: string, sim: Sim, ctx: GameContext) {
     this.sim = sim;
     this.ctx = ctx;
+    this.mapId = MAPS[mapId] ? mapId : ctx.map.id;
     this.renderer = createRenderer(this.canvas);
     this.threeScene = new THREE.Scene();
     this.threeScene.background = this.bg;
@@ -88,6 +91,36 @@ export class Game {
   // provider closure handed to it in start().
   setContext(ctx: GameContext) {
     this.ctx = ctx;
+  }
+
+  getMapId(): string {
+    return this.mapId;
+  }
+
+  // Rebuild the 3D scene for a different map (main-menu world switch): the
+  // old scene root is disposed, the new one takes its place, FX emitters are
+  // re-attached and the camera re-focuses on the new board center.
+  loadMap(mapId: string, ctx: GameContext) {
+    this.ctx = ctx;
+    const map = MAPS[mapId] ?? ctx.map;
+    this.mapId = map.id;
+    if (this.scene) {
+      this.threeScene.remove(this.scene.root);
+      this.scene.root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else if (mat) mat.dispose();
+      });
+    }
+    this.scene = buildScene(map);
+    this.threeScene.add(this.scene.root);
+    this.scene.attachFx(this.particles);
+    this.camera.focus(map.width / 2, map.height / 2);
+    this.maxLives = Math.max(1, ctx.lives);
+    this.prevLives = this.maxLives;
+    this.flameOut = false;
   }
 
   // --- Placement/selection API (delegates to the extracted controllers) ---

@@ -1,6 +1,7 @@
 // Zustand store for the HUD overlay.
 import { createStore } from "zustand/vanilla";
 import type { TargetingMode, BuildTarget } from "../data/types.ts";
+import { MAPS } from "../data/types.ts";
 
 export type Speed = 1 | 2 | 3;
 // Re-export so existing consumers can keep importing TargetingMode from the store.
@@ -8,6 +9,8 @@ export type { TargetingMode, BuildTarget };
 
 export interface HUDHandlers {
   onStartWave: () => void;
+  onSelectWorld: (worldId: string) => void;
+  onStartGame: () => void;
   onSelectBuildTower: (defId: string) => void;
   onSelectBuildBuilding: (defId: string) => void;
   onConfirmBuild: () => void;
@@ -53,7 +56,49 @@ export interface BuildMenuState {
   target: BuildTarget;
 }
 
+// Seed info for the main menu: parsed from ?seed= (or the #/ hash fallback).
+export interface SeedInfo {
+  // Display string ("default" when nothing was passed in the URL).
+  value: string;
+  source: "url" | "default";
+  // Resolved uint32 seed handed to buildContext (undefined = engine default).
+  seed?: number;
+}
+
+// Testing seed override: ?seed=42 (numeric) or ?seed=abcds / #/abcds (any
+// string, FNV-1a hashed to a uint32). Omit both to keep the fixed default
+// seed. Rerolling a seed = edit the URL and reload.
+export function parseSeedInfo(): SeedInfo {
+  let raw = new URLSearchParams(window.location.search).get("seed");
+  if (raw == null || raw === "") raw = window.location.hash.replace(/^#\/?/, "");
+  if (!raw) return { value: "default", source: "default" };
+  if (/^\d+$/.test(raw)) {
+    return { value: raw, source: "url", seed: Number(raw) >>> 0 };
+  }
+  let h = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return { value: raw, source: "url", seed: h >>> 0 };
+}
+
+// Placeholder for the save system in src/save/ (active_run_v1). null = no
+// save game yet; the menu shows the "No saved game" box instead.
+export interface SavedRun {
+  mapId: string;
+  seed: number;
+  waveIndex: number;
+  gold: number;
+  lives: number;
+}
+
 export interface UIState {
+  // Main menu.
+  menuOpen: boolean;
+  selectedWorldId: string;
+  seedInfo: SeedInfo;
+  savedRun: SavedRun | null;
   // Run stats.
   gold: number;
   lives: number;
@@ -78,6 +123,8 @@ export interface UIState {
   setMessage: (m: string) => void;
   // Actions.
   startWave: () => void;
+  selectWorld: (worldId: string) => void;
+  startGame: () => void;
   selectBuildTower: (defId: string) => void;
   selectBuildBuilding: (defId: string) => void;
   confirmBuild: () => void;
@@ -95,6 +142,8 @@ let msgTimer: ReturnType<typeof setTimeout> | null = null;
 
 const noopHandlers: HUDHandlers = {
   onStartWave: () => {},
+  onSelectWorld: () => {},
+  onStartGame: () => {},
   onSelectBuildTower: () => {},
   onSelectBuildBuilding: () => {},
   onConfirmBuild: () => {},
@@ -110,6 +159,10 @@ const noopHandlers: HUDHandlers = {
 };
 
 export const useUI = createStore<UIState>((set, get) => ({
+  menuOpen: true,
+  selectedWorldId: Object.keys(MAPS)[0],
+  seedInfo: typeof window !== "undefined" ? parseSeedInfo() : { value: "default", source: "default" },
+  savedRun: null,
   gold: 200,
   lives: 20,
   waveIndex: 0,
@@ -146,6 +199,15 @@ export const useUI = createStore<UIState>((set, get) => ({
   },
 
   startWave: () => get().handlers.onStartWave(),
+  selectWorld: (worldId) => {
+    if (!MAPS[worldId]) return;
+    set({ selectedWorldId: worldId });
+    get().handlers.onSelectWorld(worldId);
+  },
+  startGame: () => {
+    set({ menuOpen: false });
+    get().handlers.onStartGame();
+  },
   selectBuildTower: (defId) => get().handlers.onSelectBuildTower(defId),
   selectBuildBuilding: (defId) => get().handlers.onSelectBuildBuilding(defId),
   confirmBuild: () => get().handlers.onConfirmBuild(),

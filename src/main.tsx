@@ -12,27 +12,9 @@ import {
 import { buildingStats, npcStats } from "./sim/world.ts";
 import { Game } from "./render/game.ts";
 import { TOWER_DEFS, BUILDING_DEFS } from "./data/types.ts";
-import { useUI, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
+import { useUI, parseSeedInfo, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
 import { HUD } from "./ui/hud.tsx";
 import { render } from "preact";
-
-const MAP_ID = "plain-01";
-
-// Testing seed override: ?seed=42 (numeric) or ?seed=abcds / #/abcds (any
-// string, FNV-1a hashed to a uint32). Omit both to keep the fixed default
-// seed. Rerolling a seed = edit the URL and reload.
-function seedFromUrl(): { seed?: number; label?: string } {
-  let raw = new URLSearchParams(window.location.search).get("seed");
-  if (raw == null || raw === "") raw = window.location.hash.replace(/^#\/?/, "");
-  if (!raw) return {};
-  if (/^\d+$/.test(raw)) return { seed: Number(raw) >>> 0, label: raw };
-  let h = 0x811c9dc5;
-  for (let i = 0; i < raw.length; i++) {
-    h ^= raw.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return { seed: h >>> 0, label: raw };
-}
 
 async function init() {
   const canvas = document.createElement("canvas");
@@ -42,11 +24,17 @@ async function init() {
   // context are created here and injected everywhere — no singletons.
   const sim = createSim();
   const Tower = sim.comps.Tower;
-  const runSeed = seedFromUrl();
-  let ctx = buildContext(MAP_ID, { gold: 200, lives: 20, seed: runSeed.seed });
+  // Seed comes from the store (single parse of ?seed= / #/ hash) so the main
+  // menu display and the run always agree.
+  const runSeed = parseSeedInfo();
+  let ctx = buildContext(useUI.getState().selectedWorldId, {
+    gold: 200,
+    lives: 20,
+    seed: runSeed.seed,
+  });
 
   const game = new Game(canvas);
-  await game.start(MAP_ID, sim, ctx);
+  await game.start(ctx.map.id, sim, ctx);
 
   let selected: any = null;
   let selectedTile: { col: number; row: number } | null = null;
@@ -75,6 +63,22 @@ async function init() {
     useUI.getState().setSelected(null);
     useUI.getState().setSelectedBuilding(null);
     useUI.getState().setBuildMenu(null);
+  }
+
+  // (Re)build the run for the given world + seed and (re)start the loop.
+  // Used by the main menu (world switch / Start Game) and by restart().
+  function startRunWithWorld(worldId: string) {
+    stopSim();
+    sim.world.clear();
+    ctx = buildContext(worldId, { gold: 200, lives: 20, seed: runSeed.seed });
+    if (ctx.map.id !== game.getMapId()) game.loadMap(ctx.map.id, ctx);
+    else game.setContext(ctx);
+    bindRunCallbacks(ctx);
+    lastBuildDefId = "cannon";
+    closeAllPopovers();
+    useUI.getState().setMessage("");
+    useUI.getState().setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, false);
+    startSim(sim, ctx, () => game.renderFrame());
   }
 
   const handlers: HUDHandlers = {
@@ -128,6 +132,8 @@ async function init() {
       useUI.getState().setMessage("");
     },
     onSpeed: (s) => setSpeed(s),
+    onSelectWorld: (worldId) => startRunWithWorld(worldId),
+    onStartGame: () => startRunWithWorld(useUI.getState().selectedWorldId),
     onRestart: restart,
     onUpgrade: () => {
       if (selected) {
@@ -244,8 +250,8 @@ async function init() {
   useUI.getState().bindHandlers(handlers);
 
   render(<HUD />, document.getElementById("hud")!);
-  if (runSeed.label != null) {
-    useUI.getState().setMessage(`Seed: ${runSeed.label}`);
+  if (runSeed.source === "url") {
+    useUI.getState().setMessage(`Seed: ${runSeed.value}`);
   }
 
   game.camera.onHover = (e) => {
@@ -347,16 +353,7 @@ async function init() {
   };
 
   function restart() {
-    stopSim();
-    sim.world.clear();
-    ctx = buildContext(MAP_ID, { gold: 200, lives: 20, seed: runSeed.seed });
-    game.setContext(ctx);
-    bindRunCallbacks(ctx);
-    lastBuildDefId = "cannon";
-    closeAllPopovers();
-    useUI.getState().setMessage("");
-    useUI.getState().setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, false);
-    startSim(sim, ctx, () => game.renderFrame());
+    startRunWithWorld(useUI.getState().selectedWorldId);
   }
 
   startSim(sim, ctx, () => game.renderFrame());
