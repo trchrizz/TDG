@@ -1,463 +1,558 @@
-// Procedural tower silhouettes.
+// Procedural tower silhouettes, second generation.
 //
-// Each tower def has a `meshRecipe` ("cannon", "sniper", "bomber", "frost").
-// We build one shared BufferGeometry per recipe from Three.js primitives and
-// merge them with mergeGeometries(), so all towers of a type share a single
-// InstancedMesh. Two color channels combine at shading time:
-//   - per-instance color (setColorAt): the tower def's faction tint,
-//   - per-vertex color (baked here): stone/metal/trim detail.
-// They multiply in the shader, so every recipe can read as a multi-material
-// kitbash (stone base + tinted turret + dark metal bands) in ONE draw call.
+// Every tower is built from up to FOUR layers, each one InstancedMesh:
+//   base    static masonry (never turns), standard material
+//   turret  the part that aims (yaw). For the frost spire it spins + bobs.
+//   barrel  slides back along its axis on recoil (cannon, sniper, bomber)
+//   lit     UNLIT glowing parts (gems, orbs, fuses) with HDR vertex colors;
+//           game.ts pulses them through the instance color
+// plus tier attachments (buildTierMesh) that ride on the turret: Lv2 gold,
+// Lv3 radiant platinum.
+//
+// All palettes are baked into vertex colors, so game.ts only multiplies by a
+// near-white tint. +Z is the firing direction, origin is the tile centre.
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { colorizeGeometry, hash3 } from "./mountains.ts";
 
-const MAT_PI = Math.PI;
+const PI = Math.PI;
+const TAU = PI * 2;
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
-// Deterministic per-geometry PRNG for face-level color jitter.
-function makeRand(seed: number) {
-  let s = seed;
-  return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
-}
+type G = THREE.BufferGeometry;
+type ColorFn = (x: number, y: number, z: number) => THREE.Color;
 
-// Convert to non-indexed and bake a flat vertex color. With `jitter > 0` each
-// triangle gets a slight brightness variation, which reads as hand-crafted
-// stonework once the material uses flatShading.
-function part(
-  g: THREE.BufferGeometry,
-  colorHex: number,
-  jitter = 0,
-  seed = 1234
-): THREE.BufferGeometry {
-  const gg = g.toNonIndexed();
-  const count = gg.attributes.position.count;
-  const colors = new Float32Array(count * 3);
-  const c = new THREE.Color(colorHex);
-  const rand = makeRand(seed);
-  for (let f = 0; f < count; f += 3) {
-    const k = jitter > 0 ? 1 + (rand() - 0.5) * jitter : 1;
-    for (let v = 0; v < 3; v++) {
-      colors[(f + v) * 3 + 0] = c.r * k;
-      colors[(f + v) * 3 + 1] = c.g * k;
-      colors[(f + v) * 3 + 2] = c.b * k;
-    }
+const colorCache = new Map<number, THREE.Color>();
+const C = (hex: number): THREE.Color => {
+  let c = colorCache.get(hex);
+  if (!c) {
+    c = new THREE.Color(hex);
+    colorCache.set(hex, c);
   }
-  gg.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  return gg;
+  return c;
+};
+
+// --- painting ---------------------------------------------------------------
+
+function paint(g: G, color: number | ColorFn, jitter = 0.08): G {
+  const fn: ColorFn = typeof color === "number" ? ((c) => () => c)(C(color)) : color;
+  return colorizeGeometry(g, fn, jitter);
 }
 
-// Cylinder primitive shorthand: (rTop, rBottom, height, radialSegments).
-function cyl(rTop: number, rBottom: number, height: number, seg = 8): THREE.BufferGeometry {
-  return new THREE.CylinderGeometry(rTop, rBottom, height, seg);
+// HDR glow color (values > 1 bloom and survive tone mapping as "hot")
+function glowPaint(g: G, hex: number, k = 1.8): G {
+  const c = C(hex).clone().multiplyScalar(k);
+  return colorizeGeometry(g, () => c, 0);
 }
 
-// Barrel/cannon parts: cylinder along +Y rotated so it points along +Z.
-// `lift` tilts the muzzle upward (radians) for a siege-mortar look.
-function tube(rBack: number, rFront: number, length: number, lift = 0, seg = 8): THREE.BufferGeometry {
-  const g = cyl(rFront, rBack, length, seg);
-  g.rotateX(MAT_PI / 2 - lift);
+const MOSS = C(0x58804c);
+function stone(yMax: number, mossy = 0.7, lo = 0x7f858f, hi = 0xb8bdc6): ColorFn {
+  const cl = C(lo), ch = C(hi);
+  const out = new THREE.Color();
+  return (x, y, z) => {
+    out.lerpColors(cl, ch, clamp01(y / yMax));
+    out.multiplyScalar(0.92 + hash3(x * 5, y * 5, z * 5) * 0.16);
+    const m = (clamp01(1 - y / 0.2) * 0.55 + (hash3(x * 3, y * 4, z * 3) > 0.9 ? 0.25 : 0)) * mossy;
+    out.lerp(MOSS, clamp01(m) * 0.7);
+    return out;
+  };
+}
+
+function gradient(yLo: number, yHi: number, lo: number, hi: number): ColorFn {
+  const cl = C(lo), ch = C(hi);
+  const out = new THREE.Color();
+  return (_x, y) => out.lerpColors(cl, ch, clamp01((y - yLo) / (yHi - yLo)));
+}
+
+// --- primitives ---------------------------------------------------------------
+
+const T = <P extends G>(g: P, x = 0, y = 0, z = 0): P => (g.translate(x, y, z), g);
+const cyl = (rt: number, rb: number, h: number, seg = 8, hs = 1) => new THREE.CylinderGeometry(rt, rb, h, seg, hs);
+const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
+const sph = (r: number, w = 8, h = 6) => new THREE.SphereGeometry(r, w, h);
+const cone = (r: number, h: number, seg = 5) => new THREE.ConeGeometry(r, h, seg);
+const octa = (r: number, sx = 1, sy = 1, sz = 1) => {
+  const g = new THREE.OctahedronGeometry(r);
+  g.scale(sx, sy, sz);
+  return g;
+};
+// Hexagonal crystal prism with a pointed tip, base at y = 0, then tilted + placed.
+function shard(r: number, h: number, tip: number, tiltZ = 0, tiltY = 0, x = 0, y = 0, z = 0, seg = 6): G {
+  const body = new THREE.CylinderGeometry(r * 0.8, r, h, seg);
+  body.translate(0, h / 2, 0);
+  const top = new THREE.ConeGeometry(r * 0.8, tip, seg);
+  top.translate(0, h + tip / 2, 0);
+  const g = mergeGeometries([body, top], false)!;
+  g.rotateZ(tiltZ);
+  g.rotateY(tiltY);
+  g.translate(x, y, z);
   return g;
 }
 
-// Small sphere rivet/bollard.
-function rivet(r = 0.03): THREE.BufferGeometry {
-  return new THREE.SphereGeometry(r, 6, 4);
+// flat ring lying in XZ
+const ringY = (r: number, t: number, seg = 14) => {
+  const g = new THREE.TorusGeometry(r, t, 5, seg);
+  g.rotateX(PI / 2);
+  return g;
+};
+
+// tube along +Z (front radius first), optionally lifted
+function tube(rBack: number, rFront: number, len: number, lift = 0, seg = 8): G {
+  const g = cyl(rFront, rBack, len, seg);
+  g.rotateX(PI / 2 - lift);
+  return g;
+}
+const axisOf = (lift: number): [number, number, number] => [0, Math.sin(lift), Math.cos(lift)];
+function alongAxis(g: G, pivot: [number, number, number], lift: number, dist: number): G {
+  const a = axisOf(lift);
+  return T(g, pivot[0] + a[0] * dist, pivot[1] + a[1] * dist, pivot[2] + a[2] * dist);
+}
+const barrelTube = (rB: number, rF: number, len: number, lift: number, seg: number, pivot: [number, number, number], dist: number) =>
+  alongAxis(tube(rB, rF, len, lift, seg), pivot, lift, dist);
+const barrelRing = (r: number, t: number, lift: number, pivot: [number, number, number], dist: number, seg = 12) => {
+  const g = new THREE.TorusGeometry(r, t, 5, seg);
+  g.rotateX(-lift);
+  return alongAxis(g, pivot, lift, dist);
+};
+const barrelDisc = (r: number, lift: number, pivot: [number, number, number], dist: number) => {
+  const g = new THREE.CircleGeometry(r, 10);
+  g.rotateX(-lift);
+  return alongAxis(g, pivot, lift, dist);
+};
+
+// --- palette ---------------------------------------------------------------------
+
+const K = {
+  iron: 0x3a3f4a, ironLt: 0x5b6270, ironDk: 0x23262d,
+  wood: 0x6b4a2e, wood2: 0x8a6238,
+  bronze: 0xb0743a, bronzeLt: 0xc8894a, brass: 0xd9a64a,
+  blue: 0x3b6fd6, red: 0xb8323a, redDk: 0x7c1f27,
+  sandLo: 0xb39a68, sandHi: 0xd9c38e, sandBag: 0xcdb98a, hoop: 0x4a4438,
+  ice: 0xcfeeff, iceMid: 0x7ec8f2, iceDeep: 0x3b86d6, snow: 0xf3f9ff,
+  gold: 0xffcf5e, goldLo: 0xc9922e, plat: 0xe9edf5, platDim: 0xaab2c0, core: 0xffe9b0,
+};
+
+export interface Layers {
+  base: G[];
+  turret: G[];
+  barrel: G[];
+  lit: G[];
 }
 
-function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  return mergeGeometries(parts, false)!;
-}
+const mk = (): Layers => ({ base: [], turret: [], barrel: [], lit: [] });
+const merge = (parts: G[]): G | null => (parts.length ? mergeGeometries(parts, false) : null);
 
-// --- Shared sub-assemblies -------------------------------------------------
+// ================================ CANNON ======================================
+// Round bastion tower with merlons and a little door, carriage-mounted bronze
+// gun with brass bands and a bell muzzle, cannonball pyramid, powder barrel.
+function cannon(): Layers {
+  const L = mk();
+  const lift = 0.06;
+  const pivot: [number, number, number] = [0, 0.76, 0];
 
-// Two-step stone plinth; returns the two painted parts.
-function plinth(rTop: number, _rMid: number, rBot: number, seg: number, seed: number) {
-  const step1 = cyl(rTop + 0.08, rBot, 0.09, seg);
-  step1.translate(0, 0.045, 0);
-  const step2 = cyl(rTop, rTop + 0.06, 0.11, seg);
-  step2.translate(0, 0.145, 0);
-  return [
-    part(step1, 0x8d939e, 0.16, seed),
-    part(step2, 0xc3c8d0, 0.12, seed + 7),
-  ];
-}
-
-export function buildTowerMesh(recipe: string): THREE.BufferGeometry {
-  switch (recipe) {
-    case "cannon": {
-      // Heavy octagonal fortress gun: stone plinth, drum turret with a dark
-      // reinforcement band, cap ring, thick barrel with muzzle collar and
-      // rivets around the drum. Tint shows through the turret + barrel.
-      const parts = plinth(0.40, 0.48, 0.54, 8, 11);
-
-      const band = cyl(0.335, 0.335, 0.05, 8);
-      band.translate(0, 0.245, 0);
-      parts.push(part(band, 0x3c424e, 0.1, 21));
-
-      const drum = cyl(0.26, 0.32, 0.26, 8);
-      drum.translate(0, 0.39, 0);
-      parts.push(part(drum, 0xffffff));
-
-      const cap = cyl(0.19, 0.27, 0.09, 8);
-      cap.translate(0, 0.555, 0);
-      parts.push(part(cap, 0xe4e8ee, 0.08, 31));
-
-      const barrel = tube(0.135, 0.09, 0.62, 0.06);
-      barrel.translate(0, 0.42, 0.42);
-      parts.push(part(barrel, 0xf2f4f8, 0.06, 41));
-
-      const muzzle = tube(0.115, 0.115, 0.09);
-      muzzle.translate(0, 0.439, 0.70);
-      parts.push(part(muzzle, 0x3c424e, 0.08, 51));
-
-      const breech = new THREE.SphereGeometry(0.13, 8, 6);
-      breech.translate(0, 0.42, 0.10);
-      parts.push(part(breech, 0xd7dce4, 0.08, 61));
-
-      // Rivet ring around the drum.
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * MAT_PI * 2 + 0.26;
-        const r = rivet(0.028);
-        r.translate(Math.cos(a) * 0.30, 0.36, Math.sin(a) * 0.30);
-        parts.push(part(r, 0xeef1f6, 0, 71));
-      }
-      return merge(parts);
-    }
-
-    case "sniper": {
-      // Elegant hexagonal precision spire: tall tinted column, dark collar,
-      // angular head with scope + antenna, very long thin barrel with muzzle
-      // brake. Silhouette reads "long range" from any camera angle.
-      const parts = plinth(0.26, 0.32, 0.40, 6, 13);
-
-      const column = cyl(0.12, 0.20, 0.40, 6);
-      column.translate(0, 0.40, 0);
-      parts.push(part(column, 0xffffff));
-
-      const collar = cyl(0.165, 0.165, 0.045, 6);
-      collar.translate(0, 0.615, 0);
-      parts.push(part(collar, 0x3c424e, 0.1, 23));
-
-      const head = new THREE.BoxGeometry(0.20, 0.15, 0.32);
-      head.translate(0, 0.71, 0.02);
-      parts.push(part(head, 0xeef1f6, 0.06, 33));
-
-      const barrel = tube(0.045, 0.032, 0.85);
-      barrel.translate(0, 0.71, 0.55);
-      parts.push(part(barrel, 0xdfe3e9, 0.05, 43));
-
-      const brake = tube(0.062, 0.062, 0.09);
-      brake.translate(0, 0.71, 0.93);
-      parts.push(part(brake, 0x3c424e, 0.08, 53));
-
-      // Scope with a bright "lens" cap.
-      const scope = new THREE.BoxGeometry(0.05, 0.055, 0.17);
-      scope.translate(0, 0.815, 0.06);
-      parts.push(part(scope, 0x3c424e, 0.05, 63));
-      const lens = tube(0.022, 0.022, 0.02);
-      lens.translate(0, 0.815, 0.15);
-      parts.push(part(lens, 0x9fd8ff, 0, 73));
-
-      // Antenna spike off the back of the head.
-      const antenna = new THREE.ConeGeometry(0.016, 0.24, 4);
-      antenna.rotateX(-0.35);
-      antenna.translate(0, 0.90, -0.11);
-      parts.push(part(antenna, 0x4a5160, 0, 83));
-
-      // Buttress fins bracing the column.
-      for (let i = 0; i < 3; i++) {
-        const a = (i / 3) * MAT_PI * 2 + MAT_PI / 6;
-        const fin = new THREE.BoxGeometry(0.035, 0.16, 0.10);
-        fin.rotateY(-a);
-        fin.rotateX(0.35);
-        fin.translate(Math.cos(a) * 0.17, 0.27, Math.sin(a) * 0.17);
-        parts.push(part(fin, 0xb9bfc9, 0.08, 93));
-      }
-      return merge(parts);
-    }
-
-    case "bomber": {
-      // Dwarved siege mortar: wide sandstone base with a low rim wall, ribbed
-      // dome, stubby upward-tilted barrel. Reads heavy and explosive.
-      const parts = plinth(0.44, 0.47, 0.52, 12, 17);
-
-      const rim = cyl(0.45, 0.47, 0.14, 12);
-      rim.translate(0, 0.24, 0);
-      parts.push(part(rim, 0xb7a98a, 0.14, 27));
-
-      const dome = new THREE.SphereGeometry(0.29, 12, 8, 0, MAT_PI * 2, 0, MAT_PI / 2);
-      dome.translate(0, 0.30, 0);
-      parts.push(part(dome, 0xffffff));
-
-      // Iron ribs hugging the dome.
-      const rib1 = new THREE.TorusGeometry(0.255, 0.026, 6, 14);
-      rib1.rotateX(MAT_PI / 2);
-      rib1.translate(0, 0.38, 0);
-      parts.push(part(rib1, 0x4a4438, 0.08, 37));
-      const rib2 = new THREE.TorusGeometry(0.155, 0.022, 6, 12);
-      rib2.rotateX(MAT_PI / 2);
-      rib2.translate(0, 0.52, 0);
-      parts.push(part(rib2, 0x4a4438, 0.08, 47));
-
-      // Upward-tilted stubby mortar barrel.
-      const barrel = tube(0.185, 0.135, 0.44, 0.5, 10);
-      barrel.translate(0, 0.44, 0.30);
-      parts.push(part(barrel, 0xe9ebef, 0.06, 57));
-
-      const muzzle = tube(0.155, 0.155, 0.08, 0.5, 10);
-      muzzle.translate(0, 0.545, 0.51);
-      parts.push(part(muzzle, 0x4a4438, 0.08, 67));
-
-      // Rivet ring around the dome base.
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * MAT_PI * 2;
-        const r = rivet(0.026);
-        r.translate(Math.cos(a) * 0.30, 0.335, Math.sin(a) * 0.30);
-        parts.push(part(r, 0xf0eee6, 0, 77));
-      }
-      return merge(parts);
-    }
-
-    case "frost": {
-      // Frozen spire: hex twin-tier base ringed with mini pillars, a tall
-      // central crystal flanked by two tilted shards, and a tilted halo ring.
-      // Vertex colors stay near-white so the iridescent crystal material +
-      // instance tint drive the look.
-      const parts = plinth(0.26, 0.32, 0.40, 6, 19);
-
-      // Mini pillars around the rim.
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * MAT_PI * 2;
-        const p = cyl(0.028, 0.048, 0.17, 4);
-        p.translate(Math.cos(a) * 0.33, 0.28, Math.sin(a) * 0.33);
-        parts.push(part(p, 0xd9edf8, 0.08, 87 + i));
-        const tip = new THREE.OctahedronGeometry(0.045);
-        tip.scale(1, 1.6, 1);
-        tip.translate(Math.cos(a) * 0.33, 0.40, Math.sin(a) * 0.33);
-        parts.push(part(tip, 0xeaf7ff, 0, 101 + i));
-      }
-
-      // Central crystal spire.
-      const spire = new THREE.OctahedronGeometry(0.23);
-      spire.scale(0.9, 1.85, 0.9);
-      spire.translate(0, 0.62, 0);
-      parts.push(part(spire, 0xffffff));
-
-      // Two flanking shards, tilted outward.
-      const shardL = new THREE.OctahedronGeometry(0.10);
-      shardL.scale(1, 1.7, 1);
-      shardL.rotateZ(0.45);
-      shardL.translate(-0.185, 0.42, 0.06);
-      parts.push(part(shardL, 0xd6efff, 0, 121));
-      const shardR = new THREE.OctahedronGeometry(0.085);
-      shardR.scale(1, 1.6, 1);
-      shardR.rotateZ(-0.5);
-      shardR.translate(0.17, 0.38, -0.08);
-      parts.push(part(shardR, 0xd6efff, 0, 131));
-
-      // Tilted halo ring floating around the spire.
-      const halo = new THREE.TorusGeometry(0.21, 0.016, 6, 20);
-      halo.rotateX(MAT_PI / 2 - 0.35);
-      halo.translate(0, 0.66, 0);
-      parts.push(part(halo, 0xbfe9ff, 0, 141));
-
-      return merge(parts);
-    }
-
-    default: {
-      // Fallback: a plain box so an unknown recipe still renders.
-      const g = new THREE.BoxGeometry(0.65, 0.65, 0.65);
-      g.translate(0, 0.325, 0);
-      return part(g, 0xffffff);
-    }
+  // base
+  L.base.push(paint(T(cyl(0.52, 0.54, 0.08, 8), 0, 0.04), stone(0.7, 1), 0.1));
+  L.base.push(paint(T(cyl(0.47, 0.5, 0.08, 8), 0, 0.12), stone(0.7, 1), 0.1));
+  L.base.push(paint(T(cyl(0.4, 0.46, 0.34, 8, 5), 0, 0.33), stone(0.6, 0.8), 0.11));
+  L.base.push(paint(T(cyl(0.47, 0.41, 0.07, 8), 0, 0.535), 0xb8bdc6, 0.08));
+  L.base.push(paint(T(cyl(0.44, 0.44, 0.04, 8), 0, 0.585), 0x6b7079, 0.06));
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * TAU + PI / 8;
+    const m = box(0.15, 0.12, 0.09);
+    m.rotateY(a);
+    m.translate(Math.sin(a) * 0.435, 0.665, Math.cos(a) * 0.435);
+    L.base.push(paint(m, stone(0.9, 0.2), 0.1));
   }
+  L.base.push(paint(T(box(0.15, 0.17, 0.05), 0, 0.27, 0.408), 0x07080b, 0)); // door
+  for (const s of [-1, 1]) L.base.push(paint(T(box(0.04, 0.19, 0.06), s * 0.095, 0.27, 0.41), 0xb8bdc6, 0.06));
+  L.base.push(paint(T(box(0.22, 0.04, 0.06), 0, 0.375, 0.41), 0xb8bdc6, 0.06));
+  for (const [x, z] of [[-0.36, -0.28], [-0.25, -0.28], [-0.305, -0.37]]) L.base.push(paint(T(sph(0.055), x, 0.055, z), K.iron, 0.08));
+  L.base.push(paint(T(sph(0.055), -0.305, 0.13, -0.31), K.iron, 0.08));
+  L.base.push(paint(T(cyl(0.06, 0.06, 0.14, 8), 0.3, 0.07, -0.36), K.wood, 0.1));
+  for (const y of [0.04, 0.1]) L.base.push(paint(T(cyl(0.064, 0.064, 0.02, 8), 0.3, y, -0.36), K.iron, 0.05));
+
+  // turret: swivel plate, wooden carriage, wheels, trunnions, banner
+  L.turret.push(paint(T(cyl(0.3, 0.32, 0.04, 10), 0, 0.625), K.iron, 0.06));
+  for (const s of [-1, 1]) {
+    L.turret.push(paint(T(box(0.06, 0.16, 0.52), s * 0.13, 0.725, -0.02), K.wood, 0.1));
+    const wheel = cyl(0.1, 0.1, 0.045, 8);
+    wheel.rotateZ(PI / 2);
+    L.turret.push(paint(T(wheel, s * 0.25, 0.69, -0.08), K.wood2, 0.1));
+    L.turret.push(paint(T(sph(0.03), s * 0.275, 0.69, -0.08), K.iron, 0.05));
+    L.turret.push(paint(T(sph(0.03), s * 0.17, 0.76, 0.05), K.brass, 0.05));
+    for (const [y, z] of [[0.74, -0.18], [0.7, 0.1]]) L.turret.push(paint(T(sph(0.015, 6, 4), s * 0.165, y, z), K.brass, 0));
+  }
+  L.turret.push(paint(T(box(0.32, 0.05, 0.06), 0, 0.7, -0.2), K.wood2, 0.1));
+  const axle = cyl(0.022, 0.022, 0.52, 6);
+  axle.rotateZ(PI / 2);
+  L.turret.push(paint(T(axle, 0, 0.69, -0.08), K.iron, 0.05));
+  const spike = box(0.04, 0.04, 0.3);
+  spike.rotateX(0.5);
+  L.turret.push(paint(T(spike, 0, 0.68, -0.34), K.wood, 0.1));
+  L.turret.push(paint(T(cyl(0.01, 0.01, 0.4, 4), -0.2, 0.9, -0.2), K.wood, 0));
+  L.turret.push(paint(T(box(0.18, 0.11, 0.01), -0.11, 1.0, -0.2), K.blue, 0.1));
+  L.turret.push(paint(T(box(0.18, 0.025, 0.012), -0.11, 0.958, -0.2), 0xf0f4ff, 0));
+
+  // barrel (recoils)
+  L.barrel.push(paint(barrelTube(0.125, 0.082, 0.66, lift, 10, pivot, 0.2), K.bronze, 0.07));
+  L.barrel.push(paint(alongAxis(sph(0.135, 10, 8), pivot, lift, -0.1), 0x8d5a2c, 0.07));
+  L.barrel.push(paint(barrelTube(0.04, 0.04, 0.1, lift, 6, pivot, -0.2), K.bronze, 0.07));
+  L.barrel.push(paint(alongAxis(sph(0.055, 8, 6), pivot, lift, -0.29), K.bronze, 0.07));
+  for (const [d, r] of [[-0.02, 0.143], [0.17, 0.123], [0.33, 0.108]]) L.barrel.push(paint(barrelRing(r, 0.02, lift, pivot, d), K.brass, 0.05));
+  L.barrel.push(paint(barrelTube(0.092, 0.115, 0.1, lift, 10, pivot, 0.54), K.bronzeLt, 0.06));
+  L.barrel.push(paint(barrelDisc(0.07, lift, pivot, 0.592), 0x15171c, 0));
+
+  // lit: faction gems on the carriage
+  for (const s of [-1, 1]) L.lit.push(glowPaint(T(sph(0.03, 6, 4), s * 0.13, 0.82, -0.2), 0x4aa3ff, 1.8));
+  return L;
 }
 
-// --- Upgrade-tier attachments -------------------------------------------
+// ================================ SNIPER ======================================
+// Runic stone pylon with a spiked crown; the head is a brass gimbal ring with a
+// red power orb between two caps and a long gunmetal lance.
+function sniper(): Layers {
+  const L = mk();
+  const pivot: [number, number, number] = [0, 0.98, 0];
+
+  L.base.push(paint(T(cyl(0.36, 0.4, 0.08, 6), 0, 0.04), stone(0.7, 1), 0.1));
+  L.base.push(paint(T(cyl(0.3, 0.34, 0.08, 6), 0, 0.12), stone(0.7, 1), 0.1));
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * TAU + PI / 6;
+    const f = box(0.05, 0.3, 0.14);
+    f.rotateX(0.3);
+    f.rotateY(PI / 2 - a);
+    f.translate(Math.cos(a) * 0.2, 0.31, Math.sin(a) * 0.2);
+    L.base.push(paint(f, stone(0.6, 0.5), 0.1));
+  }
+  L.base.push(paint(T(cyl(0.15, 0.21, 0.58, 6, 4), 0, 0.45), stone(0.8, 0.6), 0.11));
+  L.base.push(paint(T(cyl(0.225, 0.225, 0.035, 6), 0, 0.22), 0x4b515c, 0.06));
+  L.base.push(paint(T(cyl(0.165, 0.165, 0.035, 6), 0, 0.68), 0x4b515c, 0.06));
+  for (let k = 0; k < 3; k++) {
+    const th = PI / 6 + k * ((PI * 2) / 3);
+    const r = box(0.05, 0.12, 0.02);
+    r.rotateY(th);
+    r.translate(Math.sin(th) * 0.158, 0.45, Math.cos(th) * 0.158);
+    L.base.push(paint(r, K.redDk, 0.05));
+  }
+  L.base.push(paint(T(cyl(0.27, 0.2, 0.06, 6), 0, 0.75), stone(0.9, 0.2), 0.08));
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    L.base.push(paint(T(cone(0.03, 0.17, 4), Math.sin(a) * 0.23, 0.865, Math.cos(a) * 0.23), stone(1, 0.1, 0x9aa0aa, 0xcfd3da), 0.08));
+  }
+
+  // turret: stem, yoke, gimbal ring with spikes, housing caps, scope, vanes
+  L.turret.push(paint(T(cyl(0.06, 0.08, 0.14, 6), 0, 0.85), K.iron, 0.06));
+  for (const s of [-1, 1]) L.turret.push(paint(T(box(0.03, 0.2, 0.07), s * 0.14, 0.93, 0), K.ironLt, 0.06));
+  const ring = new THREE.TorusGeometry(0.18, 0.02, 5, 16);
+  ring.rotateY(PI / 2);
+  L.turret.push(paint(T(ring, 0, 0.98, 0), K.brass, 0.06));
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    const sp = cone(0.018, 0.1, 4);
+    sp.rotateX(a);
+    sp.translate(0, 0.98 + Math.cos(a) * 0.22, Math.sin(a) * 0.22);
+    L.turret.push(paint(sp, K.brass, 0.06));
+  }
+  const backCap = cyl(0.095, 0.105, 0.1, 8);
+  backCap.rotateX(PI / 2);
+  L.turret.push(paint(T(backCap, 0, 0.98, -0.1), K.ironDk, 0.06));
+  const frontCap = cyl(0.085, 0.095, 0.1, 8);
+  frontCap.rotateX(PI / 2);
+  L.turret.push(paint(T(frontCap, 0, 0.98, 0.1), K.bronze, 0.06));
+  L.turret.push(paint(T(box(0.05, 0.055, 0.2), 0, 1.12, 0.03), K.iron, 0.06));
+  for (const s of [-1, 1]) {
+    const vane = box(0.02, 0.12, 0.22);
+    vane.rotateZ(-s * 0.3);
+    L.turret.push(paint(T(vane, s * 0.13, 0.98, -0.1), K.red, 0.08));
+  }
+  L.turret.push(paint(T(sph(0.07), 0, 0.98, -0.2), K.iron, 0.06));
+  const ant = cone(0.012, 0.26, 4);
+  ant.rotateX(-0.35);
+  L.turret.push(paint(T(ant, 0, 1.12, -0.17), 0x4a5160, 0));
+
+  // barrel (recoils): long lance + brake
+  L.barrel.push(paint(barrelTube(0.042, 0.03, 0.9, 0, 8, pivot, 0.58), 0x50565f, 0.05));
+  L.barrel.push(paint(barrelTube(0.058, 0.058, 0.1, 0, 8, pivot, 0.99), K.ironDk, 0.06));
+  for (const z of [0.3, 0.5, 0.7]) L.barrel.push(paint(T(new THREE.TorusGeometry(0.046, 0.009, 4, 10), 0, 0.98, z), K.brass, 0.05));
+  L.barrel.push(paint(T(box(0.15, 0.012, 0.07), 0, 0.98, 0.99), K.ironDk, 0));
+  L.barrel.push(paint(T(box(0.012, 0.15, 0.07), 0, 0.98, 0.99), K.ironDk, 0));
+
+  // lit: the power orb (between the caps) + scope lens
+  L.lit.push(glowPaint(T(new THREE.IcosahedronGeometry(0.08, 1), 0, 0.98, 0), 0xff3a45, 2.0));
+  const lens = cyl(0.02, 0.02, 0.02, 8);
+  lens.rotateX(PI / 2);
+  L.lit.push(glowPaint(T(lens, 0, 1.12, 0.14), 0x6fd0ff, 1.8));
+  return L;
+}
+
+// ================================ BOMBER ======================================
+// Sandstone fort with iron hoops and a sandbag ring; wooden A-frame holds a
+// fat mortar tilted 46 degrees; a pile of fused bombs sits behind it.
+function bomber(): Layers {
+  const L = mk();
+  const lift = 0.8;
+  const pivot: [number, number, number] = [0, 0.88, -0.02];
+  const sand = stone(0.7, 0.4, K.sandLo, K.sandHi);
+
+  // sandstone fort: stepped foundation, tapered drum with thin iron hoops, corbel, crenellations
+  L.base.push(paint(T(cyl(0.55, 0.57, 0.08, 12), 0, 0.04), sand, 0.06));
+  L.base.push(paint(T(cyl(0.5, 0.54, 0.08, 12), 0, 0.12), sand, 0.06));
+  L.base.push(paint(T(cyl(0.44, 0.5, 0.3, 12, 6), 0, 0.31), stone(0.6, 0.3, K.sandLo, K.sandHi), 0.07));
+  for (const y of [0.24, 0.38]) L.base.push(paint(T(cyl(0.488, 0.488, 0.018, 12), 0, y), K.hoop, 0.04));
+  L.base.push(paint(T(cyl(0.5, 0.45, 0.07, 12), 0, 0.5), 0xe3d4a6, 0.05)); // corbel
+  L.base.push(paint(T(cyl(0.45, 0.45, 0.04, 12), 0, 0.555), 0x7a6a48, 0.05)); // deck (top .575)
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * TAU + PI / 12;
+    const m = box(0.14, 0.13, 0.08);
+    m.rotateY(a);
+    m.translate(Math.sin(a) * 0.465, 0.64, Math.cos(a) * 0.465);
+    L.base.push(paint(m, stone(0.8, 0.1, K.sandLo, 0xe3d4a6), 0.07));
+  }
+  // arched gate on the front face + three entry steps
+  L.base.push(paint(T(box(0.17, 0.2, 0.05), 0, 0.25, 0.47), 0x07080b, 0));
+  for (const s of [-1, 1]) L.base.push(paint(T(box(0.045, 0.22, 0.07), s * 0.105, 0.25, 0.475), 0xe3d4a6, 0.05));
+  L.base.push(paint(T(box(0.26, 0.045, 0.07), 0, 0.365, 0.475), 0xe3d4a6, 0.05));
+  L.base.push(paint(T(box(0.36, 0.06, 0.14), 0, 0.03, 0.62), sand, 0.06));
+  L.base.push(paint(T(box(0.3, 0.06, 0.12), 0, 0.09, 0.56), sand, 0.06));
+  // banner on the front-left merlon in the bomber's sand/crimson
+  L.base.push(paint(T(cyl(0.008, 0.008, 0.3, 4), -0.34, 0.8, 0.3), K.wood, 0));
+  L.base.push(paint(T(box(0.012, 0.1, 0.16), -0.34, 0.9, 0.23), K.red, 0.08));
+
+  // turret
+  L.turret.push(paint(T(cyl(0.26, 0.3, 0.05, 12), 0, 0.625), K.iron, 0.06));
+  for (const s of [-1, 1]) {
+    const brace = box(0.05, 0.28, 0.05);
+    brace.rotateZ(s * 0.25);
+    L.turret.push(paint(T(brace, s * 0.16, 0.78, 0.0), K.wood, 0.1));
+    L.turret.push(paint(T(box(0.05, 0.05, 0.14), s * 0.2, 0.9, -0.02), K.wood2, 0.1));
+  }
+  L.turret.push(paint(T(box(0.4, 0.05, 0.07), 0, 0.88, -0.02), K.iron, 0.06));
+  for (const [x, y, z] of [[-0.12, 0.73, -0.3], [0.06, 0.73, -0.32], [-0.03, 0.835, -0.27]]) {
+    L.turret.push(paint(T(sph(0.08, 8, 6), x, y, z), K.ironDk, 0.08));
+    L.turret.push(paint(T(ringY(0.082, 0.01, 10), x, y, z), K.brass, 0.05));
+    L.turret.push(paint(T(cone(0.012, 0.06, 4), x, y + 0.095, z), K.wood2, 0));
+  }
+  const ram = cyl(0.012, 0.012, 0.55, 4);
+  ram.rotateX(PI / 2 - 0.4);
+  L.turret.push(paint(T(ram, 0.22, 0.74, -0.1), K.wood, 0.06));
+
+  // barrel (recoils): fat mortar + bell
+  L.barrel.push(paint(barrelTube(0.19, 0.13, 0.46, lift, 10, pivot, 0.18), K.hoop, 0.07));
+  L.barrel.push(paint(alongAxis(sph(0.17, 10, 8), pivot, lift, -0.05), 0x37312a, 0.07));
+  for (const [d, r] of [[0.0, 0.2], [0.2, 0.17], [0.36, 0.15]]) L.barrel.push(paint(barrelRing(r + 0.006, 0.02, lift, pivot, d, 12), K.brass, 0.05));
+  L.barrel.push(paint(barrelTube(0.135, 0.17, 0.1, lift, 10, pivot, 0.46), 0x6a5a3a, 0.06));
+  L.barrel.push(paint(barrelDisc(0.12, lift, pivot, 0.515), 0x15171c, 0));
+
+  // lit: fuse sparks + amber lamps on the A-frame
+  for (const [x, y, z] of [[-0.12, 0.73, -0.3], [0.06, 0.73, -0.32], [-0.03, 0.835, -0.27]]) {
+    L.lit.push(glowPaint(T(sph(0.022, 6, 4), x, y + 0.13, z), 0xff8a2a, 2.2));
+  }
+  for (const s of [-1, 1]) L.lit.push(glowPaint(T(sph(0.03, 6, 4), s * 0.2, 0.96, -0.02), 0xffb347, 1.8));
+  return L;
+}
+
+// ================================ FROST =======================================
+// Snow-capped hex pedestal with icicles; a crystal cluster floats above it,
+// spinning and bobbing (game.ts), with glowing tips, a halo and orbiting shards.
+function frost(): Layers {
+  const L = mk();
+  L.base.push(paint(T(cyl(0.44, 0.48, 0.08, 6), 0, 0.04), stone(0.6, 0.2, 0x7d8896, 0xaeb9c6), 0.1));
+  L.base.push(paint(T(cyl(0.38, 0.44, 0.1, 6), 0, 0.13), stone(0.6, 0.1, 0x8c97a5, 0xc2ccd8), 0.1));
+  L.base.push(paint(T(cyl(0.36, 0.37, 0.04, 6), 0, 0.2), K.snow, 0.05));
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU + 0.25;
+    const d = sph(0.09, 6, 4);
+    d.scale(1.3, 0.6, 1);
+    d.translate(Math.sin(a) * 0.3, 0.225, Math.cos(a) * 0.3);
+    L.base.push(paint(d, K.snow, 0.05));
+  }
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * TAU;
+    const ic = cone(0.026, 0.1 + hash3(i, 1, 2) * 0.08, 4);
+    ic.rotateX(PI);
+    ic.translate(Math.sin(a) * 0.405, 0.1, Math.cos(a) * 0.405);
+    L.base.push(paint(ic, gradient(0.0, 0.2, K.iceMid, K.snow), 0.08));
+  }
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    L.base.push(paint(shard(0.035, 0.07 + hash3(i, 5, 1) * 0.06, 0.09, 0.25, a + PI, Math.sin(a) * 0.33, 0.22, Math.cos(a) * 0.33), gradient(0.2, 0.45, K.iceDeep, K.ice), 0.12));
+  }
+  L.base.push(paint(T(cyl(0.12, 0.17, 0.16, 6), 0, 0.28), stone(0.5, 0.0, 0x5d6878, 0x8793a4), 0.1));
+  L.base.push(paint(T(cyl(0.175, 0.175, 0.025, 6), 0, 0.25), K.iceDeep, 0.05));
+
+  // turret = crystal cluster (spins/bobs): hex prisms with pointed tips
+  const crystal = gradient(0.3, 1.2, K.iceDeep, K.ice);
+  L.turret.push(paint(shard(0.13, 0.5, 0.3, 0, 0.3, 0, 0.4, 0), crystal, 0.12)); // main spire, top at y 1.2
+  for (const s of [-1, 1]) {
+    L.turret.push(paint(shard(0.085, 0.3, 0.2, -s * 0.38, 0.5 * s, s * 0.14, 0.36, 0.03 * s), crystal, 0.12));
+  }
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU + 0.5;
+    L.turret.push(paint(shard(0.06, 0.16 + (i % 2) * 0.08, 0.14, 0.55, a, Math.sin(a) * 0.12, 0.34, Math.cos(a) * 0.12), crystal, 0.12));
+  }
+  L.turret.push(paint(shard(0.07, 0.22, 0.16, 0.2, 2.2, 0.03, 0.42, -0.1), crystal, 0.12));
+
+  // lit: glowing tip, halo, orbiting shards
+  L.lit.push(glowPaint(T(octa(0.045, 1, 1.9, 1), 0, 1.19), 0x9fe8ff, 2.0));
+  const halo = new THREE.TorusGeometry(0.27, 0.014, 5, 24);
+  halo.rotateX(PI / 2 - 0.3);
+  L.lit.push(glowPaint(T(halo, 0, 0.78), 0x7fd8ff, 1.6));
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * TAU;
+    L.lit.push(glowPaint(T(octa(0.05, 1, 1.7, 1), Math.sin(a) * 0.36, 0.78 + (i - 1) * 0.07, Math.cos(a) * 0.36), 0xbff2ff, 1.8));
+  }
+  return L;
+}
+
+// --- design registry --------------------------------------------------------------
+
+const designs = new Map<string, Layers>();
+function design(recipe: string): Layers {
+  let d = designs.get(recipe);
+  if (!d) {
+    d = recipe === "cannon" ? cannon() : recipe === "sniper" ? sniper() : recipe === "bomber" ? bomber() : recipe === "frost" ? frost() : mk();
+    if (!d.base.length && !d.turret.length) {
+      d.base.push(paint(T(box(0.65, 0.65, 0.65), 0, 0.325), 0xffffff, 0));
+    }
+    designs.set(recipe, d);
+  }
+  return d;
+}
+
+export type TowerLayer = "base" | "turret" | "barrel" | "lit";
+
+/** One merged geometry for a layer of a tower recipe (null when the recipe has none). */
+export function buildTowerLayer(recipe: string, layer: TowerLayer): G | null {
+  return merge(design(recipe)[layer]);
+}
+
+/** Everything in its rest pose as one mesh (compat with the old single-mesh renderer). */
+export function buildTowerMesh(recipe: string): G {
+  const d = design(recipe);
+  return mergeGeometries([...d.base, ...d.turret, ...d.barrel], false)!;
+}
+
+/** How game.ts animates each recipe. */
+export const TOWER_LAYOUT: Record<string, { lift: number; recoilBack: number; spin: boolean }> = {
+  cannon: { lift: 0.06, recoilBack: 0.14, spin: false },
+  sniper: { lift: 0, recoilBack: 0.1, spin: false },
+  bomber: { lift: 0.8, recoilBack: 0.12, spin: false },
+  frost: { lift: 0, recoilBack: 0, spin: true },
+};
+
+// --- upgrade attachments ---------------------------------------------------------------
 //
-// Level is readable at a glance WITHOUT clicking a tower:
-//   tier 1 (Lv2) -> GOLD trim: bands, pauldrons, ammo crates, satellite
-//                   crystals. Metalness-heavy warm gold vertex colors.
-//   tier 2 (Lv3) -> RADIANT platinum: twin side guns, crown spikes, halo
-//                   rings. Rendered with an emissive material so Lv3 towers
-//                   visibly GLOW. Distinct silhouettes per recipe.
-// Attachments live in the same local space as the base mesh and are placed
-// with the identical matrix, so they sway/squash with the tower.
+// Level reads at a glance: Lv2 = polished GOLD trim, Lv3 = radiant PLATINUM with
+// extra weapons / crowns (rendered with an emissive material). They ride on the
+// turret transform (so on frost they spin and bob with the crystal).
 
-const GOLD_HI = 0xffcf5e;
-const GOLD_LO = 0xc9922e;
-const PLATINUM = 0xe9edf5;
-const PLATINUM_DIM = 0xaab2c0;
-
-// Flat ring (torus lying in XZ).
-function ring(radius: number, tube: number, seg = 18): THREE.BufferGeometry {
-  const g = new THREE.TorusGeometry(radius, tube, 6, seg);
-  g.rotateX(MAT_PI / 2);
-  return g;
-}
-
-// Upright spike.
-function spike(r: number, h: number, seg = 4): THREE.BufferGeometry {
-  return new THREE.ConeGeometry(r, h, seg);
-}
-
-// Ring of n spikes at radius `rad`, height `y`.
-function spikeCrown(parts: THREE.BufferGeometry[], n: number, rad: number, y: number, r: number, h: number, color: number) {
+function spikeCrown(parts: G[], n: number, rad: number, y: number, r: number, h: number, color: number) {
   for (let i = 0; i < n; i++) {
-    const a = (i / n) * MAT_PI * 2 + 0.3;
-    const s = spike(r, h);
-    s.translate(Math.cos(a) * rad, y, Math.sin(a) * rad);
-    parts.push(part(s, color, 0.06, 300 + i * 13));
+    const a = (i / n) * TAU + 0.3;
+    parts.push(paint(T(cone(r, h, 4), Math.cos(a) * rad, y, Math.sin(a) * rad), color, 0.06));
   }
 }
 
-export function buildTierMesh(recipe: string, tier: number): THREE.BufferGeometry | null {
+export function buildTierMesh(recipe: string, tier: number): G | null {
   if (tier <= 0) return null;
+  const P: G[] = [];
   switch (recipe) {
-    case "cannon": {
-      const parts: THREE.BufferGeometry[] = [];
+    case "cannon":
       if (tier === 1) {
-        // Gold reinforcement band + twin pauldrons + gold muzzle collar.
-        const band = ring(0.335, 0.036);
-        band.translate(0, 0.44, 0);
-        parts.push(part(band, GOLD_HI, 0.08, 211));
-
-        for (const sx of [-1, 1]) {
-          const pauldron = new THREE.BoxGeometry(0.09, 0.14, 0.18);
-          pauldron.rotateZ(-sx * 0.28);
-          pauldron.translate(sx * 0.31, 0.53, -0.02);
-          parts.push(part(pauldron, GOLD_LO, 0.1, 221 + sx));
+        P.push(paint(T(ringY(0.32, 0.03, 20), 0, 0.65), K.gold, 0.08));
+        for (const s of [-1, 1]) {
+          const p = box(0.08, 0.13, 0.22);
+          p.rotateZ(-s * 0.3);
+          P.push(paint(T(p, s * 0.19, 0.78, -0.02), K.goldLo, 0.1));
+          P.push(paint(T(sph(0.042), s * 0.2, 0.76, 0.05), K.gold, 0.05));
         }
-
-        const collar = tube(0.125, 0.125, 0.05);
-        collar.translate(0, 0.436, 0.60);
-        parts.push(part(collar, GOLD_HI, 0, 231));
+        P.push(paint(T(box(0.2, 0.012, 0.012), -0.11, 1.04, -0.2), K.gold, 0));
       } else {
-        // Twin side autocannons + radiant crown of spikes on the cap.
-        for (const sx of [-1, 1]) {
-          const gun = tube(0.055, 0.042, 0.44, 0.06, 6);
-          gun.translate(sx * 0.17, 0.47, 0.40);
-          parts.push(part(gun, PLATINUM, 0.05, 241 + sx));
+        for (const s of [-1, 1]) {
+          const gun = tube(0.055, 0.04, 0.46, 0.05, 6);
+          gun.translate(s * 0.22, 0.83, 0.28);
+          P.push(paint(gun, K.plat, 0.05));
+          P.push(paint(T(sph(0.06, 6, 5), s * 0.22, 0.83, 0.05), K.platDim, 0.05));
         }
-        spikeCrown(parts, 3, 0.15, 0.65, 0.032, 0.16, PLATINUM);
-        const core = spike(0.04, 0.22);
-        core.translate(0, 0.70, 0);
-        parts.push(part(core, 0xffe9b0, 0, 251));
+        spikeCrown(P, 3, 0.1, 0.96, 0.03, 0.16, K.plat);
+        P.push(paint(T(cone(0.04, 0.22, 4), 0, 1.04, 0), K.core, 0));
+        P.push(paint(T(ringY(0.33, 0.03, 20), 0, 0.65), K.plat, 0.06));
       }
-      return merge(parts);
-    }
-
-    case "sniper": {
-      const parts: THREE.BufferGeometry[] = [];
+      break;
+    case "sniper":
       if (tier === 1) {
-        // Gold column collar, twin antennae, gold muzzle brake ring.
-        const collar = ring(0.185, 0.03, 12);
-        collar.translate(0, 0.475, 0);
-        parts.push(part(collar, GOLD_HI, 0.08, 261));
-
-        for (const sx of [-1, 1]) {
-          const ant = spike(0.013, 0.32);
-          ant.rotateZ(-sx * 0.16);
-          ant.translate(sx * 0.08, 0.92, -0.10);
-          parts.push(part(ant, GOLD_LO, 0, 271 + sx));
+        P.push(paint(T(cyl(0.27, 0.27, 0.03, 6), 0, 0.735), K.gold, 0.06));
+        for (const s of [-1, 1]) {
+          const ant = cone(0.013, 0.32, 4);
+          ant.rotateZ(-s * 0.16);
+          P.push(paint(T(ant, s * 0.08, 1.24, -0.12), K.goldLo, 0));
         }
-
-        const brake = tube(0.058, 0.058, 0.05);
-        brake.translate(0, 0.71, 0.84);
-        parts.push(part(brake, GOLD_HI, 0, 281));
+        const brake = tube(0.062, 0.062, 0.04, 0, 8);
+        P.push(paint(T(brake, 0, 0.98, 0.9), K.gold, 0));
       } else {
-        // Twin rail-gun barrels flanking the main one + radiant halo + crown.
-        for (const sx of [-1, 1]) {
-          const rail = tube(0.028, 0.022, 0.52);
-          rail.translate(sx * 0.085, 0.755, 0.52);
-          parts.push(part(rail, PLATINUM, 0.04, 291 + sx));
+        for (const s of [-1, 1]) {
+          const rail = tube(0.028, 0.022, 0.55, 0, 6);
+          rail.translate(s * 0.1, 1.03, 0.5);
+          P.push(paint(rail, K.plat, 0.04));
         }
-        const halo = new THREE.TorusGeometry(0.15, 0.018, 6, 20);
-        halo.rotateX(MAT_PI / 2 - 0.35);
-        halo.translate(0, 0.96, 0);
-        parts.push(part(halo, PLATINUM, 0, 301));
-
-        const crown = spike(0.035, 0.18);
-        crown.translate(0, 0.90, 0);
-        parts.push(part(crown, 0xffe9b0, 0, 311));
+        const halo = new THREE.TorusGeometry(0.26, 0.016, 5, 24);
+        halo.rotateX(PI / 2 - 0.35);
+        P.push(paint(T(halo, 0, 1.12, 0), K.plat, 0));
+        P.push(paint(T(cone(0.035, 0.2, 4), 0, 1.3, 0), K.core, 0));
+        P.push(paint(T(cyl(0.28, 0.28, 0.03, 6), 0, 0.735), K.plat, 0.06));
       }
-      return merge(parts);
-    }
-
-    case "bomber": {
-      const parts: THREE.BufferGeometry[] = [];
+      break;
+    case "bomber":
       if (tier === 1) {
-        // Gold rim band + twin ammo crates with gold lids.
-        const band = ring(0.465, 0.036, 22);
-        band.translate(0, 0.29, 0);
-        parts.push(part(band, GOLD_HI, 0.08, 321));
-
-        for (const sx of [-1, 1]) {
-          const crate = new THREE.BoxGeometry(0.13, 0.11, 0.18);
-          crate.rotateY(sx * 0.3);
-          crate.translate(sx * 0.36, 0.295, -0.06);
-          parts.push(part(crate, GOLD_LO, 0.1, 331 + sx));
-          const lid = new THREE.BoxGeometry(0.145, 0.03, 0.195);
-          lid.rotateY(sx * 0.3);
-          lid.translate(sx * 0.36, 0.365, -0.06);
-          parts.push(part(lid, GOLD_HI, 0, 341 + sx));
+        P.push(paint(T(ringY(0.47, 0.035, 22), 0, 0.605), K.gold, 0.08));
+        for (const s of [-1, 1]) {
+          const crate = box(0.14, 0.12, 0.2);
+          crate.rotateY(s * 0.3);
+          P.push(paint(T(crate, s * 0.34, 0.71, -0.05), K.goldLo, 0.1));
+          const lid = box(0.155, 0.03, 0.215);
+          lid.rotateY(s * 0.3);
+          P.push(paint(T(lid, s * 0.34, 0.785, -0.05), K.gold, 0));
         }
       } else {
-        // Twin angled bombard mortars + radiant crown over the dome.
-        for (const sx of [-1, 1]) {
-          const mortar = tube(0.095, 0.075, 0.34, 0.55, 8);
-          mortar.translate(sx * 0.16, 0.42, 0.16);
-          parts.push(part(mortar, PLATINUM, 0.05, 351 + sx));
+        for (const s of [-1, 1]) {
+          const mortar = tube(0.095, 0.075, 0.34, 0.8, 8);
+          mortar.translate(s * 0.22, 0.88, 0.1);
+          P.push(paint(mortar, K.plat, 0.05));
         }
-        spikeCrown(parts, 4, 0.10, 0.63, 0.028, 0.15, PLATINUM);
-        const core = spike(0.036, 0.2);
-        core.translate(0, 0.68, 0);
-        parts.push(part(core, 0xffe9b0, 0, 361));
+        spikeCrown(P, 4, 0.12, 1.0, 0.028, 0.16, K.plat);
+        P.push(paint(T(cone(0.036, 0.22, 4), 0, 1.04, -0.1), K.core, 0));
+        P.push(paint(T(ringY(0.48, 0.035, 22), 0, 0.605), K.plat, 0.06));
       }
-      return merge(parts);
-    }
-
-    case "frost": {
-      const parts: THREE.BufferGeometry[] = [];
+      break;
+    case "frost":
       if (tier === 1) {
-        // Three gold satellite crystals orbiting the spire.
         for (let i = 0; i < 3; i++) {
-          const a = (i / 3) * MAT_PI * 2 + 0.5;
-          const c = new THREE.OctahedronGeometry(0.055);
-          c.scale(1, 1.7, 1);
-          c.translate(Math.cos(a) * 0.30, 0.80, Math.sin(a) * 0.30);
-          parts.push(part(c, GOLD_HI, 0, 371 + i));
+          const a = (i / 3) * TAU + 0.5;
+          P.push(paint(T(octa(0.055, 1, 1.7, 1), Math.cos(a) * 0.34, 0.98, Math.sin(a) * 0.34), K.gold, 0));
         }
-        const band = ring(0.29, 0.026, 14);
-        band.translate(0, 0.235, 0);
-        parts.push(part(band, GOLD_LO, 0.08, 381));
+        P.push(paint(T(ringY(0.31, 0.026, 14), 0, 0.2), K.goldLo, 0.08));
       } else {
-        // Radiant crown crystal + tilted second halo + gold base band.
-        const crown = new THREE.OctahedronGeometry(0.09);
-        crown.scale(1, 1.9, 1);
-        crown.translate(0, 1.18, 0);
-        parts.push(part(crown, 0xffe9b0, 0, 391));
-
-        const halo = new THREE.TorusGeometry(0.13, 0.016, 6, 18);
-        halo.rotateX(MAT_PI / 2 + 0.4);
-        halo.translate(0, 1.10, 0);
-        parts.push(part(halo, PLATINUM, 0, 401));
-
-        const band = ring(0.29, 0.028, 14);
-        band.translate(0, 0.235, 0);
-        parts.push(part(band, PLATINUM_DIM, 0.08, 411));
+        P.push(paint(T(octa(0.09, 1, 1.9, 1), 0, 1.42), K.core, 0));
+        const halo = new THREE.TorusGeometry(0.15, 0.016, 5, 18);
+        halo.rotateX(PI / 2 + 0.4);
+        P.push(paint(T(halo, 0, 1.3), K.plat, 0));
+        P.push(paint(T(ringY(0.31, 0.028, 14), 0, 0.2), K.platDim, 0.08));
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * TAU;
+          P.push(paint(T(octa(0.045, 1, 1.8, 1), Math.cos(a) * 0.26, 1.02, Math.sin(a) * 0.26), K.plat, 0));
+        }
       }
-      return merge(parts);
-    }
-
+      break;
     default:
       return null;
   }
+  return merge(P);
 }
 
-// Where each recipe's muzzle/core glow orb sits in tower-local space.
+/** Muzzle / core glow anchor in turret-local space (the orb flares on recoil). */
 export const TOWER_GLOW_ANCHORS: Record<string, [number, number, number]> = {
-  cannon: [0, 0.44, 0.78],
-  sniper: [0, 0.71, 1.02],
-  bomber: [0, 0.58, 0.58],
-  frost: [0, 1.10, 0],
+  cannon: [0, 0.8, 0.62],
+  sniper: [0, 0.98, 1.07],
+  bomber: [0, 1.24, 0.33],
+  frost: [0, 0.78, 0],
 };

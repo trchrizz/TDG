@@ -7,7 +7,7 @@
 // game.ts — behavior is byte-for-byte identical.
 import * as THREE from "three";
 import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry } from "./batches.ts";
-import { buildTowerMesh, buildTierMesh, TOWER_GLOW_ANCHORS } from "./meshes.ts";
+import { buildTowerLayer, buildTierMesh, TOWER_GLOW_ANCHORS, TOWER_LAYOUT } from "./meshes.ts";
 import { EnemyFleet } from "./enemies.ts";
 import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import type { CameraController } from "./camera.ts";
@@ -40,6 +40,11 @@ export class EntitySyncController {
   private tierGoldMaterial!: THREE.MeshStandardMaterial;
   private tierRadiantMaterial!: THREE.MeshStandardMaterial;
   private glowMaterial!: THREE.MeshBasicMaterial;
+  // Metal parts (barrels) get a shinier material; "lit" parts are unlit with HDR vertex
+  // colors (gems, orbs, fuses) and pulse through their instance color.
+  private towerMetalMaterial!: THREE.MeshStandardMaterial;
+  private towerLitMaterial!: THREE.MeshBasicMaterial;
+  private tmpQuatId = new THREE.Quaternion();
 
   // Reused scratch objects so tower tinting/placement allocates no per-frame
   // garbage (full TRS placement powers idle turret sway + tier attachments).
@@ -166,10 +171,9 @@ export class EntitySyncController {
     );
     this.frostBolts.mesh.frustumCulled = false;
     this.frostBolts.mesh.castShadow = false;
-    // One InstancedMesh per tower recipe,
-    // four tower types render in 4 draw calls total. Vertex colors bake the
-    // stone/metal/trim detail; per-instance colors apply the faction tint on
-    // top. Flat shading + a bump map keep the faceted look crisp.
+    // Tower stone/turret layers: vertex colors bake the stone/metal/trim detail
+    // (def.color no longer tints the tower — only the glow orb picks it up).
+    // Flat shading + a bump map keep the faceted look crisp.
     this.sharedTowerMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.6,
@@ -202,17 +206,36 @@ export class EntitySyncController {
       emissive: 0xff5a1f,
       emissiveIntensity: 0.45,
     });
-    // Manager keys: "cannon" (base), "cannon|1", "cannon|2" (tier parts),
-    // and "glow" (one shared additive orb mesh for every tower's muzzle glow).
+    this.towerMetalMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.38,
+      metalness: 0.55,
+      flatShading: true,
+      envMapIntensity: 1.3,
+    });
+    this.towerLitMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
+    // Per recipe: "<recipe>|base" (static stone), "<recipe>" (aiming turret), "<recipe>|barrel"
+    // (slides back on recoil), "<recipe>|lit" (glowing parts), plus tier attachments.
     for (const recipe of ["cannon", "sniper", "bomber", "frost"]) {
-      this.towers.set(
-        recipe,
-        new InstancedManager(
-          buildTowerMesh(recipe),
-          recipe === "frost" ? this.frostMaterial : this.sharedTowerMaterial,
-          256
-        )
-      );
+      for (const layer of ["base", "turret", "barrel", "lit"] as const) {
+        const geo = buildTowerLayer(recipe, layer);
+        if (!geo) continue;
+        const key = layer === "turret" ? recipe : `${recipe}|${layer}`;
+        const mat =
+          layer === "lit"
+            ? this.towerLitMaterial
+            : layer === "barrel"
+              ? this.towerMetalMaterial
+              : layer === "turret" && recipe === "frost"
+                ? this.frostMaterial
+                : this.sharedTowerMaterial;
+        const mgr = new InstancedManager(geo, mat, 256);
+        if (layer === "lit") {
+          mgr.mesh.castShadow = false;
+          mgr.mesh.receiveShadow = false;
+        }
+        this.towers.set(key, mgr);
+      }
       for (let tier = 1; tier <= 2; tier++) {
         const geo = buildTierMesh(recipe, tier);
         if (!geo) continue;
@@ -357,9 +380,8 @@ export class EntitySyncController {
     this.syncEnemies(snap, dt);
     this.syncProjectiles(snap);
 
-    // 4. Towers (base mesh + tier attachments + muzzle glow).
-    // Every part of a tower shares one TRS matrix so attachments stay glued
-    // through idle sway and recoil squash.
+    // 4. Towers. Layers: static stone BASE, aiming TURRET (+ tier attachments and unlit LIT
+    // parts), BARREL that slides back on recoil, and the pulsing muzzle glow orb.
     this.syncTowers(snap, dt);
 
     // 4b. Sync hp bars with live enemies.
@@ -507,8 +529,9 @@ export class EntitySyncController {
     for (const t of snap.towers) {
       const def = TOWER_DEFS[t.defId];
       const recipe = def.meshRecipe;
-      const manager = this.towers.get(recipe);
+      const manager = this.towers.get(recipe); // turret layer
       if (!manager) continue;
+      const layout = TOWER_LAYOUT[recipe];
 
       const track = (key: string) => {
         let set = this.activeTowerIds.get(key);
@@ -522,116 +545,104 @@ export class EntitySyncController {
 
       const wx = t.x;
       const wz = t.z;
-
-      // Scale combines a slight upgrade growth + firing recoil squash.
       const tierScale = 1 + t.tier * 0.06;
-      const scale = tierScale + t.recoil * 0.15;
+      const bright = 1 + t.tier * 0.1; // colors are baked; tiers only brighten a little
+      this.activeTowerEnts.add(t.id);
 
-      // Aim: swing the turret toward the current target (barrels point along
-      // local +Z), smoothed with a max turn rate. After losing the target the
-      // turret HOLDS its last firing direction for IDLE_HOLD seconds, then a
-      // gentle sway fades in, centered on that direction.
-      // The frost spire is a fixed beacon: its crystal/halo read best from a
-      // single angle, so it never turns.
-      if (recipe === "frost") {
-        this.tmpQuat.identity();
-        this.tmpVec.set(wx, 0.02, wz);
-        this.tmpScale.set(scale, scale, scale);
-        this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
-        this.activeTowerEnts.add(t.id);
-
-        const tierBoost0 = 1 + t.tier * 0.14;
-        this.tmpColor.setRGB(
-          Math.min(1.5, def.color[0] * tierBoost0),
-          Math.min(1.5, def.color[1] * tierBoost0),
-          Math.min(1.5, def.color[2] * tierBoost0)
-        );
-        manager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
-        if (t.tier > 0) {
-          const key0 = `${recipe}|${t.tier}`;
-          const tierManager0 = this.towers.get(key0);
-          if (tierManager0) {
-            tierManager0.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.WHITE);
-            track(key0);
-          }
-        }
-        const anchor0 = TOWER_GLOW_ANCHORS[recipe];
-        const glow0 = this.towers.get("glow");
-        if (anchor0 && glow0) {
-          const pulse0 = 0.75 + 0.25 * Math.sin(this.simTime * 3.1 + (t.id % 7));
-          this.tmpVec.set(anchor0[0], anchor0[1] * scale + 0.02, anchor0[2]);
-          const gs0 = pulse0 * (1 + t.recoil * 1.2);
-          this.tmpScale.set(gs0, gs0, gs0);
-          this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
-          this.tmpColor.setRGB(
-            Math.min(2, def.color[0] * 1.6),
-            Math.min(2, def.color[1] * 1.6),
-            Math.min(2, def.color[2] * 1.6)
-          );
-          glow0.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
-          track("glow");
-        }
-        continue;
-      }
-
-      const hasTarget = t.targetX != null;
-      let yaw = this.towerYaw.get(t.id);
-      if (hasTarget) {
-        const desiredYaw = Math.atan2(t.targetX! - wx, t.targetZ! - wz);
-        if (yaw === undefined) yaw = desiredYaw;
-        yaw = this.turnToward(yaw, desiredYaw, EntitySyncController.TURN_RATE * dt);
-        this.towerHoldYaw.set(t.id, yaw);
-        this.towerIdleT.set(t.id, 0);
+      // Aim: swing the turret toward the target at a capped turn rate; after losing it, hold
+      // the last firing direction for IDLE_HOLD seconds, then fade in a gentle sway. The frost
+      // spire never aims: its crystal cluster turns slowly and bobs instead.
+      let yaw: number;
+      let bob = 0;
+      if (layout?.spin) {
+        yaw = this.simTime * 0.55 + (t.id % 9) * 0.7;
+        bob = 0.03 + Math.sin(this.simTime * 1.7 + (t.id % 7)) * 0.035 + t.recoil * 0.04;
       } else {
-        const idle = (this.towerIdleT.get(t.id) ?? 0) + dt;
-        this.towerIdleT.set(t.id, idle);
-        const base = this.towerHoldYaw.get(t.id) ?? 0;
-        // Sway amplitude ramps in smoothly after the idle hold delay.
-        const ramp = Math.min(1, Math.max(0, (idle - EntitySyncController.IDLE_HOLD) / 0.8));
-        const desiredYaw = base + Math.sin(this.simTime * 1.25 + (t.id % 10) * 0.73) * 0.13 * ramp;
-        yaw = yaw === undefined ? desiredYaw : this.turnToward(yaw, desiredYaw, EntitySyncController.TURN_RATE * dt);
-        this.towerHoldYaw.set(t.id, base);
+        let y0 = this.towerYaw.get(t.id);
+        if (t.targetX != null) {
+          const desiredYaw = Math.atan2(t.targetX - wx, t.targetZ! - wz);
+          if (y0 === undefined) y0 = desiredYaw;
+          y0 = this.turnToward(y0, desiredYaw, EntitySyncController.TURN_RATE * dt);
+          this.towerHoldYaw.set(t.id, y0);
+          this.towerIdleT.set(t.id, 0);
+        } else {
+          const idle = (this.towerIdleT.get(t.id) ?? 0) + dt;
+          this.towerIdleT.set(t.id, idle);
+          const base = this.towerHoldYaw.get(t.id) ?? 0;
+          const ramp = Math.min(1, Math.max(0, (idle - EntitySyncController.IDLE_HOLD) / 0.8));
+          const desiredYaw = base + Math.sin(this.simTime * 1.25 + (t.id % 10) * 0.73) * 0.13 * ramp;
+          y0 = y0 === undefined ? desiredYaw : this.turnToward(y0, desiredYaw, EntitySyncController.TURN_RATE * dt);
+          this.towerHoldYaw.set(t.id, base);
+        }
+        yaw = y0;
       }
       this.towerYaw.set(t.id, yaw);
       this.tmpQuat.setFromAxisAngle(this.UP_Y, yaw);
+
+      // BASE: never turns
+      this.tmpQuatId.identity();
       this.tmpVec.set(wx, 0.02, wz);
-      this.tmpScale.set(scale, scale, scale);
+      this.tmpScale.set(tierScale, tierScale, tierScale);
+      this.tmpMat4.compose(this.tmpVec, this.tmpQuatId, this.tmpScale);
+      this.tmpColor.setRGB(bright, bright, bright);
+      const baseMgr = this.towers.get(`${recipe}|base`);
+      if (baseMgr) {
+        baseMgr.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
+        track(`${recipe}|base`);
+      }
+
+      // TURRET frame: yaw, plus a small kick back along the facing direction on recoil
+      const kick = t.recoil * 0.03 * tierScale;
+      const tx = wx - Math.sin(yaw) * kick;
+      const tz = wz - Math.cos(yaw) * kick;
+      const ty = 0.02 + bob;
+      this.tmpVec.set(tx, ty, tz);
       this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
-      this.activeTowerEnts.add(t.id);
+      manager.place(t.id, { x: tx, y: ty, z: tz }, this.tmpMat4, this.tmpColor);
 
-      // Brighten tint slightly for each upgrade tier.
-      const tierBoost = 1 + t.tier * 0.14;
-      this.tmpColor.setRGB(
-        Math.min(1.5, def.color[0] * tierBoost),
-        Math.min(1.5, def.color[1] * tierBoost),
-        Math.min(1.5, def.color[2] * tierBoost)
-      );
-      manager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
-
-      // Tier attachments (Lv2 gold / Lv3 radiant), same transform.
+      // Tier attachments (Lv2 gold / Lv3 radiant) ride on the turret
       if (t.tier > 0) {
         const key = `${recipe}|${t.tier}`;
         const tierManager = this.towers.get(key);
         if (tierManager) {
-          tierManager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.WHITE);
+          tierManager.place(t.id, { x: tx, y: ty, z: tz }, this.tmpMat4, this.WHITE);
           track(key);
         }
       }
 
-      // Pulsing muzzle glow, flaring with recoil. Anchor is in tower-local
-      // space, so sway-rotate and scale it like every other part.
+      // Unlit glowing parts pulse, and flare on every shot
+      const litMgr = this.towers.get(`${recipe}|lit`);
+      if (litMgr) {
+        const p = (0.8 + 0.2 * Math.sin(this.simTime * 3.1 + (t.id % 7))) * (1 + t.recoil * 0.9);
+        this.tmpColor.setRGB(p, p, p);
+        litMgr.place(t.id, { x: tx, y: ty, z: tz }, this.tmpMat4, this.tmpColor);
+        track(`${recipe}|lit`);
+      }
+
+      // BARREL slides back along its own axis on recoil
+      const barrelMgr = this.towers.get(`${recipe}|barrel`);
+      if (barrelMgr && layout) {
+        const back = t.recoil * layout.recoilBack * tierScale;
+        this.tmpVec2
+          .set(0, -Math.sin(layout.lift) * back, -Math.cos(layout.lift) * back)
+          .applyQuaternion(this.tmpQuat);
+        this.tmpVec.set(tx + this.tmpVec2.x, ty + this.tmpVec2.y, tz + this.tmpVec2.z);
+        this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+        this.tmpColor.setRGB(bright, bright, bright);
+        barrelMgr.place(t.id, { x: tx, y: ty, z: tz }, this.tmpMat4, this.tmpColor);
+        track(`${recipe}|barrel`);
+      }
+
+      // Pulsing muzzle/core glow orb (anchor is turret-local)
       const anchor = TOWER_GLOW_ANCHORS[recipe];
       const glowManager = this.towers.get("glow");
       if (anchor && glowManager) {
         const pulse = 0.75 + 0.25 * Math.sin(this.simTime * 3.1 + (t.id % 7));
         const flare = 1 + t.recoil * 1.6;
-        this.tmpVec
-          .set(anchor[0], anchor[1], anchor[2])
-          .applyQuaternion(this.tmpQuat)
-          .multiplyScalar(scale);
-        this.tmpVec.x += wx;
-        this.tmpVec.y += 0.02;
-        this.tmpVec.z += wz;
+        this.tmpVec.set(anchor[0], anchor[1], anchor[2]).applyQuaternion(this.tmpQuat).multiplyScalar(tierScale);
+        this.tmpVec.x += tx;
+        this.tmpVec.y += ty;
+        this.tmpVec.z += tz;
         const gs = pulse * (1 + t.recoil * 1.2);
         this.tmpScale.set(gs, gs, gs);
         this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
