@@ -1,5 +1,5 @@
 // Preact + Zustand HUD overlay.
-import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST } from "../data/types.ts";
+import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST, MAPS } from "../data/types.ts";
 import { useUI, type Speed } from "./store.ts";
 import { useState, useEffect } from "preact/hooks";
 
@@ -63,6 +63,17 @@ export function HUD() {
   const upgradeHover = useStore((s) => s.handlers.onUpgradeHover);
   const restart = useStore((s) => s.restart);
 
+  // Main menu state.
+  const menu = useStore((s) => ({
+    menuOpen: s.menuOpen,
+    selectedWorldId: s.selectedWorldId,
+    seedInfo: s.seedInfo,
+    savedRun: s.savedRun,
+  }));
+  const selectWorld = useStore((s) => s.selectWorld);
+  const startGame = useStore((s) => s.startGame);
+  const worldList = Object.values(MAPS);
+
   const selected = ui.selected;
   const selectedBuilding = ui.selectedBuilding;
   const buildMenu = ui.buildMenu;
@@ -84,6 +95,8 @@ export function HUD() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const s = useUI.getState();
+      // Main menu is up: no game hotkeys (Privacy-Esc läuft separat).
+      if (s.menuOpen) return;
 
       if (e.key >= "1" && e.key <= "9" && s.buildMenu) {
         const idx = Number(e.key) - 1;
@@ -130,7 +143,7 @@ export function HUD() {
 
   return (
     <>
-      <div className="hud-shell">
+      <div className={`hud-shell ${menu.menuOpen ? "hidden" : ""}`}>
         {/* Top Bar: Stats + Speed */}
         <div className="hud-top">
           <div id="stats" className="glass-pill">
@@ -414,14 +427,76 @@ export function HUD() {
         )}
       </div>
 
-      {/* Privacy link (bottom-left corner) */}
-      <button
-        id="privacylink"
-        type="button"
-        onClick={() => setPrivacyOpen(true)}
-      >
-        Privacy
-      </button>
+      {/* Main Menu Modal (im Stil der Privacy-Card) */}
+      {menu.menuOpen && (
+        <div id="mainmenu-overlay">
+          <div className="menu-card" role="dialog" aria-modal="true" aria-label="Main Menu">
+            <div className="menu-header">
+              <div>
+                <div className="menu-title">TDG — Tower Defense</div>
+                <div className="menu-subtitle">Main Menu</div>
+              </div>
+            </div>
+            <div className="menu-body">
+              {/* Save / Continue — Slot für das Save-System in src/save/ */}
+              <div className="menu-section">
+                <span className="menu-label">Saved Run</span>
+                <div className="menu-save-box">
+                  <span>
+                    {menu.savedRun
+                      ? `Wave ${menu.savedRun.waveIndex} · ${menu.savedRun.gold}g · ${
+                          MAPS[menu.savedRun.mapId]?.displayName ?? menu.savedRun.mapId
+                        }`
+                      : "No saved game"}
+                  </span>
+                  {menu.savedRun && <button type="button" disabled>Continue</button>}
+                </div>
+              </div>
+
+              <div className="menu-section">
+                <label className="menu-label" htmlFor="menu-world">
+                  Select World
+                </label>
+                <select
+                  id="menu-world"
+                  className="menu-select"
+                  value={menu.selectedWorldId}
+                  onChange={(e) => selectWorld((e.target as HTMLSelectElement).value)}
+                >
+                  {worldList.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="menu-section">
+                <span className="menu-label">Current Seed</span>
+                <div className="menu-seed-box">
+                  <span className="menu-seed-value">{menu.seedInfo.value}</span>
+                  <span className={`menu-seed-badge ${menu.seedInfo.source === "default" ? "is-default" : ""}`}>
+                    {menu.seedInfo.source === "url" ? "URL (?seed=)" : "Default"}
+                  </span>
+                </div>
+              </div>
+
+              <button id="menu-start" type="button" onClick={() => startGame()}>
+                Start Game
+              </button>
+            </div>
+            <div className="menu-footer">
+              <button
+                type="button"
+                className="menu-privacy-btn"
+                onClick={() => setPrivacyOpen(true)}
+              >
+                Privacy Policy
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Privacy Policy Modal */}
       {privacyOpen && (
