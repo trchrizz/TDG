@@ -56,7 +56,8 @@ export class Game {
     this.threeScene.background = this.bg;
     this.threeScene.fog = makeFog(this.bg);
 
-    const map = MAPS[mapId] ?? this.ctx.map;
+    // ctx.map is the per-run clone (seed scatter + obstacle tiles baked in).
+    const map = this.ctx.map;
     this.threeScene.add(makeLights(map.width / 2, map.height / 2));
 
     // Studio reflections: one-time PMREM env map so metal/crystal parts pick
@@ -100,9 +101,9 @@ export class Game {
   // Rebuild the 3D scene for a different map (main-menu world switch): the
   // old scene root is disposed, the new one takes its place, FX emitters are
   // re-attached and the camera re-focuses on the new board center.
-  loadMap(mapId: string, ctx: GameContext) {
+  loadMap(_mapId: string, ctx: GameContext) {
     this.ctx = ctx;
-    const map = MAPS[mapId] ?? ctx.map;
+    const map = ctx.map;
     this.mapId = map.id;
     if (this.scene) {
       this.threeScene.remove(this.scene.root);

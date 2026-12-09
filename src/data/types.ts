@@ -171,6 +171,103 @@ export interface MapDef {
   // follows `waypoints`. Use mapRoutes() to read this uniformly.
   routes?: MapRoutes;
   startWave: WaveDef;
+  // Seed-driven on-board flora/boulder scatter. Computed per run in
+  // buildContext (same seed -> same layout); tiles at item.idx are already
+  // marked as obstacles (2) in this map's `tiles` array. Render consumes the
+  // items to draw exactly the blocked tiles.
+  scatter?: ScatterItem[];
+  // River cell tile indices (row * width + col), north -> south, baked per
+  // run in buildContext. Water cells (tiles[idx] === 2) are impassable; road
+  // crossings are bridges. Render uses this to draw the exact same river the
+  // sim/scatter see.
+  river?: number[];
+}
+
+// --- Seeded on-board flora scatter -----------------------------------------
+
+export type ScatterKind = "rock" | "pine" | "oak" | "birch" | "bush";
+
+export interface ScatterItem {
+  // Blocked tile index (row * width + col), tiles[idx] === 2.
+  idx: number;
+  kind: ScatterKind;
+  // Absolute world position (tile center + jitter), rotation and scale — all
+  // drawn from the same seed stream, so render and sim never disagree.
+  ox: number;
+  oz: number;
+  rot: number;
+  scale: number;
+  // Rock only: two small pebbles around the boulder.
+  pebbles: Array<{ dx: number; dz: number; s: number }>;
+}
+
+// Small deterministic PRNG (mulberry32) — no dependency on sim/rng so the
+// data layer stays standalone.
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Deterministic flora/boulder scatter for buildable tiles, keyed by the run
+ * seed: same seed -> identical layout. Caps scale with the board area (the
+ * old 16x12 board yields exactly the previous 10/16/10 caps), so bigger maps
+ * get proportionally more decor instead of everything clustering in the
+ * first rows.
+ */
+export function scatterFlora(map: MapDef, seed: number): ScatterItem[] {
+  const rand = mulberry32(seed);
+  const w = map.width;
+  const h = map.height;
+  const area = Math.max(1, (w - 2) * (h - 2));
+  const rockCap = Math.ceil(area * 0.07);
+  const treeCap = Math.ceil(area * 0.11);
+  const bushCap = Math.ceil(area * 0.07);
+  const firstWp = map.waypoints[0];
+  const exitWp = map.waypoints[1] ?? firstWp;
+  const lastWp = map.waypoints[map.waypoints.length - 1];
+
+  const items: ScatterItem[] = [];
+  let rocks = 0;
+  let trees = 0;
+  let bushes = 0;
+  for (let row = 1; row < h - 1; row++) {
+    for (let col = 1; col < w - 1; col++) {
+      const idx = row * w + col;
+      // Every interior tile consumes the stream (roll + position jitter); on
+      // water/road/blocked tiles the roll simply never places an item — same
+      // seed always yields the same layout, and river cells stay clear.
+      const roll = rand();
+      const ox = col + 0.5 + (rand() - 0.5) * 0.2;
+      const oz = row + 0.5 + (rand() - 0.5) * 0.2;
+      if (map.tiles[idx] !== 0) continue; // river, road or already blocked
+      if (idx === firstWp || idx === exitWp || idx === lastWp) continue;
+
+      if (roll < 0.09 && rocks < rockCap) {
+        rocks++;
+        const scale = 0.65 + rand() * 0.65;
+        const pebbles: ScatterItem["pebbles"] = [];
+        for (let k = 0; k < 2; k++) {
+          pebbles.push({ dx: (rand() - 0.5) * 0.5, dz: (rand() - 0.5) * 0.5, s: 0.25 + rand() * 0.2 });
+        }
+        items.push({ idx, kind: "rock", ox, oz, rot: rand() * Math.PI * 2, scale, pebbles });
+      } else if (roll < 0.22 && trees < treeCap) {
+        trees++;
+        const kindRoll = rand();
+        const kind: ScatterKind = kindRoll < 0.5 ? "pine" : kindRoll < 0.8 ? "oak" : "birch";
+        items.push({ idx, kind, ox, oz, rot: rand() * Math.PI * 2, scale: 0.8 + rand() * 0.4, pebbles: [] });
+      } else if (roll < 0.31 && bushes < bushCap) {
+        bushes++;
+        items.push({ idx, kind: "bush", ox, oz, rot: rand() * Math.PI * 2, scale: 0.9 + rand() * 0.5, pebbles: [] });
+      }
+    }
+  }
+  return items;
 }
 
 // --- Routes ---------------------------------------------------------------
@@ -431,20 +528,67 @@ export interface BuildTarget {
 
 export const BUILDING_LIST: BuildingDef[] = [BUILDING_DEFS.guard, BUILDING_DEFS.outpost];
 
-// plain-01 routes (tile index = row * 16 + col). All three share the trunk
-// (0,2) -> (3,2), split at the row-3 junction, and re-merge at (10,4) ->
-// (10,1) -> (8,1) -> (8,0) for the final approach to the beacon.
+// plain-01 routes — authored as [col, row] corner points and converted to
+// flat tile indices (row * width + col) below, so the board size lives in ONE
+// place (PLAIN01_WIDTH/HEIGHT). Consecutive points must share a row or a col
+// (axis-aligned runs). All three routes share the trunk (2,0) -> (2,4) and
+// merge again at the bottom row for the final approach to the beacon (19,18).
+const PLAIN01_WIDTH = 20;
+const PLAIN01_HEIGHT = 20;
+
+/** Route authoring format: corner points as [col, row] pairs. */
+type RoutePath = Array<[number, number]>;
+
+/** Convert a [col, row] path to flat tile indices for the sim/render. */
+function routeIndices(width: number, path: RoutePath): number[] {
+  return path.map(([c, r]) => r * width + c);
+}
+
+const PLAIN01_PATHS: Record<"short" | "mid" | "long", RoutePath> = {
+  // 36 tiles: straight south past the mid split, east along row 10, south to
+  // the bottom row, east into the beacon.
+  short: [
+    [2, 0],
+    [2, 10],
+    [10, 10],
+    [10, 18],
+    [19, 18],
+  ],
+  // 44 tiles: east to col 8, south to row 9, east to col 14, south to row 15,
+  // west to col 10, south into the shared tail.
+  mid: [
+    [2, 0],
+    [2, 4],
+    [8, 4],
+    [8, 9],
+    [14, 9],
+    [14, 15],
+    [10, 15],
+    [10, 18],
+    [19, 18],
+  ],
+  // 60 tiles: east to col 8, north to row 2, east to col 16, south to row 9,
+  // west to col 12, south to row 13, west to col 6, south into the tail —
+  // the scenic route through the whole valley.
+  long: [
+    [2, 0],
+    [2, 4],
+    [8, 4],
+    [8, 2],
+    [16, 2],
+    [16, 9],
+    [12, 9],
+    [12, 13],
+    [6, 13],
+    [6, 18],
+    [19, 18],
+  ],
+};
+
 const PLAIN01_ROUTES: MapRoutes = {
-  // 24 tiles: row 3 east to col 6, dip to row 5, cut south down col 4 to
-  // row 10, west to col 1, north into the beacon.
-  short: [2, 50, 54, 86, 84, 164, 161, 129, 128],
-  // 33 tiles: row 3 east to col 10, south to row 6, west one, south to row 8,
-  // west to col 4, then the shared merge tail.
-  mid: [2, 50, 58, 106, 105, 137, 132, 164, 161, 129, 128],
-  // 40 tiles: row 3 east to col 10, north to row 1, east along row 1 to
-  // col 14, south to row 6, west one to col 13, south to row 9, west to
-  // col 10, north to row 8, west to col 4, then the shared merge tail.
-  long: [2, 50, 58, 26, 30, 110, 109, 157, 154, 138, 132, 164, 161, 129, 128],
+  short: routeIndices(PLAIN01_WIDTH, PLAIN01_PATHS.short),
+  mid: routeIndices(PLAIN01_WIDTH, PLAIN01_PATHS.mid),
+  long: routeIndices(PLAIN01_WIDTH, PLAIN01_PATHS.long),
 };
 
 // Paint tile === 1 on every cell walked by any route (waypoints are connected
@@ -474,12 +618,12 @@ export const MAPS: Record<string, MapDef> = {
   "plain-01": {
     id: "plain-01",
     displayName: "Open Fields",
-    width: 16,
-    height: 12,
+    width: PLAIN01_WIDTH,
+    height: PLAIN01_HEIGHT,
     // Tiles are painted from the union of the three routes below, so the road
     // can never drift out of sync with the waypoints. Shared trunk/merge
     // segments are simply painted once.
-    tiles: buildRouteTiles(16, 12, PLAIN01_ROUTES),
+    tiles: buildRouteTiles(PLAIN01_WIDTH, PLAIN01_HEIGHT, PLAIN01_ROUTES),
     // Legacy render helpers read this; it aliases the mid route.
     waypoints: PLAIN01_ROUTES.mid,
     routes: PLAIN01_ROUTES,

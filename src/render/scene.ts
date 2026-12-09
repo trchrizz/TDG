@@ -631,8 +631,6 @@ export function buildScene(
   if (pathDecor) root.add(pathDecor);
 
   // 5. Back mountains + spawn cave
-  const firstWp = map.waypoints[0];
-  const exitWp = map.waypoints[1] ?? firstWp;
   root.add(buildBackMountainsAndCave(map, river.riverColsAtNorth));
 
   // 6. Beacon tower at the end of the road, door facing the road the enemies arrive on
@@ -660,10 +658,12 @@ export function buildScene(
   }
   root.add(tower.group);
 
-  // 7. Interior flora (instanced, swaying) + boulders on buildable tiles
-  //    (rows/cols 1..n-2 keep clear of the mountains)
+  // 7. Interior flora (instanced, swaying) + boulders on buildable tiles.
+  //    Positions come from the seed-driven scatter items baked into the map
+  //    by buildContext (same seed -> same layout, sim obstacles included).
   const sways: SwayInstances[] = [];
   {
+    const scatter = map.scatter ?? [];
     const rocks: THREE.BufferGeometry[] = [];
     const rand = (() => {
       let s = 99;
@@ -671,45 +671,30 @@ export function buildScene(
     })();
     const mk = (parts: THREE.BufferGeometry[]) => mergeGeometries(parts, false)!;
     const floraMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
-    const pineI = new SwayInstances(mk(makePineTree(1, rand)), floraMat, 24, 0.03, 1);
-    const oakI = new SwayInstances(mk(makeOakTree(1, rand, 1)), floraMat, 24, 0.03, 1);
-    const birchI = new SwayInstances(mk(makeBirchTree(1, rand, 1)), floraMat, 24, 0.035, 1);
-    const bushI = new SwayInstances(mk(makeBush(1, rand)), floraMat, 24, 0.06, 1);
+    // Capacity scales with the scatter so big boards never overflow the pools.
+    const cap = Math.max(24, scatter.length + 1);
+    const pineI = new SwayInstances(mk(makePineTree(1, rand)), floraMat, cap, 0.03, 1);
+    const oakI = new SwayInstances(mk(makeOakTree(1, rand, 1)), floraMat, cap, 0.03, 1);
+    const birchI = new SwayInstances(mk(makeBirchTree(1, rand, 1)), floraMat, cap, 0.035, 1);
+    const bushI = new SwayInstances(mk(makeBush(1, rand)), floraMat, cap, 0.06, 1);
     const white = new THREE.Color(1, 1, 1);
-    let rockCount = 0, treeCount = 0, bushCount = 0;
 
-    for (let row = 1; row < h - 1; row++) {
-      for (let col = 1; col < w - 1; col++) {
-        const idx = row * w + col;
-        if (map.tiles[idx] !== 0) continue;
-        if (idx === firstWp || idx === exitWp || idx === lastWp) continue;
-
-        const roll = rand();
-        const ox = col + 0.5 + (rand() - 0.5) * 0.2;
-        const oz = row + 0.5 + (rand() - 0.5) * 0.2;
-        if (roll < 0.09 && rockCount < 10) {
-          map.tiles[idx] = 2;
-          const s = 0.65 + rand() * 0.65;
-          const rk = makeRock(s, rand);
-          rk.translate(ox, 0.1 * s, oz);
-          rocks.push(rk);
-          for (let k = 0; k < 2; k++) {
-            const pb = makeRock(0.25 + rand() * 0.2, rand);
-            pb.translate(ox + (rand() - 0.5) * 0.5, 0.02, oz + (rand() - 0.5) * 0.5);
-            rocks.push(pb);
-          }
-          rockCount++;
-        } else if (roll >= 0.09 && roll < 0.22 && treeCount < 16) {
-          map.tiles[idx] = 2;
-          const kind = rand();
-          const sc = 0.8 + rand() * 0.4;
-          (kind < 0.5 ? pineI : kind < 0.8 ? oakI : birchI).add(ox, 0, oz, rand() * Math.PI * 2, sc, white);
-          treeCount++;
-        } else if (roll >= 0.22 && roll < 0.31 && bushCount < 10) {
-          map.tiles[idx] = 2;
-          bushI.add(ox, 0, oz, rand() * Math.PI * 2, 0.9 + rand() * 0.5, white);
-          bushCount++;
+    for (const item of scatter) {
+      if (item.kind === "rock") {
+        const rk = makeRock(item.scale, rand);
+        rk.rotateY(item.rot);
+        rk.translate(item.ox, 0.1 * item.scale, item.oz);
+        rocks.push(rk);
+        for (const p of item.pebbles) {
+          const pb = makeRock(p.s, rand);
+          pb.translate(item.ox + p.dx, 0.02, item.oz + p.dz);
+          rocks.push(pb);
         }
+      } else if (item.kind === "bush") {
+        bushI.add(item.ox, 0, item.oz, item.rot, item.scale, white);
+      } else {
+        const inst = item.kind === "pine" ? pineI : item.kind === "oak" ? oakI : birchI;
+        inst.add(item.ox, 0, item.oz, item.rot, item.scale, white);
       }
     }
 

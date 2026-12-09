@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { MapDef } from "../data/types.ts";
+import { computeRiverCells } from "../data/river.ts";
 import { colorizeGeometry } from "./mountains.ts";
 
 // Water level of the stream once it has left the board (a small weir drops it
@@ -33,60 +34,7 @@ const sstep = (a: number, b: number, v: number) => {
 };
 
 // Pick river cells from row 0 (north mountain spring) to row h - 1 (south exit).
-function computeRiverCells(map: MapDef): Array<[number, number]> {
-  const w = map.width;
-  const h = map.height;
-  const wp0 = map.waypoints[0];
-  const wpLast = map.waypoints[map.waypoints.length - 1];
-  const spawnCol = wp0 % w;
-  const spawnRow = Math.floor(wp0 / w);
-  const baseCol = wpLast % w;
-  const baseRow = Math.floor(wpLast / w);
 
-  const isValidCol = (col: number) => {
-    if (col <= 1 || col >= w - 2) return false;
-    for (let r = 0; r < h; r++) {
-      if (r === spawnRow && col === spawnCol) return false;
-      if (r === baseRow && col === baseCol) return false;
-      const idx = r * w + col;
-      if (map.tiles[idx] === 1) {
-        const upRoad = r > 0 && map.tiles[(r - 1) * w + col] === 1;
-        const downRoad = r < h - 1 && map.tiles[(r + 1) * w + col] === 1;
-        if (upRoad || downRoad) return false;
-      }
-    }
-    return true;
-  };
-
-  let startCol = Math.floor(w * 0.45);
-  if (!isValidCol(startCol)) {
-    for (let offset = 1; offset < w; offset++) {
-      if (isValidCol(startCol + offset)) {
-        startCol += offset;
-        break;
-      }
-      if (isValidCol(startCol - offset)) {
-        startCol -= offset;
-        break;
-      }
-    }
-  }
-
-  const cells: Array<[number, number]> = [];
-  let curCol = startCol;
-  const bendRow = Math.floor(h * 0.45);
-  const altCol = curCol + 1;
-  const canBend = isValidCol(altCol) && map.tiles[bendRow * w + curCol] === 0 && map.tiles[bendRow * w + altCol] === 0;
-
-  for (let row = 0; row < h; row++) {
-    cells.push([curCol, row]);
-    if (canBend && row === bendRow) {
-      curCol = altCol;
-      cells.push([curCol, row]);
-    }
-  }
-  return cells;
-}
 
 function makeBridgeGeometry(eastWest: boolean): THREE.BufferGeometry[] {
   const parts: THREE.BufferGeometry[] = [];
@@ -218,7 +166,11 @@ export function buildRiverAndBridges(map: MapDef): RiverBuildResult {
   const h = map.height;
   const rand = makeRng(909);
 
-  const cells = computeRiverCells(map);
+  // Prefer the river baked into the run map by buildContext (sim + scatter
+  // see the exact same cells); fall back to computing it for preview maps.
+  const cells: Array<[number, number]> = map.river
+    ? map.river.map((idx) => [idx % w, Math.floor(idx / w)] as [number, number])
+    : computeRiverCells(map);
   const cellSet = new Set<number>(cells.map(([c, r]) => r * w + c));
   const bridgeTiles = new Set<number>();
   const riverColsAtNorth = new Set<number>();
@@ -250,11 +202,11 @@ export function buildRiverAndBridges(map: MapDef): RiverBuildResult {
     const idx = row * w + col;
     if (row === 0) riverColsAtNorth.add(col);
 
+    // Water tiles are already obstacles (=== 2) in the run map; road
+    // crossings are bridges. No tile mutation here anymore.
     const isRoad = map.tiles[idx] === 1;
     if (isRoad) {
       bridgeTiles.add(idx);
-    } else {
-      map.tiles[idx] = 2; // impassable: no towers in water
     }
 
     const wTile = new THREE.PlaneGeometry(1.02, 1.02, 2, 2);
