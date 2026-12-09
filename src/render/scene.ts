@@ -12,7 +12,7 @@ import {
 } from "./mountains.ts";
 import { buildRiverAndBridges } from "./river.ts";
 import { createPathTelegraph } from "./pathTelegraph.ts";
-import { createVortex } from "./vortex.ts";
+import { createVortex, VORTEX_BEACON, VORTEX_SPAWN } from "./vortex.ts";
 import { buildBeaconTower } from "./beacon.ts";
 import { buildRuins, ruinSites } from "./ruins.ts";
 import { Ambient, SwayInstances } from "./ambient.ts";
@@ -640,9 +640,17 @@ export function buildScene(
   const tower = buildBeaconTower();
   tower.group.position.set(bx, 0, bz);
   // Magic circle at the tower's feet: glowing ground runes + upward light rays.
-  const vortex = createVortex();
+  const vortex = createVortex(VORTEX_BEACON);
   vortex.mesh.position.set(bx, 0.02, bz);
   root.add(vortex.mesh);
+  // Red summoning circle at the spawn cave: enemies pour out of here.
+  const spawnVortex = createVortex(VORTEX_SPAWN);
+  {
+    const sx = (map.waypoints[0] % w) + 0.5;
+    const sz = Math.floor(map.waypoints[0] / w) + 0.5;
+    spawnVortex.mesh.position.set(sx, 0.02, sz);
+  }
+  root.add(spawnVortex.mesh);
   {
     const lc = lastWp % w, lr = Math.floor(lastWp / w);
     let yaw = Math.PI / 2;
@@ -773,6 +781,7 @@ export function buildScene(
       mysticShrine.crystal.position.y = shrineCrystalBaseY + Math.sin(time * 2.4) * 0.05;
       tower.setState(ratio, time);
       vortex.update(time);
+      spawnVortex.update(time);
     },
   };
 }

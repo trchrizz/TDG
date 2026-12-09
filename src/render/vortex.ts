@@ -10,6 +10,25 @@
 // (hidden when the beacon breaks).
 import * as THREE from "three";
 
+export interface VortexPalette {
+  /** Deep tone of the glow (ring body / ray base). */
+  deep: [number, number, number];
+  /** Bright tone (ring rim / ray tips). */
+  bright: [number, number, number];
+}
+
+/** Hell-green spell circle around the beacon tower. */
+export const VORTEX_BEACON: VortexPalette = {
+  deep: [0.25, 1.0, 0.42],
+  bright: [0.85, 1.0, 0.88],
+};
+
+/** Red summoning circle at the enemy spawn cave. */
+export const VORTEX_SPAWN: VortexPalette = {
+  deep: [1.0, 0.2, 0.16],
+  bright: [1.0, 0.8, 0.72],
+};
+
 export interface Vortex {
   mesh: THREE.Group;
   /** Drive per frame with scene time. */
@@ -33,6 +52,8 @@ void main() {
 const CIRCLE_FRAG = /* glsl */ `
 uniform float uTime;
 uniform float uIntensity;
+uniform vec3 uDeep;
+uniform vec3 uBright;
 varying vec2 vUv;
 
 void main() {
@@ -59,7 +80,7 @@ void main() {
   float glow = (rim * 1.0 + inner * 0.8 + sigil * 0.5) * pulse;
   glow *= 1.0 - smoothstep(0.95, 1.0, r); // fade at the very edge
 
-  vec3 col = mix(vec3(0.3, 0.8, 1.0), vec3(0.9, 0.98, 1.0), rim * 0.6);
+  vec3 col = mix(uDeep, uBright, rim * 0.6);
   float a = clamp(glow, 0.0, 1.0) * uIntensity;
   gl_FragColor = vec4(col * (0.7 + glow * 1.3), a);
 }
@@ -81,6 +102,8 @@ const RAY_FRAG = /* glsl */ `
 uniform float uTime;
 uniform float uIntensity;
 uniform float uPhase;
+uniform vec3 uDeep;
+uniform vec3 uBright;
 varying vec2 vUv;
 
 void main() {
@@ -98,7 +121,7 @@ void main() {
   float flicker = 0.75 + 0.25 * sin(uTime * 2.6 + uPhase * 3.1);
 
   float a = vertical * horizontal * bands * flicker * uIntensity;
-  vec3 col = mix(vec3(0.35, 0.85, 1.0), vec3(0.9, 0.99, 1.0), vertical * 0.6);
+  vec3 col = mix(uDeep, uBright, vertical * 0.6);
   gl_FragColor = vec4(col * (0.8 + bands * 0.8), a);
 }
 `;
@@ -108,10 +131,17 @@ const RAY_HEIGHT = 1.5;
 const RAY_WIDTH = 0.16;
 const RING_RADIUS = 0.95;
 
-export function createVortex(): Vortex {
+export function createVortex(palette: VortexPalette = VORTEX_BEACON): Vortex {
   const group = new THREE.Group();
+  const deep = new THREE.Color(...palette.deep);
+  const bright = new THREE.Color(...palette.bright);
 
-  const circleUniforms = { uTime: { value: 0 }, uIntensity: { value: 1 } };
+  const circleUniforms = {
+    uTime: { value: 0 },
+    uIntensity: { value: 1 },
+    uDeep: { value: deep },
+    uBright: { value: bright },
+  };
   const circleMat = new THREE.ShaderMaterial({
     uniforms: circleUniforms,
     vertexShader: CIRCLE_VERT,
@@ -136,6 +166,8 @@ export function createVortex(): Vortex {
       uTime: { value: 0 },
       uIntensity: { value: 1 },
       uPhase: { value: (i / RAY_COUNT) * Math.PI * 2 },
+      uDeep: { value: deep },
+      uBright: { value: bright },
     };
     rayUniforms.push(uniforms);
     const mat = new THREE.ShaderMaterial({
