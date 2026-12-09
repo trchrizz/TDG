@@ -4,11 +4,15 @@
 // the SimSnapshot type from data/types.ts and never touches ECS component
 // stores directly.
 import type { Sim } from "./sim.ts";
+import type { GameContext } from "./context.ts";
+import { npcStats, buildingStats } from "./world.ts";
 import type {
   SimSnapshot,
   SnapshotEnemy,
   SnapshotProjectile,
   SnapshotTower,
+  SnapshotBuilding,
+  SnapshotNpc,
 } from "../data/types.ts";
 
 /**
@@ -17,9 +21,21 @@ import type {
  * resolved to positions (living targets only), status narrowed to the two
  * fields the visuals use.
  */
-export function buildSnapshot(sim: Sim): SimSnapshot {
+export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
   const { world } = sim;
-  const { Position, Enemy, Projectile, Tower, Movable, Dead, Status, Health, Velocity } = sim.comps;
+  const {
+    Position,
+    Enemy,
+    Projectile,
+    Tower,
+    Movable,
+    Dead,
+    Status,
+    Health,
+    Velocity,
+    Building,
+    Npc,
+  } = sim.comps;
   const enemies: SnapshotEnemy[] = [];
   for (const e of world.query(Enemy, Movable, Position)) {
     if (e.has(Dead)) continue;
@@ -79,5 +95,101 @@ export function buildSnapshot(sim: Sim): SimSnapshot {
     });
   }
 
-  return { generation: world.generation, enemies, projectiles, towers };
+  // --- Buildings (rev8) ---
+  // facingX/Z = Vektor Gebäude → Blocker-Tile; ohne Blocker-Tile der nächste
+  // Nachbar-Wegtile (N,O,S,W); Fallback (0,1).
+  const buildings: SnapshotBuilding[] = [];
+  const npcs: SnapshotNpc[] = [];
+  for (const b of world.query(Building, Position)) {
+    if (b.has(Dead)) continue;
+    const bu = b.get(Building);
+    const pos = b.get(Position);
+    let blockerX: number | null = null;
+    let blockerZ: number | null = null;
+    let facingX = 0;
+    let facingZ = 1;
+    if (bu.blockerTileIdx != null) {
+      blockerX = ctx.tileCenterX[bu.blockerTileIdx];
+      blockerZ = ctx.tileCenterY[bu.blockerTileIdx];
+      const dx = blockerX - pos.x;
+      const dz = blockerZ - pos.y;
+      const d = Math.hypot(dx, dz);
+      if (d > 1e-4) {
+        facingX = dx / d;
+        facingZ = dz / d;
+      }
+    } else {
+      // Ausrichtung zur nächstgelegenen Straße (für Render-Rotation).
+      const col = Math.floor(pos.x);
+      const row = Math.floor(pos.y);
+      const neighbors: Array<[number, number]> = [
+        [col, row - 1],
+        [col + 1, row],
+        [col, row + 1],
+        [col - 1, row],
+      ];
+      for (const [c2, r2] of neighbors) {
+        if (c2 < 0 || r2 < 0 || c2 >= ctx.map.width || r2 >= ctx.map.height) continue;
+        if (ctx.map.tiles[r2 * ctx.map.width + c2] !== 1) continue;
+        const dx = ctx.tileCenterX[r2 * ctx.map.width + c2] - pos.x;
+        const dz = ctx.tileCenterY[r2 * ctx.map.width + c2] - pos.y;
+        const d = Math.hypot(dx, dz);
+        if (d > 1e-4) {
+          facingX = dx / d;
+          facingZ = dz / d;
+        }
+        break;
+      }
+    }
+    const stats = npcStats(bu.defId, bu.tier);
+
+    // Garnison-Slots: slotIndex/slotCount direkt aus npcIds (kein Extra-Feld
+    // am NPC, kein ECS-Lookup im Render). npcAlive/engagedAny zählen NUR
+    // lebende NPCs — die Liste kann kurz Tote enthalten (cleanup purge't
+    // erst am Tick-Ende, garrison filtert beim nächsten Tick).
+    let npcAlive = 0;
+    let engagedAny = false;
+    const slotCount = bu.npcIds.length;
+    for (let i = 0; i < slotCount; i++) {
+      const npcEntity = world.getEntity(bu.npcIds[i]);
+      if (!npcEntity || npcEntity.has(Dead) || !npcEntity.has(Npc)) continue;
+      const n = npcEntity.get(Npc);
+      const npos = npcEntity.get(Position);
+      const nhealth = npcEntity.get(Health);
+      npcAlive++;
+      if (n.engaged > 0) engagedAny = true;
+      npcs.push({
+        id: npcEntity.id,
+        defId: n.defId,
+        x: npos.x,
+        z: npos.z ?? npos.y,
+        hp: nhealth.current,
+        hpMax: nhealth.max,
+        facingX: n.facingX,
+        facingZ: n.facingY,
+        // Attack-Fenster (rev4): attackTimer > cooldown - 0.15.
+        attacking: n.attackTimer > stats.attackCooldown - 0.15,
+        slotIndex: i,
+        slotCount,
+        blockerX,
+        blockerZ,
+      });
+    }
+    buildings.push({
+      id: b.id,
+      defId: bu.defId,
+      x: pos.x,
+      z: pos.y ?? pos.z,
+      tier: bu.tier,
+      blockerX,
+      blockerZ,
+      facingX,
+      facingZ,
+      npcAlive,
+      npcMax: buildingStats(bu.defId, bu.tier).garrisonSize,
+      engagedAny,
+    });
+  }
+
+  return { generation: world.generation, enemies, projectiles, towers, buildings, npcs };
 }

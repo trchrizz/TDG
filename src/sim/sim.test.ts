@@ -8,7 +8,10 @@ import { createSim } from "./sim.ts";
 import { createRng } from "./rng.ts";
 import { buildContext, startWave } from "./context.ts";
 import { placeTower } from "./build.ts";
+import { placeBuilding, upgradeBuilding, sellBuilding, buildingAt } from "./buildings.ts";
+import { buildingStats, npcStats } from "./world.ts";
 import { buildSnapshot } from "./snapshot.ts";
+import { ENEMY_DEFS, type RouteName } from "../data/types.ts";
 
 const DT = 1 / 60;
 const FRAMES = 300; // 5 simulated seconds
@@ -76,7 +79,7 @@ test("buildSnapshot exposes render-readable state without world access", () => {
   startWave(ctx);
   for (let frame = 0; frame < 120; frame++) {
     sim.world.step(DT, ctx);
-    const snap = buildSnapshot(sim);
+    const snap = buildSnapshot(sim, ctx);
     assert.equal(snap.generation, sim.world.generation);
     assert.ok(snap.towers.length >= 1, "snapshot must include placed towers");
     for (const t of snap.towers) {
@@ -88,7 +91,7 @@ test("buildSnapshot exposes render-readable state without world access", () => {
       assert.ok(e.hp <= e.hpMax, "enemy hp within bounds");
     }
   }
-  assert.ok(buildSnapshot(sim).enemies.length > 0 || ctx.lives < 20, "wave should have progressed");
+  assert.ok(buildSnapshot(sim, ctx).enemies.length > 0 || ctx.lives < 20, "wave should have progressed");
 });
 
 test("two sims run independently (singleton decoupling proof)", () => {
@@ -130,6 +133,370 @@ test("rng resume: restoring saved state continues the exact same stream", () => 
   for (let i = 0; i < 50; i++) {
     assert.equal(a.next(), resumed.next(), "resumed stream must match the original");
   }
+});
+
+// --- Buildings & NPCs (rev8) ------------------------------------------------
+
+/**
+ * Manueller Enemy-Spawn (waveSpawner.spawnEnemy ist nicht exportiert) — gibt
+ * den Tests deterministische Kontrolle über Route, HP und Anzahl.
+ */
+function spawnTestEnemy(
+  sim: ReturnType<typeof createSim>,
+  ctx: ReturnType<typeof buildContext>,
+  defId: string,
+  route: RouteName = "mid",
+  hpOverride?: number
+): any {
+  const { Enemy, Position, Health, Velocity, Movable } = sim.comps;
+  const def = ENEMY_DEFS[defId];
+  const startIdx = ctx.map.routes![route][0];
+  const e = sim.world.createEntity();
+  e.add(Position, { x: ctx.tileCenterX[startIdx], y: ctx.tileCenterY[startIdx] });
+  e.add(Velocity, { dx: 0, dy: 0 });
+  const hp = hpOverride ?? def.health;
+  e.add(Health, { current: hp, max: hp });
+  e.add(Movable, null);
+  e.add(Enemy, {
+    defId,
+    route,
+    waypointIndex: 0,
+    reward: def.reward,
+    damage: def.damage,
+    statusResistance: 0,
+    speed: def.speed * 0.5,
+    engagedNpcId: null,
+    meleeTimer: 0,
+  });
+  return e;
+}
+
+function step(sim: any, ctx: any, frames: number) {
+  for (let i = 0; i < frames; i++) sim.world.step(DT, ctx);
+}
+
+test("tier stats: buildingStats/npcStats resolve multipliers explicitly", () => {
+  assert.equal(buildingStats("guard", 0).garrisonSize, 1);
+  assert.equal(buildingStats("guard", 0).maxEngaged, 1);
+  assert.equal(buildingStats("guard", 2).garrisonSize, 2);
+  assert.equal(buildingStats("guard", 2).maxEngaged, 2);
+  assert.equal(buildingStats("outpost", 2).garrisonSize, 3);
+
+  assert.equal(npcStats("guard", 0).health, 80);
+  assert.equal(npcStats("guard", 1).health, 80 * 1.4);
+  assert.equal(npcStats("guard", 2).damage, 4 * 1.7);
+  assert.equal(npcStats("outpost", 0).health, 45);
+  assert.equal(npcStats("outpost", 1).health, 45 * 1.45);
+  assert.equal(npcStats("outpost", 2).damage, 7 * 1.75);
+  assert.equal(npcStats("guard", 1).attackRange, 0.6); // Keinem Multiplizierer unterworfen
+});
+
+test("guard placement rules: needs adjacent free path tile, ground only", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  // (12,5) ist Bauland, hat aber keinen Nachbar-Wegtile → invalid.
+  const r1 = placeBuilding(sim, ctx, 12, 5, "guard");
+  assert.equal(r1.ok, false, "guard without adjacent path must not place");
+  // Wegtile selbst ist nie Platzierbar.
+  const r2 = placeBuilding(sim, ctx, 6, 3, "guard");
+  assert.equal(r2.ok, false, "path tile must not accept buildings");
+  // Gerades Wegstück: (6,4) direkt südlich der Row-3-Achse → valid.
+  const r3 = placeBuilding(sim, ctx, 6, 2, "guard");
+  assert.equal(r3.ok, true, `valid placement failed: ${r3.reason}`);
+  assert.equal(sim.blockers.size, 1, "blocker tile must be reserved");
+  assert.equal(sim.blockers.get(54), r3.entity.id, "blocker tile = N neighbor (6,3)=54");
+});
+
+test("guard blocks enemies on a STRAIGHT segment; engage cap = 1", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  placeBuilding(sim, ctx, 6, 2, "guard");
+  const guard = sim.world.query(sim.comps.Npc)[0];
+  const guardPos = guard.get(sim.comps.Position);
+  assert.ok(Math.abs(guardPos.x - 6.5) < 1e-6 && Math.abs(guardPos.y - 3.5) < 1e-6, "guard stands on blocker tile center");
+
+  // 3 unverwundbare Grunts (HP-Override), damit der Guard nicht killt und der
+  // Test den Bind-Zustand isoliert prüfen kann.
+  const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const e3 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+
+  // 10s: Bind bei ~6.4s, danach ~3.5s Melee (≈21 dmg < 80 HP — Guard überlebt).
+  step(sim, ctx, 600);
+
+  const en1 = e1.get(sim.comps.Enemy);
+  const p1 = e1.get(sim.comps.Position);
+  assert.equal(en1.engagedNpcId, guard.id, "first enemy must bind the guard");
+  // Gestoppt DIREKT vor dem Schild (Tile-Grenze x≈5.5), nicht 3 Tiles früher.
+  assert.ok(p1.x > 5.2 && p1.x < 6.2, `enemy should stop right before the tile, x=${p1.x}`);
+  // Engage-Cap: die anderen beiden laufen frei vorbei.
+  assert.equal(e2.get(sim.comps.Enemy).engagedNpcId, null, "second enemy must not bind");
+  assert.equal(e3.get(sim.comps.Enemy).engagedNpcId, null, "third enemy must not bind");
+  assert.ok(e2.get(sim.comps.Position).x > 6.6, "second enemy walked past the guard");
+  assert.ok(e3.get(sim.comps.Position).x > 6.6, "third enemy walked past the guard");
+  // Der gebundene Feind hat den Wächter attackiert (Melee).
+  assert.ok(guard.get(sim.comps.Health).current < 80, "guard took melee damage");
+});
+
+test("tower kill frees the bind: next enemy binds (no ghost-lock)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  placeBuilding(sim, ctx, 6, 2, "guard");
+  placeTower(sim, ctx, 7, 2, "cannon"); // range 2.5 deckt die Blocker-Stelle
+  const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid");
+
+  // Feind 1 bindet und wird vom Cannon getötet (2 Treffer à 12 >= 20 HP).
+  // cleanup purge't tote Entities pro Tick → has(Health) wird false.
+  let e1Dead = false;
+  for (let frame = 0; frame < 900 && !e1Dead; frame++) {
+    sim.world.step(DT, ctx);
+    if (!e1.has(sim.comps.Health) || e1.get(sim.comps.Health).current <= 0) e1Dead = true;
+  }
+  assert.ok(e1Dead, "cannon must kill the bound enemy");
+
+  // Erst NACH dem Tod einen zweiten Feind spawnen. Der Guard muss wieder
+  // binden können — zählt der tote Bind-Zähler weiter (Ghost-Lock), läuft
+  // dieser Feind einfach vorbei.
+  const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  let bound = false;
+  for (let frame = 0; frame < 900 && !bound; frame++) {
+    sim.world.step(DT, ctx);
+    if (e2.get(sim.comps.Enemy).engagedNpcId != null) bound = true;
+  }
+  assert.ok(bound, "after the bound enemy died, the next enemy must bind (no ghost-lock)");
+});
+
+test("guard death frees the path immediately", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  placeBuilding(sim, ctx, 6, 2, "guard");
+  const guard = sim.world.query(sim.comps.Npc)[0];
+  const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid");
+
+  // Bis zum Bind warten.
+  for (let frame = 0; frame < 600; frame++) {
+    sim.world.step(DT, ctx);
+    if (e1.get(sim.comps.Enemy).engagedNpcId != null) break;
+  }
+  assert.equal(e1.get(sim.comps.Enemy).engagedNpcId, guard.id, "enemy bound");
+
+  // Wächter auf 1 HP setzen — der nächste Melee-Hitz (6) tötet ihn.
+  guard.get(sim.comps.Health).current = 1;
+  let guardDead = false;
+  for (let frame = 0; frame < 180; frame++) {
+    sim.world.step(DT, ctx);
+    if (!guard.has(sim.comps.Health) || guard.get(sim.comps.Health).current <= 0) {
+      guardDead = true;
+      break;
+    }
+  }
+  assert.ok(guardDead, "guard must die to melee");
+
+  // Weg frei: Feind läuft weiter (x wächst über die Tile-Grenze hinaus).
+  const xBefore = e1.get(sim.comps.Position).x;
+  step(sim, ctx, 120);
+  assert.equal(e1.get(sim.comps.Enemy).engagedNpcId, null, "bind must be released");
+  assert.ok(e1.get(sim.comps.Position).x > xBefore + 0.5, "enemy walks on after guard death");
+});
+
+test("pre-wave: no double spawn at wave 1; refill only from wave 2 on", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  placeBuilding(sim, ctx, 6, 2, "guard");
+  const b = buildingAt(sim, 6, 2);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "garrison spawns immediately at placement");
+
+  startWave(ctx);
+  step(sim, ctx, 5);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "wave 1 start must NOT double-spawn");
+
+  // Wächter mitten in Welle 1 töten → Slot bleibt leer, bis Welle 2 startet.
+  const guard = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
+  guard.get(sim.comps.Health).current = 0;
+  step(sim, ctx, 5);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 0, "dead guard filtered out mid-wave");
+
+  // Welle zu Ende warten (alle Feinde geleakt/getötet), dann Welle 2 starten.
+  let frames = 0;
+  while (ctx.waveActive && frames < 5000) {
+    sim.world.step(DT, ctx);
+    frames++;
+  }
+  assert.equal(ctx.waveActive, false, "wave must end without towers");
+  // Ein Tick mit waveActive=false, damit das Rising-Edge-Flag im
+  // garrisonSystem sauber zurückgesetzt wird (wie im echten Spiel).
+  step(sim, ctx, 2);
+  startWave(ctx);
+  step(sim, ctx, 3);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "wave 2 start refills the missing slot");
+  const revived = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
+  assert.ok(revived && !revived.has(sim.comps.Dead), "revived guard is alive");
+  assert.equal(revived.get(sim.comps.Health).current, 80, "revive spawns with full HP");
+});
+
+test("mid-wave restart: no phantom revive / double spawn before wave 1", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  placeBuilding(sim, ctx, 6, 2, "guard");
+  startWave(ctx);
+  step(sim, ctx, 60);
+
+  // Mid-Wave-Restart: world.clear + frischer Context (wie main.tsx restart).
+  sim.world.clear();
+  const ctx2 = buildContext("plain-01", { gold: 500, lives: 50 });
+  const res = placeBuilding(sim, ctx2, 6, 2, "guard");
+  assert.equal(res.ok, true, `re-placing after restart failed: ${res.reason}`);
+  startWave(ctx2);
+  step(sim, ctx2, 5);
+
+  const b = buildingAt(sim, 6, 2);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "no double spawn after restart");
+  assert.equal(sim.blockers.size, 1, "registry holds exactly the new guard's tile");
+  assert.equal(sim.blockers.get(b.get(sim.comps.Building).blockerTileIdx), b.id, "registry entry points at the new building");
+});
+
+test("upgrade revives instantly and adds the Lv3 second guard", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  placeBuilding(sim, ctx, 6, 2, "guard");
+  const b = buildingAt(sim, 6, 2);
+  const guard = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
+
+  // Wächter töten (Slot leer), dann Upgrade mitten in der "Phase".
+  guard.get(sim.comps.Health).current = 0;
+  step(sim, ctx, 3);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 0);
+
+  const up1 = upgradeBuilding(sim, ctx, b);
+  assert.equal(up1.ok, true);
+  assert.equal(b.get(sim.comps.Building).tier, 1);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "upgrade revives the missing slot instantly");
+  const revived = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
+  assert.equal(revived.get(sim.comps.Health).current, npcStats("guard", 1).health, "revive uses tier-scaled max HP");
+
+  // Zweites Upgrade → Lv3 mit 2 Wächtern auf dem Blocker-Tile.
+  const up2 = upgradeBuilding(sim, ctx, b);
+  assert.equal(up2.ok, true);
+  assert.equal(b.get(sim.comps.Building).tier, 2);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 2, "Lv3 garrison size = 2");
+  for (const id of b.get(sim.comps.Building).npcIds) {
+    const p = sim.world.getEntity(id)!.get(sim.comps.Position);
+    assert.ok(Math.abs(p.x - 6.5) < 1e-6 && Math.abs(p.y - 3.5) < 1e-6, "both guards on the blocker tile");
+  }
+});
+
+test("Lv3: two enemies bind two guards; guard death rebinds; sell clears registry", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  placeBuilding(sim, ctx, 6, 2, "guard");
+  const b = buildingAt(sim, 6, 2);
+  upgradeBuilding(sim, ctx, b);
+  upgradeBuilding(sim, ctx, b);
+  const ids = b.get(sim.comps.Building).npcIds.slice();
+  const guardA = sim.world.getEntity(ids[0])!;
+  const guardB = sim.world.getEntity(ids[1])!;
+
+  const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  step(sim, ctx, 900);
+
+  assert.equal(e1.get(sim.comps.Enemy).engagedNpcId, guardA.id, "enemy 1 binds guard A");
+  assert.equal(e2.get(sim.comps.Enemy).engagedNpcId, guardB.id, "enemy 2 binds guard B");
+
+  // Break-Hysterese: der gebundene Feind darf nicht aus eigenem Willen
+  // loslassen (er steht fest, Distanz << 1.35).
+  assert.equal(e1.get(sim.comps.Enemy).engagedNpcId, guardA.id, "bound enemy stays bound (hysteresis)");
+
+  // Wächter A töten → Feind 1 muss zu Wächter B rebinden.
+  guardA.get(sim.comps.Health).current = 0;
+  step(sim, ctx, 5);
+  let rebindFrames = 0;
+  while (e1.get(sim.comps.Enemy).engagedNpcId !== guardB.id && rebindFrames < 300) {
+    sim.world.step(DT, ctx);
+    rebindFrames++;
+  }
+  assert.equal(e1.get(sim.comps.Enemy).engagedNpcId, guardB.id, "orphaned enemy rebinds the free guard");
+  assert.equal(sim.blockers.size, 1, "registry survives guard death until sell");
+
+  // Sell: Registry leer, Garnison weg.
+  const sell = sellBuilding(sim, ctx, b);
+  assert.equal(sell.ok, true);
+  assert.equal(sim.blockers.size, 0, "sell clears the registry entry");
+  assert.equal(sim.world.query(sim.comps.Npc).length, 0, "garrison removed on sell");
+});
+
+test("snapshot attacking flag holds a 0.15s window, not a 1-tick boolean", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  placeBuilding(sim, ctx, 6, 2, "guard");
+  spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+
+  let sawAttack = false;
+  let consecutive = 0;
+  let maxConsecutive = 0;
+  for (let frame = 0; frame < 900; frame++) {
+    sim.world.step(DT, ctx);
+    const snap = buildSnapshot(sim, ctx);
+    if (snap.npcs.length > 0 && snap.npcs[0].attacking) {
+      sawAttack = true;
+      consecutive++;
+      maxConsecutive = Math.max(maxConsecutive, consecutive);
+    } else {
+      consecutive = 0;
+    }
+  }
+  assert.ok(sawAttack, "guard must attack the bound enemy");
+  // 0.15s Fenster bei 60fps ≈ 9 Frames; tolerance 5..14.
+  assert.ok(maxConsecutive >= 5 && maxConsecutive <= 14, `attack window frames = ${maxConsecutive}`);
+});
+
+test("outpost raiders chase within leash and return home", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50 });
+  const res = placeBuilding(sim, ctx, 6, 2, "outpost");
+  assert.equal(res.ok, true);
+  const b = buildingAt(sim, 6, 2);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 2, "outpost garrison = 2");
+  const raider = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
+  const raiderPos = raider.get(sim.comps.Position);
+  const homeX = raider.get(sim.comps.Npc).homeX;
+  const homeY = raider.get(sim.comps.Npc).homeY;
+  // Slot-Offset direkt im Heimpunkt verankert.
+  assert.ok(Math.abs(raiderPos.x - homeX) < 1e-6 && Math.abs(raiderPos.y - homeY) < 1e-6);
+
+  const enemy = spawnTestEnemy(sim, ctx, "grunt", "mid");
+  // 10s: Feind marschiert bis in die Leash-Zone, Raider schlägt 3x.
+  // (Der Raider TÖTET ihn ggf. — Distanz deshalb pro Frame mitlesen.)
+  let minDistToHome = Infinity;
+  let maxChase = 0;
+  for (let frame = 0; frame < 600; frame++) {
+    sim.world.step(DT, ctx);
+    if (enemy.has(sim.comps.Position)) {
+      const ep = enemy.get(sim.comps.Position);
+      minDistToHome = Math.min(minDistToHome, Math.hypot(ep.x - homeX, ep.y - homeY));
+    }
+    // Der Raider kehrt nach dem Kill schnell zurück — die max. Verfolgungs-
+    // distanz über die ganze Zeit messen, nicht den Endzustand.
+    maxChase = Math.max(maxChase, Math.hypot(raiderPos.x - homeX, raiderPos.y - homeY));
+  }
+
+  assert.ok(
+    minDistToHome < npcStats("outpost", 0).leashRange,
+    `enemy entered the leash radius (minDist=${minDistToHome.toFixed(2)})`
+  );
+  assert.ok(maxChase > 0.3, `raider left home to chase (maxDist=${maxChase.toFixed(2)})`);
+  // Raider-Schaden (7/Schlag) hat den 20-HP-Grunt-getötet oder beschädigt.
+  const enemyDamaged =
+    !enemy.has(sim.comps.Health) || enemy.get(sim.comps.Health).current < ENEMY_DEFS.grunt.health;
+  assert.ok(enemyDamaged, "raider damaged the enemy");
+
+  // Feind restlos entfernen → Raider kehrt zum (versetzten) Heimpunkt zurück.
+  if (enemy.has(sim.comps.Health)) enemy.get(sim.comps.Health).current = 0;
+  step(sim, ctx, 240);
+  assert.ok(
+    Math.hypot(raiderPos.x - homeX, raiderPos.y - homeY) < 0.05,
+    "raider returns to its home slot"
+  );
 });
 
 test("context carries seed and resumable rngState", () => {

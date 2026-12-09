@@ -5,9 +5,11 @@
 // selected tower), and the build-mode def.
 import * as THREE from "three";
 import { canPlaceAt } from "../sim/build.ts";
+import { canPlaceBuildingAt } from "../sim/buildings.ts";
+import { findBlockerTile } from "../sim/blockers.ts";
 import type { Sim } from "../sim/sim.ts";
 import type { GameContext } from "../sim/context.ts";
-import { TOWER_DEFS } from "../data/types.ts";
+import { TOWER_DEFS, BUILDING_DEFS, type BuildTarget } from "../data/types.ts";
 import type { CameraController } from "./camera.ts";
 import type { SelectionInfo } from "./selection.ts";
 
@@ -21,7 +23,12 @@ export class PlacementController {
   private hoverCol = -1;
   private hoverRow = -1;
   private hoverValid = true;
-  private previewDefId: string | null = null;
+  // rev7/rev8: what is being placed (tower OR building namespace).
+  private buildTarget: BuildTarget | null = null;
+  // Guard-post blocker preview: a small additive rune ring shown on the
+  // auto-chosen adjacent path tile — same findBlockerTile() the sim uses,
+  // so preview and reality can never diverge.
+  private blockerPreview: THREE.Mesh;
 
   constructor(
     private scene: THREE.Scene,
@@ -58,6 +65,25 @@ export class PlacementController {
     );
     this.rangeRing.rotation.x = -Math.PI / 2;
     this.scene.add(this.rangeRing);
+
+    this.blockerPreview = new THREE.Mesh(
+      new THREE.RingGeometry(0.16, 0.3, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0x3b82f6,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    );
+    this.blockerPreview.rotation.x = -Math.PI / 2;
+    this.blockerPreview.position.y = 0.06;
+    this.blockerPreview.visible = false;
+    this.scene.add(this.blockerPreview);
   }
 
   private makeRangeRingTexture(): THREE.CanvasTexture {
@@ -93,20 +119,33 @@ export class PlacementController {
     this.hoverCol = col;
     this.hoverRow = row;
     // Always reflect buildability: green on free tiles, red on paths,
-    // stones, trees, and occupied tiles.
-    this.hoverValid = canPlaceAt(this.sim, this.ctxProvider(), col, row);
+    // stones, trees, and occupied tiles. Buildings use their own validity
+    // (guard posts additionally need a free adjacent path tile).
+    if (this.buildTarget && this.buildTarget.kind === "building") {
+      this.hoverValid = canPlaceBuildingAt(
+        this.sim,
+        this.ctxProvider(),
+        col,
+        row,
+        this.buildTarget.defId
+      );
+    } else {
+      this.hoverValid = canPlaceAt(this.sim, this.ctxProvider(), col, row);
+    }
   }
 
   clearHover() {
     this.hoverCol = this.hoverRow = -1;
   }
 
-  setBuildMode(defId: string | null) {
-    this.previewDefId = defId;
+  setBuildTarget(target: BuildTarget | null) {
+    this.buildTarget = target;
+    if (!target) this.blockerPreview.visible = false;
   }
 
   clearBuildMode() {
-    this.previewDefId = null;
+    this.buildTarget = null;
+    this.blockerPreview.visible = false;
   }
 
   // Per-frame indicator refresh: tile highlight + range ring.
@@ -127,20 +166,25 @@ export class PlacementController {
     }
 
     // Range ring: prefer the selected tower, else the tower being placed.
+    // noRing selections (guard posts / pinned building panels) skip the ring.
     let ringVisible = false;
     let rx = 0;
     let rz = 0;
     let range = 0;
     if (selection) {
-      ringVisible = true;
+      ringVisible = !selection.noRing;
       rx = selection.col + 0.5;
       rz = selection.row + 0.5;
       range = selection.range;
-    } else if (this.previewDefId && this.hoverCol >= 0) {
+    } else if (
+      this.buildTarget &&
+      this.buildTarget.kind === "tower" &&
+      this.hoverCol >= 0
+    ) {
       ringVisible = true;
       rx = this.hoverCol + 0.5;
       rz = this.hoverRow + 0.5;
-      range = TOWER_DEFS[this.previewDefId].range;
+      range = TOWER_DEFS[this.buildTarget.defId].range;
     }
     this.rangeRing.visible = ringVisible;
     if (ringVisible) {
@@ -148,5 +192,38 @@ export class PlacementController {
       const r = Math.max(0.5, range);
       this.rangeRing.scale.set(r, r, r);
     }
+
+    // Guard-post blocker preview: rune ring on the auto-chosen adjacent path
+    // tile (rev8). Anchored to the selected build tile while the build menu is
+    // open (hover is paused then), else to the hovered tile — same
+    // findBlockerTile() the sim uses, so preview and reality never diverge.
+    let blockerVisible = false;
+    if (
+      this.buildTarget &&
+      this.buildTarget.kind === "building" &&
+      BUILDING_DEFS[this.buildTarget.defId]?.needsAdjacentPath
+    ) {
+      const anchorCol = selection ? selection.col : this.hoverCol;
+      const anchorRow = selection ? selection.row : this.hoverRow;
+      if (anchorCol >= 0) {
+        const ctx = this.ctxProvider();
+        const valid = canPlaceBuildingAt(
+          this.sim,
+          ctx,
+          anchorCol,
+          anchorRow,
+          this.buildTarget.defId
+        );
+        const idx = valid
+          ? findBlockerTile(ctx.map, this.sim.blockers, anchorCol, anchorRow)
+          : null;
+        if (idx != null) {
+          const w = ctx.map.width;
+          this.blockerPreview.position.set((idx % w) + 0.5, 0.06, Math.floor(idx / w) + 0.5);
+          blockerVisible = true;
+        }
+      }
+    }
+    this.blockerPreview.visible = blockerVisible;
   }
 }

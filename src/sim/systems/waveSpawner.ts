@@ -90,6 +90,10 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       damage: def.damage,
       statusResistance: Math.min(0.85, (def.statusResistance ?? 0) + Math.max(0, w - 8) * 0.015),
       speed: def.speed * speedMult * 0.5, // global -50% enemy walk speed
+      // Blocker-Bind-State: leerer Bind, Melee-Tick bereit (s. blockers.ts /
+      // systems/buildings.ts).
+      engagedNpcId: null,
+      meleeTimer: 0,
     });
     e.add(Movable, null);
   }

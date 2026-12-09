@@ -80,6 +80,59 @@ export interface EnemyDef {
   probItemDmgBoost: number;
   probItemAtkSpeed: number;
   probItemGoldMulti: number;
+  // Melee damage this enemy deals to a blocker NPC per landed hit
+  // (enemies are monsters, not tapirs — slightly above normal damage).
+  meleeDamage: number;
+  // Seconds between melee hits on a blocker NPC.
+  meleeCooldown: number;
+  meshRecipe: string;
+  color: [number, number, number];
+}
+
+// --- Buildings (Guard Post / Outpost) --------------------------------------
+// Placeable buildings that spawn a garrison of NPC units. Tier multipliers
+// live here (NOT on NpcDef) — buildingStats()/npcStats() resolve them.
+
+export interface BuildingDef {
+  id: string;
+  displayName: string;
+  cost: number;
+  // Maps to a procedural mesh builder in render/meshes.ts.
+  meshRecipe: string;
+  // Glow-/Tint-Akzent wie Türme.
+  color: [number, number, number];
+  // Garnison-Typ (key into NPC_DEFS).
+  npcDefId: string;
+  // Pro Tier explizit: [Lv1, Lv2, Lv3].
+  garrisonSizes: number[];
+  // guard: true (benötigt benachbarten Wegtile als Blocker), outpost: false.
+  needsAdjacentPath: boolean;
+  // Nur Guard: Engage-Limit pro Tier (Feinde, die gleichzeitig gebunden
+  // werden). Array wie garrisonSizes (Lv3 z.B. [1, 1, 2]).
+  maxEngaged?: number[];
+  // Index = aktuelles Tier; Eintrag 0 ist das Upgrade Tier 0 -> 1.
+  upgradeTiers: {
+    cost: number;
+    healthMultiplier: number;
+    damageMultiplier: number;
+  }[];
+}
+
+export interface NpcDef {
+  id: string;
+  displayName: string;
+  health: number;
+  // NPC-Schlag (Basiswert; Tier-Multiplizizer kommen vom Gebäude).
+  damage: number;
+  // Sekunden zwischen NPC-Schlägen.
+  attackCooldown: number;
+  // Nahkampf-Distanz (Tiles).
+  attackRange: number;
+  mode: "blocker" | "attacker";
+  // Nur attacker: wie weit der Söldner von homeX/homeY läuft.
+  leashRange?: number;
+  // Nur attacker: Laufgeschwindigkeit in Tiles/s.
+  moveSpeed?: number;
   meshRecipe: string;
   color: [number, number, number];
 }
@@ -227,6 +280,8 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     probItemDmgBoost: 0.02,
     probItemAtkSpeed: 0.02,
     probItemGoldMulti: 0.03,
+    meleeDamage: 6,
+    meleeCooldown: 1.0,
     meshRecipe: "grunt",
     color: [0.75, 0.35, 0.35],
   },
@@ -249,6 +304,8 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     probItemDmgBoost: 0.05,
     probItemAtkSpeed: 0.05,
     probItemGoldMulti: 0.08,
+    meleeDamage: 4,
+    meleeCooldown: 1.0,
     meshRecipe: "runner",
     color: [0.85, 0.6, 0.25],
   },
@@ -272,6 +329,8 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     probItemDmgBoost: 0.1,
     probItemAtkSpeed: 0.05,
     probItemGoldMulti: 0.15,
+    meleeDamage: 12,
+    meleeCooldown: 1.0,
     meshRecipe: "tank",
     color: [0.45, 0.6, 0.4],
   },
@@ -294,10 +353,83 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     probItemDmgBoost: 0.5,
     probItemAtkSpeed: 0.25,
     probItemGoldMulti: 1,
+    meleeDamage: 25,
+    meleeCooldown: 1.0,
     meshRecipe: "boss",
     color: [0.6, 0.25, 0.7],
   },
 };
+
+// --- Buildings & NPCs (Guard Post / Outpost garrisons) ---------------------
+
+export const BUILDING_DEFS: Record<string, BuildingDef> = {
+  guard: {
+    id: "guard",
+    displayName: "Guard Post",
+    cost: 60,
+    meshRecipe: "guardPost",
+    color: [0.23, 0.51, 0.96],
+    npcDefId: "guardNpc",
+    garrisonSizes: [1, 1, 2],
+    needsAdjacentPath: true,
+    maxEngaged: [1, 1, 2],
+    upgradeTiers: [
+      { cost: 55, healthMultiplier: 1.4, damageMultiplier: 1.35 },
+      { cost: 110, healthMultiplier: 1.8, damageMultiplier: 1.7 },
+    ],
+  },
+  outpost: {
+    id: "outpost",
+    displayName: "Outpost",
+    cost: 110,
+    meshRecipe: "outpost",
+    color: [0.85, 0.25, 0.22],
+    npcDefId: "raiderNpc",
+    garrisonSizes: [2, 2, 3],
+    needsAdjacentPath: false,
+    upgradeTiers: [
+      { cost: 90, healthMultiplier: 1.45, damageMultiplier: 1.4 },
+      { cost: 180, healthMultiplier: 1.9, damageMultiplier: 1.75 },
+    ],
+  },
+};
+
+export const NPC_DEFS: Record<string, NpcDef> = {
+  guardNpc: {
+    id: "guardNpc",
+    displayName: "Guard",
+    health: 80,
+    damage: 4,
+    attackCooldown: 1.0,
+    attackRange: 0.6,
+    mode: "blocker",
+    meshRecipe: "guardNpc",
+    color: [0.23, 0.51, 0.96],
+  },
+  raiderNpc: {
+    id: "raiderNpc",
+    displayName: "Raider",
+    health: 45,
+    damage: 7,
+    attackCooldown: 0.8,
+    attackRange: 0.9,
+    mode: "attacker",
+    leashRange: 2.2,
+    moveSpeed: 2.8,
+    meshRecipe: "raiderNpc",
+    color: [0.94, 0.27, 0.27],
+  },
+};
+
+// Feste Reihenfolge für UI/Hotkeys (Index 0 → Taste 5, Index 1 → Taste 6).
+// rev7/rev8: the build picker targets EITHER a tower OR a building — the
+// kind disambiguates the defId namespace (TOWER_DEFS vs BUILDING_DEFS).
+export interface BuildTarget {
+  kind: "tower" | "building";
+  defId: string;
+}
+
+export const BUILDING_LIST: BuildingDef[] = [BUILDING_DEFS.guard, BUILDING_DEFS.outpost];
 
 // plain-01 routes (tile index = row * 16 + col). All three share the trunk
 // (0,2) -> (3,2), split at the row-3 junction, and re-merge at (10,4) ->
@@ -397,6 +529,45 @@ export interface SnapshotTower {
   targetZ: number | null;
 }
 
+export interface SnapshotBuilding {
+  id: number;
+  defId: string;
+  x: number;
+  z: number;
+  tier: number;
+  // Center of the auto-chosen blocker tile (guard) — null for outposts.
+  blockerX: number | null;
+  blockerZ: number | null;
+  // Ausrichtung zur Straße (Gebäude → Blocker-Tile bzw. → nächster Nachbar-
+  // Wegtile, Fallback (0, 1)). Der Render rotiert das Mesh damit zur Straße.
+  facingX: number;
+  facingZ: number;
+  npcAlive: number;
+  npcMax: number;
+  // Irgendein Wächter bindet gerade einen Feind? Treibt die Helligkeit des
+  // Blocker-Tile-Decals (gedimmt = idle, hell = Engage aktiv).
+  engagedAny: boolean;
+}
+
+export interface SnapshotNpc {
+  id: number;
+  defId: string;
+  x: number;
+  z: number;
+  hp: number;
+  hpMax: number;
+  facingX: number;
+  facingZ: number;
+  // Zeitfenster (attackTimer > cooldown - 0.15), kein 1-Tick-Bolean.
+  attacking: boolean;
+  // Render-Versatz für mehrere Wächter auf einem Blocker-Tile (Lv3-Guard)
+  // OHNE ECS-Lookup: Position = blockerTile ± 0.22 senkrecht zur Wegrichtung.
+  slotIndex: number;
+  slotCount: number;
+  blockerX: number | null;
+  blockerZ: number | null;
+}
+
 export interface SimSnapshot {
   // Bumped by the sim on every world reset — render drops per-ID bookkeeping
   // when it changes (entity IDs recycle from 1 after a reset).
@@ -404,4 +575,6 @@ export interface SimSnapshot {
   enemies: SnapshotEnemy[];
   projectiles: SnapshotProjectile[];
   towers: SnapshotTower[];
+  buildings: SnapshotBuilding[];
+  npcs: SnapshotNpc[];
 }

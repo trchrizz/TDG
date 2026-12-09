@@ -1,8 +1,10 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
+import type { BlockerRegistry } from "../blockers.ts";
+import { firstFreeGuard, probeAheadTile } from "../blockers.ts";
 import { mapRoutes, type RouteName } from "../../data/types.ts";
 
-export function registerMovement(world: ECSWorld, c: SimComponents) {
+export function registerMovement(world: ECSWorld, c: SimComponents, blockers: BlockerRegistry) {
   const { Position, Velocity, Enemy, Movable, Status, Dead } = c;
 
   world.defineSystem(
@@ -15,6 +17,49 @@ export function registerMovement(world: ECSWorld, c: SimComponents) {
         const en = e.get(Enemy);
         const wps = routes[en.route as RouteName] ?? routes.mid;
         const last = wps.length - 1;
+
+        // --- Blocker-Stop (rev8, 2.4) ---
+        // 1) Gebundener Feind: steht und schaut seinen Wächter an.
+        if (en.engagedNpcId != null) {
+          const boundNpc = world.getEntity(en.engagedNpcId);
+          if (boundNpc != null && !boundNpc.has(Dead)) {
+            vel.dx = 0;
+            vel.dy = 0;
+            continue;
+          }
+          // Wächter tot → Bind lösen, danach normal weiterlaufen.
+          en.engagedNpcId = null;
+        } else {
+          // 2) Ungebunden: VORAUSLIEGENDER Wegtile (nicht nur der
+          // waypointIndex-Tile — sonst würden Guards auf geraden
+          // Straßenstücken ignoriert). probeAheadTile ist derselbe
+          // Pure-Helper wie in blockerCombatSystem.
+          const wpIdx = wps[Math.min(en.waypointIndex, last)];
+          const probeIdx = probeAheadTile(
+            ctx.map,
+            pos,
+            wpIdx,
+            ctx.tileCenterX,
+            ctx.tileCenterY
+          );
+          if (probeIdx >= 0) {
+            const buildingId = blockers.get(probeIdx);
+            if (buildingId != null) {
+              const building = world.getEntity(buildingId);
+              const guard =
+                building != null && !building.has(Dead)
+                  ? firstFreeGuard(building, world, c)
+                  : null;
+              if (guard != null) {
+                // Freier Wächter wartet auf diesem Tile → stoppen, bevor der
+                // Feind das Tile betritt.
+                vel.dx = 0;
+                vel.dy = 0;
+                continue;
+              }
+            }
+          }
+        }
 
         let speed = en.speed;
         if (e.has(Status)) {

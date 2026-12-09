@@ -2,6 +2,8 @@
 // no more module-load side effects on a singleton world).
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
+import type { BlockerRegistry } from "../blockers.ts";
+import { registerGarrison, registerNpcCombat, registerBlockerCombat } from "./buildings.ts";
 import { registerMovement } from "./movement.ts";
 import { registerTargeting } from "./targeting.ts";
 import { registerAttack } from "./attack.ts";
@@ -9,8 +11,20 @@ import { registerProjectile } from "./projectile.ts";
 import { registerWaveSpawner } from "./waveSpawner.ts";
 import { registerCleanup } from "./cleanup.ts";
 
-export function registerAllSystems(world: ECSWorld, comps: SimComponents) {
-  registerMovement(world, comps);
+// Reihenfolge (rev8, bestätigt):
+// garrison → npcCombat → blockerCombat → movement → targeting → attack →
+// projectile → waveSpawner → cleanup. defineEarlyTickSystems (Position +=
+// Velocity * dt) läuft davor; gebundene Feinde haben im Bind-Tick noch einen
+// dt-Schritt (x ≈ 4.46-Beispiel) — die 1.35-Break-Hysterese fängt das ab.
+export function registerAllSystems(
+  world: ECSWorld,
+  comps: SimComponents,
+  blockers: BlockerRegistry
+) {
+  registerGarrison(world, comps, blockers);
+  registerNpcCombat(world, comps);
+  registerBlockerCombat(world, comps, blockers);
+  registerMovement(world, comps, blockers);
   registerTargeting(world, comps);
   registerAttack(world, comps);
   registerProjectile(world, comps);
