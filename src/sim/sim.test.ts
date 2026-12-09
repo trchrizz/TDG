@@ -16,16 +16,16 @@ import { ENEMY_DEFS, type RouteName } from "../data/types.ts";
 const DT = 1 / 60;
 // Fixed seed for all test contexts: the seed-driven flora scatter must not
 // drop obstacles onto the tiles the tests build on (verified free for 19).
-const TEST_SEED = 6;
-const FRAMES = 360;
+const TEST_SEED = 12;
+const FRAMES = 600;
  // 6 simulated seconds
 
-test("init map, place one tower, tick 360 frames", () => {
+test("init map, place one tower, tick 600 frames", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
 
-  // Cannon beside the row-4 corridor so enemies walk through its range.
-  const res = placeTower(sim, ctx, 5, 3, "cannon");
+  // Cannon beside the row-6 corridor so enemies walk through its range.
+  const res = placeTower(sim, ctx, 5, 5, "cannon");
   assert.equal(res.ok, true, `placement failed: ${res.reason}`);
   const tower = res.entity!;
   assert.ok(ctx.gold < 500, "tower cost was deducted from gold");
@@ -70,7 +70,7 @@ test("world.clear bumps generation and recycles entity IDs", () => {
   // IDs restart at 1 after a reset — render-side bookkeeping keys off the
   // generation counter so stale per-ID state never leaks across a restart.
   const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
-  const res = placeTower(sim, ctx, 5, 3, "cannon");
+  const res = placeTower(sim, ctx, 5, 5, "cannon");
   assert.equal(res.ok, true);
   assert.ok(res.entity!.id < 10, "entity IDs should restart low after clear");
 });
@@ -78,7 +78,7 @@ test("world.clear bumps generation and recycles entity IDs", () => {
 test("buildSnapshot exposes render-readable state without world access", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
-  const res = placeTower(sim, ctx, 5, 3, "cannon");
+  const res = placeTower(sim, ctx, 5, 5, "cannon");
   assert.equal(res.ok, true);
   startWave(ctx);
   for (let frame = 0; frame < 120; frame++) {
@@ -104,7 +104,7 @@ test("two sims run independently (singleton decoupling proof)", () => {
   const ctxA = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
   const ctxB = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
 
-  const resA = placeTower(simA, ctxA, 5, 3, "cannon");
+  const resA = placeTower(simA, ctxA, 5, 5, "cannon");
   assert.equal(resA.ok, true);
   startWave(ctxA);
 
@@ -198,26 +198,26 @@ test("tier stats: buildingStats/npcStats resolve multipliers explicitly", () => 
 test("guard placement rules: needs adjacent free path tile, ground only", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  // (12,5) ist Bauland, hat aber keinen Nachbar-Wegtile → invalid.
-  const r1 = placeBuilding(sim, ctx, 12, 5, "guard");
+  // (12,12) ist Bauland, hat aber keinen Nachbar-Wegtile → invalid.
+  const r1 = placeBuilding(sim, ctx, 12, 12, "guard");
   assert.equal(r1.ok, false, "guard without adjacent path must not place");
-  // Wegtile selbst ist nie Platzierbar (Row-4-Korridor).
-  const r2 = placeBuilding(sim, ctx, 6, 4, "guard");
+  // Wegtile selbst ist nie Platzierbar (Row-6-Korridor).
+  const r2 = placeBuilding(sim, ctx, 6, 6, "guard");
   assert.equal(r2.ok, false, "path tile must not accept buildings");
-  // Gerades Wegstück: (6,3) direkt nördlich der Row-4-Achse → valid.
-  const r3 = placeBuilding(sim, ctx, 6, 3, "guard");
+  // Gerades Wegstück: (6,5) direkt nördlich der Row-6-Achse → valid.
+  const r3 = placeBuilding(sim, ctx, 6, 5, "guard");
   assert.equal(r3.ok, true, `valid placement failed: ${r3.reason}`);
   assert.equal(sim.blockers.size, 1, "blocker tile must be reserved");
-  assert.equal(sim.blockers.get(86), r3.entity.id, "blocker tile = S neighbor (6,4)=86");
+  assert.equal(sim.blockers.get(126), r3.entity.id, "blocker tile = S neighbor (6,6)=126");
 });
 
 test("guard blocks enemies on a STRAIGHT segment; engage cap = 1", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  placeBuilding(sim, ctx, 6, 3, "guard");
+  placeBuilding(sim, ctx, 6, 5, "guard");
   const guard = sim.world.query(sim.comps.Npc)[0];
   const guardPos = guard.get(sim.comps.Position);
-  assert.ok(Math.abs(guardPos.x - 6.5) < 1e-6 && Math.abs(guardPos.y - 4.5) < 1e-6, "guard stands on blocker tile center");
+  assert.ok(Math.abs(guardPos.x - 6.5) < 1e-6 && Math.abs(guardPos.y - 6.5) < 1e-6, "guard stands on blocker tile center");
 
   // 3 unverwundbare Grunts (HP-Override), damit der Guard nicht killt und der
   // Test den Bind-Zustand isoliert prüfen kann.
@@ -225,9 +225,9 @@ test("guard blocks enemies on a STRAIGHT segment; engage cap = 1", () => {
   const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   const e3 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
 
-  // 13s: Bind bei ~6.8s (4 Tiles südlich + ~3.5 Tiles östlich), danach
-  // ~6s Melee (≈24 dmg < 80 HP — Guard überlebt).
-  step(sim, ctx, 780);
+  // 14s: Bind bei ~9.1s (6 Tiles südlich + 4 Tiles östlich), danach
+  // ~5s Melee (≈20 dmg < 80 HP — Guard überlebt).
+  step(sim, ctx, 840);
 
   const en1 = e1.get(sim.comps.Enemy);
   const p1 = e1.get(sim.comps.Position);
@@ -246,14 +246,14 @@ test("guard blocks enemies on a STRAIGHT segment; engage cap = 1", () => {
 test("tower kill frees the bind: next enemy binds (no ghost-lock)", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  placeBuilding(sim, ctx, 6, 3, "guard");
-  placeTower(sim, ctx, 7, 3, "cannon"); // range 2.5 deckt die Blocker-Stelle
+  placeBuilding(sim, ctx, 6, 5, "guard");
+  placeTower(sim, ctx, 7, 5, "cannon"); // range 2.5 deckt die Blocker-Stelle
   const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid");
 
   // Feind 1 bindet und wird vom Cannon getötet (2 Treffer à 12 >= 20 HP).
   // cleanup purge't tote Entities pro Tick → has(Health) wird false.
   let e1Dead = false;
-  for (let frame = 0; frame < 900 && !e1Dead; frame++) {
+  for (let frame = 0; frame < 1200 && !e1Dead; frame++) {
     sim.world.step(DT, ctx);
     if (!e1.has(sim.comps.Health) || e1.get(sim.comps.Health).current <= 0) e1Dead = true;
   }
@@ -264,7 +264,7 @@ test("tower kill frees the bind: next enemy binds (no ghost-lock)", () => {
   // dieser Feind einfach vorbei.
   const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   let bound = false;
-  for (let frame = 0; frame < 900 && !bound; frame++) {
+  for (let frame = 0; frame < 1500 && !bound; frame++) {
     sim.world.step(DT, ctx);
     if (e2.get(sim.comps.Enemy).engagedNpcId != null) bound = true;
   }
@@ -274,12 +274,12 @@ test("tower kill frees the bind: next enemy binds (no ghost-lock)", () => {
 test("guard death frees the path immediately", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  placeBuilding(sim, ctx, 6, 3, "guard");
+  placeBuilding(sim, ctx, 6, 5, "guard");
   const guard = sim.world.query(sim.comps.Npc)[0];
   const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid");
 
   // Bis zum Bind warten.
-  for (let frame = 0; frame < 600; frame++) {
+  for (let frame = 0; frame < 720; frame++) {
     sim.world.step(DT, ctx);
     if (e1.get(sim.comps.Enemy).engagedNpcId != null) break;
   }
@@ -307,8 +307,8 @@ test("guard death frees the path immediately", () => {
 test("pre-wave: no double spawn at wave 1; refill only from wave 2 on", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  placeBuilding(sim, ctx, 6, 3, "guard");
-  const b = buildingAt(sim, 6, 3);
+  placeBuilding(sim, ctx, 6, 5, "guard");
+  const b = buildingAt(sim, 6, 5);
   assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "garrison spawns immediately at placement");
 
   startWave(ctx);
@@ -342,19 +342,19 @@ test("pre-wave: no double spawn at wave 1; refill only from wave 2 on", () => {
 test("mid-wave restart: no phantom revive / double spawn before wave 1", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  placeBuilding(sim, ctx, 6, 3, "guard");
+  placeBuilding(sim, ctx, 6, 5, "guard");
   startWave(ctx);
   step(sim, ctx, 60);
 
   // Mid-Wave-Restart: world.clear + frischer Context (wie main.tsx restart).
   sim.world.clear();
   const ctx2 = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  const res = placeBuilding(sim, ctx2, 6, 3, "guard");
+  const res = placeBuilding(sim, ctx2, 6, 5, "guard");
   assert.equal(res.ok, true, `re-placing after restart failed: ${res.reason}`);
   startWave(ctx2);
   step(sim, ctx2, 5);
 
-  const b = buildingAt(sim, 6, 3);
+  const b = buildingAt(sim, 6, 5);
   assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "no double spawn after restart");
   assert.equal(sim.blockers.size, 1, "registry holds exactly the new guard's tile");
   assert.equal(sim.blockers.get(b.get(sim.comps.Building).blockerTileIdx), b.id, "registry entry points at the new building");
@@ -363,8 +363,8 @@ test("mid-wave restart: no phantom revive / double spawn before wave 1", () => {
 test("upgrade revives instantly and adds the Lv3 second guard", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  placeBuilding(sim, ctx, 6, 3, "guard");
-  const b = buildingAt(sim, 6, 3);
+  placeBuilding(sim, ctx, 6, 5, "guard");
+  const b = buildingAt(sim, 6, 5);
   const guard = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
 
   // Wächter töten (Slot leer), dann Upgrade mitten in der "Phase".
@@ -391,7 +391,7 @@ test("upgrade revives instantly and adds the Lv3 second guard", () => {
   for (const id of b.get(sim.comps.Building).npcIds) {
     const p = sim.world.getEntity(id)!.get(sim.comps.Position);
     assert.ok(Math.abs(Math.abs(p.x - 6.5) - 0.16) < 1e-6, "guard diagonal offset ±0.16 in x");
-    assert.ok(Math.abs(Math.abs(p.y - 4.5) - 0.16) < 1e-6, "guard diagonal offset ±0.16 in y");
+    assert.ok(Math.abs(Math.abs(p.y - 6.5) - 0.16) < 1e-6, "guard diagonal offset ±0.16 in y");
     xs.push(p.x);
     ys.push(p.y);
   }
@@ -402,8 +402,8 @@ test("upgrade revives instantly and adds the Lv3 second guard", () => {
 test("Lv3: two enemies bind two guards; guard death rebinds; sell clears registry", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  placeBuilding(sim, ctx, 6, 3, "guard");
-  const b = buildingAt(sim, 6, 3);
+  placeBuilding(sim, ctx, 6, 5, "guard");
+  const b = buildingAt(sim, 6, 5);
   upgradeBuilding(sim, ctx, b);
   upgradeBuilding(sim, ctx, b);
   const ids = b.get(sim.comps.Building).npcIds.slice();
@@ -442,7 +442,7 @@ test("Lv3: two enemies bind two guards; guard death rebinds; sell clears registr
 test("snapshot attacking flag holds a 0.15s window, not a 1-tick boolean", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  placeBuilding(sim, ctx, 6, 3, "guard");
+  placeBuilding(sim, ctx, 6, 5, "guard");
   spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
 
   let sawAttack = false;
@@ -467,9 +467,9 @@ test("snapshot attacking flag holds a 0.15s window, not a 1-tick boolean", () =>
 test("outpost raiders chase within leash and return home", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
-  const res = placeBuilding(sim, ctx, 6, 3, "outpost");
+  const res = placeBuilding(sim, ctx, 6, 5, "outpost");
   assert.equal(res.ok, true);
-  const b = buildingAt(sim, 6, 3);
+  const b = buildingAt(sim, 6, 5);
   assert.equal(b.get(sim.comps.Building).npcIds.length, 2, "outpost garrison = 2");
   const raider = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
   const raiderPos = raider.get(sim.comps.Position);
@@ -483,7 +483,7 @@ test("outpost raiders chase within leash and return home", () => {
   // (Der Raider TÖTET ihn ggf. — Distanz deshalb pro Frame mitlesen.)
   let minDistToHome = Infinity;
   let maxChase = 0;
-  for (let frame = 0; frame < 600; frame++) {
+  for (let frame = 0; frame < 720; frame++) {
     sim.world.step(DT, ctx);
     if (enemy.has(sim.comps.Position)) {
       const ep = enemy.get(sim.comps.Position);

@@ -545,43 +545,40 @@ function routeIndices(width: number, path: RoutePath): number[] {
 }
 
 const PLAIN01_PATHS: Record<"short" | "mid" | "long", RoutePath> = {
-  // 36 tiles: straight south past the mid split, east along row 10, south to
-  // the bottom row, east into the beacon.
+  // 33 tiles: follows the long route east along row 0 and south down col 8 —
+  // two tiles before the long route's first river bridge — then cuts straight
+  // down col 8 and merges back onto the long route's row-15 stretch to the
+  // beacon. No straight col-2 trunk anymore.
   short: [
     [2, 0],
-    [2, 10],
-    [10, 10],
-    [10, 18],
-    [19, 18],
+    [8, 0],
+    [8, 9],
+    [8, 15],
+    [5, 15],
+    [5, 18],
+    [0, 18],
   ],
-  // 44 tiles: east to col 8, south to row 9, east to col 14, south to row 15,
-  // west to col 10, south into the shared tail.
+  // 45 tiles: trunk to row 6, east along row 6, south down col 14, west into
+  // the beacon. Parallel segments keep >= 2 free tiles of distance.
   mid: [
     [2, 0],
-    [2, 4],
-    [8, 4],
-    [8, 9],
-    [14, 9],
-    [14, 15],
-    [10, 15],
-    [10, 18],
-    [19, 18],
+    [2, 6],
+    [14, 6],
+    [14, 18],
+    [0, 18],
   ],
-  // 60 tiles: east to col 8, north to row 2, east to col 16, south to row 9,
-  // west to col 12, south to row 13, west to col 6, south into the tail —
-  // the scenic route through the whole valley.
+  // 51 tiles: east along row 0, south down col 8, east along row 9, south down
+  // col 17, west along row 15, south down col 5, west into the beacon — the
+  // scenic loop through the whole valley.
   long: [
     [2, 0],
-    [2, 4],
-    [8, 4],
-    [8, 2],
-    [16, 2],
-    [16, 9],
-    [12, 9],
-    [12, 13],
-    [6, 13],
-    [6, 18],
-    [19, 18],
+    [8, 0],
+    [8, 9],
+    [17, 9],
+    [17, 15],
+    [5, 15],
+    [5, 18],
+    [0, 18],
   ],
 };
 
