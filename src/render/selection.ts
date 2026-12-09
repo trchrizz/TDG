@@ -11,6 +11,9 @@ export interface SelectionInfo {
   col: number;
   row: number;
   range: number;
+  // rev8: pin the float panel WITHOUT drawing a range ring (guard posts use
+  // the blocker-tile decal preview instead of a ring).
+  noRing?: boolean;
 }
 
 export class SelectionController {
@@ -29,8 +32,8 @@ export class SelectionController {
 
   // --- Public API ---------------------------------------------------------
 
-  setSelected(col: number, row: number, range: number) {
-    this.selected = { col, row, range };
+  setSelected(col: number, row: number, range: number, noRing = false) {
+    this.selected = { col, row, range, noRing };
   }
 
   clearSelected() {

@@ -6,17 +6,22 @@
 // yaw smoothing, muzzle glow, active-ID pruning). Pure code movement from
 // game.ts — behavior is byte-for-byte identical.
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry } from "./batches.ts";
 import { buildTowerLayer, buildTierMesh, TOWER_GLOW_ANCHORS, TOWER_LAYOUT } from "./meshes.ts";
 import { EnemyFleet } from "./enemies.ts";
+import { AllyFleet } from "./npcs.ts";
 import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import type { CameraController } from "./camera.ts";
 import type { FX } from "./vfx.ts";
 import { buildSnapshot } from "../sim/snapshot.ts";
 import type { Sim } from "../sim/sim.ts";
+import type { GameContext } from "../sim/context.ts";
 import {
   ENEMY_DEFS,
   TOWER_DEFS,
+  BUILDING_DEFS,
+  NPC_DEFS,
   type EnemyDef,
   type SnapshotEnemy,
   type SimSnapshot,
@@ -24,6 +29,21 @@ import {
 
 export class EntitySyncController {
   private fleet!: EnemyFleet;
+  private allyFleet!: AllyFleet;
+  // Buildings: same layer scheme as towers but WITHOUT turret/barrel — the
+  // whole mesh (base + lit + tier) is yaw-rotated toward the street. One
+  // InstancedManager per "<recipe>|<layer>"; keys live in this.buildings so
+  // they never collide with the tower managers.
+  private buildings = new Map<string, InstancedManager>();
+  // Rune decal on the auto-chosen blocker tile of every guard post: additive,
+  // dimmed while idle, bright while any sentry has an enemy bound.
+  private blockerDecals!: InstancedManager;
+  private activeDecalIds = new Set<number>();
+  private activeBuildingIds = new Map<string, Set<number>>();
+  private activeNpcIds = new Set<number>();
+  // Union of enemy + NPC ids for the SHARED hp-bg/hp-fg bar managers (rev7:
+  // entity ids come from the same ECS world, so they can never collide).
+  private barIds = new Set<number>();
   // Tiny billboard HP bars: dark backing plate + colored fill.
   private hpBg!: InstancedManager;
   private hpFg!: InstancedManager;
@@ -36,6 +56,10 @@ export class EntitySyncController {
 
   private towers = new Map<string, InstancedManager>();
   private sharedTowerMaterial!: THREE.MeshStandardMaterial;
+  // rev8 Phase E: building base materials get a subtle banner-sway vertex
+  // shader (per-recipe banner anchor uniform) + a shared uTime uniform.
+  private buildingBaseMats = new Map<string, THREE.MeshStandardMaterial>();
+  private waveTime = { value: 0 };
   private frostMaterial!: THREE.MeshPhysicalMaterial;
   private tierGoldMaterial!: THREE.MeshStandardMaterial;
   private tierRadiantMaterial!: THREE.MeshStandardMaterial;
@@ -97,14 +121,24 @@ export class EntitySyncController {
   private prevEnemyHealth = new Map<number, number>();
   private prevProjMeta = new Map<number, { x: number; z: number; visual: string; radius: number }>();
   private enemyFlash = new Map<number, number>();
+  // NPC bookkeeping: attacking rising-edge (one lunge per swing), hp-drop
+  // flashes, death-diff positions and the revive-puff seen-set.
+  private prevNpcAttacking = new Map<number, boolean>();
+  private prevNpcHealth = new Map<number, number>();
+  private prevNpcMeta = new Map<number, { x: number; z: number; r: number; g: number; b: number }>();
+  private npcFlash = new Map<number, number>();
+  private npcSeen = new Set<number>();
 
   constructor(
     threeScene: THREE.Scene,
     private camera: CameraController,
     private particles: FX,
-    private sim: Sim
+    private sim: Sim,
+    // Getter, weil game.ts beim Restart einen neuen ctx erzeugt.
+    private getCtx: () => GameContext
   ) {
     this.fleet = new EnemyFleet(ENEMY_DEFS, 1024);
+    this.allyFleet = new AllyFleet(NPC_DEFS, 64);
     // HP bars: left-anchored unit plane for the fill (scaled by hp ratio),
     // plain plane for the dark backing. Unlit so the color ramp reads clearly.
     const hpFillGeo = new THREE.PlaneGeometry(1, 1);
@@ -265,15 +299,101 @@ export class EntitySyncController {
     const glowManager = this.towers.get("glow")!;
     glowManager.mesh.castShadow = false;
     glowManager.mesh.receiveShadow = false;
+
+    // --- Buildings (rev8): guardPost + outpost, base/lit/tier layers only ---
+    for (const def of Object.values(BUILDING_DEFS)) {
+      const recipe = def.meshRecipe;
+      // Phase E polish: clone the shared stone material and inject a tiny
+      // banner-sway vertex displacement masked by distance to the banner
+      // anchor (local space). Phase varies per instance so neighbours don't
+      // sway in lockstep. Amplitude ~3cm — reads as wind, nothing more.
+      const banner =
+        def.id === "guard"
+          ? new THREE.Vector3(0.16, 0.86, -0.3)
+          : new THREE.Vector3(0.4, 0.72, 0.24);
+      const waveMat = this.sharedTowerMaterial.clone();
+      waveMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uTime = this.waveTime;
+        shader.uniforms.uBanner = { value: banner };
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            "#include <common>",
+            `#include <common>\nuniform float uTime;\nuniform vec3 uBanner;`
+          )
+          .replace(
+            "#include <begin_vertex>",
+            `#include <begin_vertex>
+            float bw = 1.0 - smoothstep(0.05, 0.3, distance(transformed, uBanner));
+            float bph = uTime * 2.6 + transformed.y * 7.0 + instanceMatrix[3][0] * 1.7 + instanceMatrix[3][2] * 2.3;
+            transformed.x += sin(bph) * 0.028 * bw;
+            transformed.z += cos(bph * 0.83) * 0.02 * bw;`
+          );
+      };
+      waveMat.customProgramCacheKey = () => `tdg-building-wave-${recipe}`;
+      this.buildingBaseMats.set(recipe, waveMat);
+
+      const baseGeo = buildTowerLayer(recipe, "base");
+      if (baseGeo) {
+        this.buildings.set(
+          `${recipe}|base`,
+          new InstancedManager(baseGeo, waveMat, 64)
+        );
+      }
+      const litGeo = buildTowerLayer(recipe, "lit");
+      if (litGeo) {
+        const mgr = new InstancedManager(litGeo, this.towerLitMaterial, 64);
+        mgr.mesh.castShadow = false;
+        mgr.mesh.receiveShadow = false;
+        this.buildings.set(`${recipe}|lit`, mgr);
+      }
+      for (let tier = 1; tier <= 2; tier++) {
+        const geo = buildTierMesh(recipe, tier);
+        if (!geo) continue;
+        this.buildings.set(
+          `${recipe}|${tier}`,
+          new InstancedManager(
+            geo,
+            tier === 1 ? this.tierGoldMaterial : this.tierRadiantMaterial,
+            64
+          )
+        );
+      }
+    }
+    // Blocker-tile rune decal: flat ring + center stud, additive.
+    const decalRing = new THREE.TorusGeometry(0.26, 0.028, 4, 18);
+    decalRing.rotateX(Math.PI / 2);
+    const decalStud = new THREE.OctahedronGeometry(0.09);
+    decalStud.scale(1, 0.25, 1);
+    this.blockerDecals = new InstancedManager(
+      mergeGeometries([decalRing, decalStud], false)!,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+      64
+    );
+    this.blockerDecals.mesh.castShadow = false;
+    this.blockerDecals.mesh.receiveShadow = false;
+    this.blockerDecals.mesh.renderOrder = 2;
+
     threeScene.add(
       ...this.fleet.meshes,
+      ...this.allyFleet.meshes,
       this.hpBg.mesh,
       this.hpFg.mesh,
       this.projectiles.mesh,
       this.bombs.mesh,
       this.tracers.mesh,
       this.frostBolts.mesh,
-      ...[...this.towers.values()].map((m) => m.mesh)
+      this.blockerDecals.mesh,
+      ...[...this.towers.values()].map((m) => m.mesh),
+      ...[...this.buildings.values()].map((m) => m.mesh)
     );
   }
 
@@ -360,11 +480,20 @@ export class EntitySyncController {
     this.towerHoldYaw.clear();
     this.towerIdleT.clear();
     this.activeTowerEnts.clear();
+    this.prevNpcAttacking.clear();
+    this.prevNpcHealth.clear();
+    this.prevNpcMeta.clear();
+    this.npcFlash.clear();
+    this.npcSeen.clear();
+    this.activeNpcIds.clear();
+    this.activeDecalIds.clear();
+    for (const set of this.activeBuildingIds.values()) set.clear();
+    this.allyFleet.clear();
   }
 
   update(dt: number, simTime: number) {
     this.simTime = simTime;
-    const snap = buildSnapshot(this.sim);
+    const snap = buildSnapshot(this.sim, this.getCtx());
     if (snap.generation !== this.lastGeneration) {
       this.lastGeneration = snap.generation;
       this.resetBookkeeping();
@@ -384,9 +513,19 @@ export class EntitySyncController {
     // parts), BARREL that slides back on recoil, and the pulsing muzzle glow orb.
     this.syncTowers(snap, dt);
 
-    // 4b. Sync hp bars with live enemies.
-    this.hpBg.syncActive(this.activeEnemyIds);
-    this.hpFg.syncActive(this.activeEnemyIds);
+    // 4a. Buildings (rev8): guard posts + outposts, rotated toward the street.
+    this.waveTime.value = this.simTime;
+    this.syncBuildings(snap);
+
+    // 4b. Friendly NPCs (rev8): sentries + raiders with shared HP bars.
+    this.syncNpcs(snap, dt);
+
+    // 4c. Sync hp bars with live enemies AND npcs (shared managers, rev7).
+    this.barIds.clear();
+    for (const id of this.activeEnemyIds) this.barIds.add(id);
+    for (const id of this.activeNpcIds) this.barIds.add(id);
+    this.hpBg.syncActive(this.barIds);
+    this.hpFg.syncActive(this.barIds);
   }
 
   private syncEnemies(snap: SimSnapshot, dt: number) {
@@ -667,5 +806,181 @@ export class EntitySyncController {
         this.towerIdleT.delete(id);
       }
     }
+  }
+
+  // --- Buildings (rev8) ------------------------------------------------------
+  // Same layer scheme as towers, but the WHOLE mesh turns: yaw from the
+  // snapshot facing vector, rasterized to 90° steps so the gate arch (outpost)
+  // and the open palisade (guard post) always face the road. No aim logic, no
+  // recoil — just a tier brightening and a pulsing lit layer (lantern/embers).
+  private syncBuildings(snap: SimSnapshot) {
+    for (const set of this.activeBuildingIds.values()) set.clear();
+    this.activeDecalIds.clear();
+
+    for (const b of snap.buildings) {
+      const def = BUILDING_DEFS[b.defId];
+      const recipe = def.meshRecipe;
+      const tierScale = 1 + b.tier * 0.06;
+      const bright = 1 + b.tier * 0.1;
+
+      const track = (key: string) => {
+        let set = this.activeBuildingIds.get(key);
+        if (!set) {
+          set = new Set<number>();
+          this.activeBuildingIds.set(key, set);
+        }
+        set.add(b.id);
+      };
+
+      // 90°-rasterized facing: atan2(facingX, facingZ) snapped to quadrants.
+      const yaw = Math.round(Math.atan2(b.facingX, b.facingZ) / (Math.PI / 2)) * (Math.PI / 2);
+      this.tmpQuat.setFromAxisAngle(this.UP_Y, yaw);
+      this.tmpVec.set(b.x, 0.02, b.z);
+      this.tmpScale.set(tierScale, tierScale, tierScale);
+      this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+      this.tmpColor.setRGB(bright, bright, bright);
+
+      const baseMgr = this.buildings.get(`${recipe}|base`);
+      if (baseMgr) {
+        baseMgr.place(b.id, { x: b.x, y: 0.02, z: b.z }, this.tmpMat4, this.tmpColor);
+        track(`${recipe}|base`);
+      }
+      if (b.tier > 0) {
+        const tierMgr = this.buildings.get(`${recipe}|${b.tier}`);
+        if (tierMgr) {
+          tierMgr.place(b.id, { x: b.x, y: 0.02, z: b.z }, this.tmpMat4, this.WHITE);
+          track(`${recipe}|${b.tier}`);
+        }
+      }
+      const litMgr = this.buildings.get(`${recipe}|lit`);
+      if (litMgr) {
+        // Phase E polish: lantern/ember flicker — slow breathing plus a fast
+        // two-frequency jitter so the light reads as fire, not a pulse lamp.
+        const t = this.simTime;
+        const flick =
+          0.06 * Math.sin(t * 12.7 + b.id * 3.1) * Math.sin(t * 7.9 + b.id);
+        const p = Math.max(
+          0.55,
+          0.82 + 0.12 * Math.sin(t * 3.1 + (b.id % 7)) + flick
+        );
+        this.tmpColor.setRGB(p, p, p);
+        litMgr.place(b.id, { x: b.x, y: 0.02, z: b.z }, this.tmpMat4, this.tmpColor);
+        track(`${recipe}|lit`);
+      }
+
+      // Blocker-tile rune decal (guard posts only): dimmed while no enemy is
+      // bound, bright + fast pulse while the engage is live.
+      if (b.blockerX != null && b.blockerZ != null) {
+        const active = b.engagedAny;
+        const pulse = active
+          ? 1.4 + 0.5 * Math.sin(this.simTime * 9 + b.id)
+          : 0.55 + 0.1 * Math.sin(this.simTime * 2 + b.id);
+        this.tmpQuat.identity();
+        this.tmpVec.set(b.blockerX, 0.05, b.blockerZ);
+        this.tmpScale.set(1, 1, 1);
+        this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+        this.tmpColor.setRGB(
+          Math.min(2, def.color[0] * pulse),
+          Math.min(2, def.color[1] * pulse),
+          Math.min(2, def.color[2] * pulse)
+        );
+        this.blockerDecals.place(b.id, { x: b.blockerX, y: 0.05, z: b.blockerZ }, this.tmpMat4, this.tmpColor);
+        this.activeDecalIds.add(b.id);
+      }
+    }
+
+    for (const [key, mgr] of this.buildings) {
+      mgr.syncActive(this.activeBuildingIds.get(key) ?? this.EMPTY_IDS);
+    }
+    this.blockerDecals.syncActive(this.activeDecalIds);
+  }
+
+  // --- Friendly NPCs (rev8) ---------------------------------------------------
+  // AllyFleet handles the visuals (idle bob, yaw smoothing, attack lunge, death
+  // fall, spawn scale-in). Here we drive it from the snapshot: attacking rising
+  // edge -> one lunge per swing, hp drops -> white flash, vanished ids -> death
+  // burst + corpse animation, freshly seen ids -> golden revive puff. HP bars
+  // reuse the ENEMY bar managers (rev7) tinted by faction color.
+  private syncNpcs(snap: SimSnapshot, dt: number) {
+    this.allyFleet.update(dt);
+    this.activeNpcIds.clear();
+
+    const camQ = this.camera.camera.quaternion;
+    const screenRight = this.tmpVec2.set(1, 0, 0).applyQuaternion(camQ);
+    const camFwd = this.tmpVec3.set(0, 0, -1).applyQuaternion(camQ);
+
+    // Decay hit flashes.
+    for (const [id, remaining] of this.npcFlash) {
+      const next = remaining - dt;
+      if (next <= 0) this.npcFlash.delete(id);
+      else this.npcFlash.set(id, next);
+    }
+
+    for (const n of snap.npcs) {
+      this.activeNpcIds.add(n.id);
+      const def = NPC_DEFS[n.defId];
+
+      // Attack rising edge: the snapshot flag is a 0.15s window, so at 30fps /
+      // 3x speed exactly one lunge plays per swing.
+      const wasAttacking = this.prevNpcAttacking.get(n.id) ?? false;
+      if (n.attacking && !wasAttacking) this.allyFleet.attack(n.id);
+      this.prevNpcAttacking.set(n.id, n.attacking);
+
+      // Hit flash on hp drop.
+      const prevHp = this.prevNpcHealth.get(n.id);
+      if (prevHp !== undefined && n.hp < prevHp) this.npcFlash.set(n.id, 0.07);
+      this.prevNpcHealth.set(n.id, n.hp);
+      this.prevNpcMeta.set(n.id, { x: n.x, z: n.z, r: def.color[0], g: def.color[1], b: def.color[2] });
+
+      const flash = this.npcFlash.get(n.id) ?? 0;
+      const tint = this.tmpColor.setRGB(1, 1, 1);
+      if (flash > 0) tint.lerp(this.WHITE, Math.min(1, flash / 0.07) * 0.8);
+
+      this.allyFleet.upsert(n.id, n.defId, n.x, n.z, n.facingX, n.facingZ, dt, tint);
+
+      // HP bar over the head — faction-colored fill on a dark faction-tinted
+      // backing (instanceColor on the SHARED enemy bar managers, rev7).
+      const ratio = Math.max(0, Math.min(1, n.hp / Math.max(1, n.hpMax)));
+      const barColor = this.hpColor(ratio);
+      const fr = def.color[0];
+      const fg = def.color[1];
+      const fb = def.color[2];
+      const barY = this.allyFleet.hpBarY(n.defId);
+      this.tmpVec.set(n.x, barY, n.z).addScaledVector(camFwd, 0.015);
+      this.tmpScale.set(0.5, 0.12, 1);
+      this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
+      this.hpBg.place(n.id, this.tmpVec, this.tmpMat4, this.tmpColor.setRGB(fr * 0.4, fg * 0.4, fb * 0.4));
+      this.tmpVec.addScaledVector(camFwd, -0.015).addScaledVector(screenRight, -0.2);
+      this.tmpScale.set(Math.max(0.0001, 0.4 * ratio), 0.06, 1);
+      this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
+      this.hpFg.place(n.id, this.tmpVec, this.tmpMat4, this.tmpColor.setRGB(fr, fg, fb).lerp(barColor, 0.25));
+    }
+    this.allyFleet.syncActive(this.activeNpcIds);
+
+    // Death diff: ids that vanished -> corpse fall + burst (render-side only;
+    // the sim purged them long ago).
+    for (const [id, meta] of this.prevNpcMeta) {
+      if (!this.activeNpcIds.has(id)) {
+        this.allyFleet.markDead(id);
+        this.particles.enemyDeath(meta.x, meta.z, meta.r * 0.7, meta.g * 0.7, meta.b * 0.7, 0.6);
+        this.prevNpcMeta.delete(id);
+        this.prevNpcHealth.delete(id);
+        this.prevNpcAttacking.delete(id);
+        this.npcFlash.delete(id);
+      }
+    }
+
+    // Revive/spawn puff: freshly seen ids get a golden burst + ring.
+    for (const id of this.activeNpcIds) {
+      if (!this.npcSeen.has(id)) {
+        const n = snap.npcs.find((x) => x.id === id);
+        if (n) {
+          this.particles.burst(n.x, 0.4, n.z, 1.6, 0.5, 1.6, 1.2, 0.45, 10, 0.8);
+          this.particles.ring(n.x, 0.06, n.z, 0.7, 0.45, 1.4, 1.1, 0.5);
+        }
+      }
+    }
+    this.npcSeen.clear();
+    for (const id of this.activeNpcIds) this.npcSeen.add(id);
   }
 }

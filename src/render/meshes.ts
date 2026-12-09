@@ -404,13 +404,155 @@ function frost(): Layers {
   return L;
 }
 
+// ================================ GUARD POST =================================
+// Defensive garrison: stone footing with a sandstone plinth, a half-circle of
+// wooden palisade stakes (open toward +Z = the street), sandbag corners, a
+// shield rack, a lantern on a post (LIT) and a blue banner. The whole building
+// is yaw-rotated by entitySync so the open side faces the road.
+function guardPost(): Layers {
+  const L = mk();
+
+  // footing + plinth
+  L.base.push(paint(T(cyl(0.5, 0.54, 0.07, 8), 0, 0.035), stone(0.6, 0.9), 0.1));
+  L.base.push(paint(T(cyl(0.44, 0.5, 0.09, 8), 0, 0.115), stone(0.6, 0.7), 0.1));
+  L.base.push(paint(T(cyl(0.4, 0.42, 0.05, 8), 0, 0.185), 0xcfc4a6, 0.06));
+
+  // palisade: stakes on the rear ~270° arc, open toward +Z (street side)
+  for (let i = 0; i < 9; i++) {
+    const a = PI * 0.25 + (i / 8) * PI * 1.5; // from +X-ish around the back to -X-ish
+    const x = Math.sin(a) * 0.36;
+    const z = Math.cos(a) * 0.36;
+    const h = 0.5 + hash3(i, 2, 7) * 0.1;
+    L.base.push(paint(T(cyl(0.045, 0.055, h, 5), x, 0.21 + h / 2, z), K.wood, 0.12));
+    L.base.push(paint(T(cone(0.045, 0.09, 5), x, 0.21 + h + 0.045, z), K.wood2, 0.08));
+  }
+  // two horizontal rails binding the stakes
+  for (const y of [0.34, 0.52]) {
+    const rail = new THREE.TorusGeometry(0.36, 0.02, 4, 14, PI * 1.5);
+    rail.rotateX(PI / 2);
+    rail.rotateY(PI * 0.75);
+    L.base.push(paint(T(rail, 0, y, 0), K.wood2, 0.1));
+  }
+
+  // sandbag corners flanking the open gate
+  for (const s of [-1, 1]) {
+    for (const [dx, dy, dz] of [[0, 0, 0], [s * 0.11, 0, 0.05], [s * 0.05, 0.09, -0.02]]) {
+      const bag = sph(0.07, 6, 5);
+      bag.scale(1.3, 0.75, 1);
+      L.base.push(paint(T(bag, s * 0.3 + dx, 0.25 + dy, 0.3 + dz), K.sandBag, 0.09));
+    }
+  }
+
+  // shield rack on the left, spear rest on the right
+  L.base.push(paint(T(box(0.05, 0.3, 0.05), -0.2, 0.36, 0.12), K.wood, 0.08));
+  const shield = cyl(0.14, 0.14, 0.035, 10);
+  shield.rotateX(PI / 2);
+  L.base.push(paint(T(shield, -0.2, 0.42, 0.16), K.blue, 0.1));
+  L.base.push(paint(T(sph(0.045, 6, 5), -0.2, 0.42, 0.185), K.ironLt, 0.05));
+  for (const dz of [-0.03, 0.03]) {
+    const spear = cyl(0.012, 0.012, 0.62, 4);
+    spear.rotateX(0.12);
+    L.base.push(paint(T(spear, 0.22, 0.5, 0.1 + dz), K.wood2, 0.06));
+    L.base.push(paint(T(cone(0.025, 0.08, 4), 0.22, 0.82, 0.075 + dz), K.ironLt, 0.05));
+  }
+
+  // banner pole with the blue (defensive) banner
+  L.base.push(paint(T(cyl(0.012, 0.012, 0.62, 4), 0.05, 0.72, -0.3), K.wood, 0));
+  L.base.push(paint(T(box(0.2, 0.14, 0.012), 0.16, 0.86, -0.3), K.blue, 0.1));
+  L.base.push(paint(T(box(0.2, 0.028, 0.014), 0.16, 0.8, -0.3), 0xf0f4ff, 0));
+  L.base.push(paint(T(cone(0.03, 0.07, 4), 0.05, 1.06, -0.3), K.ironLt, 0));
+
+  // lantern on a post at the gate corner (LIT orb)
+  L.base.push(paint(T(cyl(0.014, 0.018, 0.44, 4), -0.3, 0.42, 0.28), K.wood, 0));
+  L.base.push(paint(T(box(0.07, 0.09, 0.07), -0.3, 0.68, 0.28), K.ironDk, 0.05));
+  L.lit.push(glowPaint(T(sph(0.045, 6, 5), -0.3, 0.66, 0.28), 0xffb347, 2.0));
+  return L;
+}
+
+// ================================ OUTPOST =====================================
+// Aggressive mercenary camp: sandstone fort like the bomber (drum, hoops,
+// merlons, arched gate toward +Z), a wooden cabana with a campfire (red LIT
+// embers), a red banner, spear rack and a chest.
+function outpost(): Layers {
+  const L = mk();
+  const sand = stone(0.7, 0.4, K.sandLo, K.sandHi);
+
+  // fort drum
+  L.base.push(paint(T(cyl(0.52, 0.56, 0.08, 10), 0, 0.04), sand, 0.06));
+  L.base.push(paint(T(cyl(0.46, 0.52, 0.26, 10, 4), 0, 0.21), stone(0.6, 0.3, K.sandLo, K.sandHi), 0.07));
+  for (const y of [0.16, 0.3]) L.base.push(paint(T(cyl(0.505, 0.505, 0.016, 10), 0, y), K.hoop, 0.04));
+  L.base.push(paint(T(cyl(0.5, 0.46, 0.06, 10), 0, 0.37), 0xe3d4a6, 0.05));
+  L.base.push(paint(T(cyl(0.46, 0.46, 0.035, 10), 0, 0.415), 0x7a6a48, 0.05));
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * TAU + PI / 10;
+    const m = box(0.13, 0.12, 0.075);
+    m.rotateY(a);
+    m.translate(Math.sin(a) * 0.42, 0.49, Math.cos(a) * 0.42);
+    L.base.push(paint(m, stone(0.8, 0.1, K.sandLo, 0xe3d4a6), 0.07));
+  }
+  // arched gate toward the street (+Z)
+  L.base.push(paint(T(box(0.16, 0.19, 0.05), 0, 0.2, 0.45), 0x07080b, 0));
+  for (const s of [-1, 1]) L.base.push(paint(T(box(0.04, 0.21, 0.06), s * 0.1, 0.2, 0.455), 0xe3d4a6, 0.05));
+  L.base.push(paint(T(box(0.24, 0.04, 0.06), 0, 0.31, 0.455), 0xe3d4a6, 0.05));
+
+  // cabana: four posts + slanted plank roof, campfire underneath
+  for (const [x, z] of [[-0.62, -0.1], [-0.34, -0.1], [-0.62, 0.22], [-0.34, 0.22]]) {
+    L.base.push(paint(T(cyl(0.02, 0.025, 0.42, 4), x, 0.21, z), K.wood, 0.08));
+  }
+  const roof = box(0.42, 0.035, 0.48);
+  roof.rotateX(-0.18);
+  L.base.push(paint(T(roof, -0.48, 0.46, 0.06), K.wood2, 0.1));
+  // campfire: log ring + embers (LIT)
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * TAU;
+    const log = cyl(0.025, 0.025, 0.16, 4);
+    log.rotateZ(PI / 2);
+    log.rotateY(a);
+    L.base.push(paint(T(log, -0.48 + Math.cos(a) * 0.07, 0.035, 0.06 + Math.sin(a) * 0.07), K.wood, 0.1));
+  }
+  L.lit.push(glowPaint(T(sph(0.07, 6, 5), -0.48, 0.07, 0.06), 0xff5a1f, 2.4));
+  L.lit.push(glowPaint(T(octa(0.045, 1, 1.6, 1), -0.48, 0.14, 0.06), 0xffb347, 1.8));
+
+  // red (aggressive) banner on the fort
+  L.base.push(paint(T(cyl(0.01, 0.01, 0.42, 4), 0.3, 0.62, 0.24), K.wood, 0));
+  L.base.push(paint(T(box(0.18, 0.12, 0.012), 0.4, 0.72, 0.24), K.red, 0.1));
+  L.base.push(paint(T(box(0.18, 0.024, 0.014), 0.4, 0.67, 0.24), 0x1a1410, 0));
+
+  // spear rack + chest on the right flank
+  L.base.push(paint(T(box(0.05, 0.26, 0.05), 0.52, 0.13, -0.18), K.wood, 0.08));
+  for (const dz of [-0.05, 0.02]) {
+    const spear = cyl(0.011, 0.011, 0.56, 4);
+    spear.rotateX(-0.2);
+    L.base.push(paint(T(spear, 0.55, 0.3, -0.18 + dz), K.wood2, 0.06));
+    L.base.push(paint(T(cone(0.022, 0.07, 4), 0.55, 0.58, -0.235 + dz), K.ironLt, 0.05));
+  }
+  const chest = box(0.2, 0.13, 0.14);
+  L.base.push(paint(T(chest, 0.42, 0.065, 0.3), K.wood, 0.1));
+  L.base.push(paint(T(box(0.21, 0.03, 0.15), 0.42, 0.14, 0.3), K.wood2, 0.08));
+  L.base.push(paint(T(box(0.03, 0.05, 0.02), 0.42, 0.1, 0.375), K.brass, 0));
+  return L;
+}
+
 // --- design registry --------------------------------------------------------------
 
 const designs = new Map<string, Layers>();
 function design(recipe: string): Layers {
   let d = designs.get(recipe);
   if (!d) {
-    d = recipe === "cannon" ? cannon() : recipe === "sniper" ? sniper() : recipe === "bomber" ? bomber() : recipe === "frost" ? frost() : mk();
+    d =
+      recipe === "cannon"
+        ? cannon()
+        : recipe === "sniper"
+          ? sniper()
+          : recipe === "bomber"
+            ? bomber()
+            : recipe === "frost"
+              ? frost()
+              : recipe === "guardPost"
+                ? guardPost()
+                : recipe === "outpost"
+                  ? outpost()
+                  : mk();
     if (!d.base.length && !d.turret.length) {
       d.base.push(paint(T(box(0.65, 0.65, 0.65), 0, 0.325), 0xffffff, 0));
     }
@@ -541,6 +683,46 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
           const a = (i / 4) * TAU;
           P.push(paint(T(octa(0.045, 1, 1.8, 1), Math.cos(a) * 0.26, 1.02, Math.sin(a) * 0.26), K.plat, 0));
         }
+      }
+      break;
+    case "guardPost":
+      if (tier === 1) {
+        // Gold-Beschlag: Ring am Sockel + goldne Pfahllspitzen
+        P.push(paint(T(ringY(0.42, 0.03, 18), 0, 0.21), K.gold, 0.08));
+        for (let i = 0; i < 9; i++) {
+          const a = PI * 0.25 + (i / 8) * PI * 1.5;
+          P.push(paint(T(cone(0.032, 0.07, 4), Math.sin(a) * 0.36, 0.75, Math.cos(a) * 0.36), K.goldLo, 0));
+        }
+        P.push(paint(T(box(0.2, 0.02, 0.014), 0.16, 0.93, -0.3), K.gold, 0));
+      } else {
+        // Radiant: Platin-Krone + Zusatz-Fahnen + emissive Rune am Sockel
+        P.push(paint(T(ringY(0.42, 0.032, 18), 0, 0.21), K.plat, 0.06));
+        for (let i = 0; i < 5; i++) {
+          const a = PI * 0.3 + (i / 4) * PI * 1.4;
+          P.push(paint(T(cone(0.03, 0.14, 4), Math.sin(a) * 0.36, 0.78, Math.cos(a) * 0.36), K.plat, 0));
+        }
+        for (const s of [-1, 1]) {
+          P.push(paint(T(cyl(0.008, 0.008, 0.3, 4), s * 0.14, 0.86, 0.05), K.plat, 0));
+          P.push(paint(T(box(0.12, 0.08, 0.01), s * 0.2, 0.94, 0.05), s > 0 ? K.plat : K.blue, 0.08));
+        }
+        P.push(paint(T(ringY(0.2, 0.014, 12), 0, 0.235), K.core, 0));
+      }
+      break;
+    case "outpost":
+      if (tier === 1) {
+        P.push(paint(T(ringY(0.46, 0.032, 20), 0, 0.44), K.gold, 0.08));
+        for (const s of [-1, 1]) {
+          P.push(paint(T(box(0.13, 0.09, 0.012), s * 0.36, 0.62, 0.3), K.goldLo, 0.08));
+        }
+        P.push(paint(T(box(0.21, 0.026, 0.15), 0.42, 0.155, 0.3), K.gold, 0));
+      } else {
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * TAU + PI / 4;
+          P.push(paint(T(cone(0.03, 0.15, 4), Math.sin(a) * 0.42, 0.6, Math.cos(a) * 0.42), K.plat, 0));
+        }
+        P.push(paint(T(box(0.18, 0.12, 0.012), 0.4, 0.72, 0.24), K.plat, 0.08));
+        P.push(paint(T(ringY(0.46, 0.034, 20), 0, 0.44), K.plat, 0.06));
+        P.push(paint(T(octa(0.05, 1, 1.6, 1), -0.48, 0.2, 0.06), K.core, 0));
       }
       break;
     default:

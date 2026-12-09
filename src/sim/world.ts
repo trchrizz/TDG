@@ -3,7 +3,43 @@
 // registers every system against them. Multiple independent sims can now run
 // side by side (headless AI, tests, thumbnails).
 import { ECSWorld, type ComponentDef } from "./ecs.ts";
-import { TOWER_DEFS, type RouteName } from "../data/types.ts";
+import { TOWER_DEFS, BUILDING_DEFS, NPC_DEFS, type RouteName } from "../data/types.ts";
+
+// Building/ NPC stat resolution — explicit tier-index resolution (rev8).
+// Deviates from the cumulative multiplication in towerStats because
+// garrisonSizes/maxEngaged are explicit per-tier arrays (one consistency
+// model per system). Multipliers live on BuildingDef.upgradeTiers.
+export function buildingStats(defId: string, tier: number) {
+  const def = BUILDING_DEFS[defId];
+  if (!def) throw new Error(`Unknown building def: ${defId}`);
+  const up = tier > 0 ? def.upgradeTiers[tier - 1] : null; // Index 0 = Upgrade 0→1
+  return {
+    healthMultiplier: up?.healthMultiplier ?? 1,
+    damageMultiplier: up?.damageMultiplier ?? 1,
+    garrisonSize: def.garrisonSizes[tier],
+    maxEngaged: def.maxEngaged?.[tier] ?? 1,
+  };
+}
+
+// rev8 — Signatur: npcStats nimmt die BUILDING-DefId entgegen (die
+// Multiplizizer liegen auf BuildingDef.upgradeTiers, NICHT auf NpcDef) und
+// holt sich def.npcDefId + buildingStats(...) intern — kein rückwärtsiger
+// Lookup über die NPC-DefId nötig. Alle Aufrufer kennen das Gebäude.
+export function npcStats(buildingDefId: string, tier: number) {
+  const def = BUILDING_DEFS[buildingDefId];
+  if (!def) throw new Error(`Unknown building def: ${buildingDefId}`);
+  const npc = NPC_DEFS[def.npcDefId];
+  if (!npc) throw new Error(`Unknown npc def: ${def.npcDefId}`);
+  const stats = buildingStats(buildingDefId, tier);
+  return {
+    health: npc.health * stats.healthMultiplier,
+    damage: npc.damage * stats.damageMultiplier,
+    attackCooldown: npc.attackCooldown,
+    attackRange: npc.attackRange,
+    leashRange: npc.leashRange ?? 0,
+    moveSpeed: npc.moveSpeed ?? 0,
+  };
+}
 
 export function towerStats(defId: string, tier: number) {
   const def = TOWER_DEFS[defId];
@@ -57,6 +93,8 @@ export interface SimComponents {
   Movable: ComponentDef;
   Dead: ComponentDef;
   SpawnPoint: ComponentDef;
+  Building: ComponentDef;
+  Npc: ComponentDef;
 }
 
 export function defineComponents(world: ECSWorld): SimComponents {
@@ -73,6 +111,12 @@ export function defineComponents(world: ECSWorld): SimComponents {
       damage: number;
       statusResistance: number;
       speed: number;
+      // An welchen Wächter dieser Feind gebunden ist (null = frei).
+      // Schreibquelle: ausschließlich blockerCombatSystem (Phase 2); movement
+      // liest und löscht nur.
+      engagedNpcId: number | null;
+      // Attack-Tick gegen den gebundenen Blocker (Spawn = 0).
+      meleeTimer: number;
     }>("Enemy"),
     Status: world.defineComponent<{
       kind: "slow" | "burn";
@@ -110,6 +154,31 @@ export function defineComponents(world: ECSWorld): SimComponents {
     Movable: world.defineComponent<null>("Movable"),
     Dead: world.defineComponent<null>("Dead"),
     SpawnPoint: world.defineComponent<{ mapId: string }>("SpawnPoint"),
+    Building: world.defineComponent<{
+      defId: string;
+      tier: number;
+      // Nur LEBENDE Garnison-IDs (garrisonSystem filtert zu Tickbeginn).
+      npcIds: number[];
+      blockerTileIdx: number | null;
+      // Für Refund/Save: investiertes Gold inkl. Upgrades.
+      totalInvested: number;
+    }>("Building"),
+    Npc: world.defineComponent<{
+      defId: string;
+      buildingId: number;
+      mode: "blocker" | "attacker";
+      // Startet bei 0 (sofort schlagbereit), wird nach jedem Treffer auf
+      // attackCooldown gesetzt und zählt per attackTimer -= dt herunter.
+      attackTimer: number;
+      targetId: number | null;
+      homeX: number;
+      homeY: number;
+      facingX: number;
+      facingY: number;
+      // Abgeleiteter State: wird zu Tickbeginn von blockerCombatSystem neu
+      // aus den lebenden gebundenen Feinden gezählt. Niemand sonst schreibt.
+      engaged: number;
+    }>("Npc"),
   };
 }
 

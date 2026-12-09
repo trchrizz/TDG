@@ -3,9 +3,16 @@ import { buildContext, startWave, waveClearBonus } from "./sim/context.ts";
 import { createSim } from "./sim/sim.ts";
 import { startSim, setSpeed, stopSim } from "./sim/runner.ts";
 import { placeTower, upgradeTower, sellTower, towerAt, canPlaceAt, cycleTargeting } from "./sim/build.ts";
+import {
+  placeBuilding,
+  upgradeBuilding,
+  sellBuilding,
+  buildingAt,
+} from "./sim/buildings.ts";
+import { buildingStats, npcStats } from "./sim/world.ts";
 import { Game } from "./render/game.ts";
-import { TOWER_DEFS } from "./data/types.ts";
-import { useUI, type HUDHandlers } from "./ui/store.ts";
+import { TOWER_DEFS, BUILDING_DEFS } from "./data/types.ts";
+import { useUI, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
 import { HUD } from "./ui/hud.tsx";
 import { render } from "preact";
 
@@ -43,7 +50,10 @@ async function init() {
 
   let selected: any = null;
   let selectedTile: { col: number; row: number } | null = null;
-  let buildTile: { col: number; row: number; previewDefId: string } | null = null;
+  // Selected building entity (rev8) — mutually exclusive with `selected`.
+  let selectedBuilding: any = null;
+  let selectedBuildingTile: { col: number; row: number } | null = null;
+  let buildTile: { col: number; row: number; target: BuildTarget } | null = null;
   let lastBuildDefId = "cannon";
 
   function pickDefaultTower(): string {
@@ -56,11 +66,14 @@ async function init() {
   function closeAllPopovers() {
     selected = null;
     selectedTile = null;
+    selectedBuilding = null;
+    selectedBuildingTile = null;
     buildTile = null;
     game.clearPlacement();
     game.clearSelected();
     game.clearHover();
     useUI.getState().setSelected(null);
+    useUI.getState().setSelectedBuilding(null);
     useUI.getState().setBuildMenu(null);
   }
 
@@ -69,26 +82,46 @@ async function init() {
       if (ctx.betweenWaves) {
         startWave(ctx);
         refreshSelected();
+        // rev8: garrison revive on wave start — keep the building panel live.
+        refreshSelectedBuilding();
       }
     },
     onSelectBuildTower: (defId) => {
       if (!buildTile || !TOWER_DEFS[defId]) return;
       lastBuildDefId = defId;
-      buildTile = { ...buildTile, previewDefId: defId };
+      buildTile = { ...buildTile, target: { kind: "tower", defId } };
       useUI.getState().setBuildMenu(buildTile);
+      game.setPlacement(buildTile.target);
       game.setSelectedTile(buildTile.col, buildTile.row, TOWER_DEFS[defId].range);
+    },
+    onSelectBuildBuilding: (defId) => {
+      if (!buildTile || !BUILDING_DEFS[defId]) return;
+      buildTile = { ...buildTile, target: { kind: "building", defId } };
+      useUI.getState().setBuildMenu(buildTile);
+      game.setPlacement(buildTile.target);
+      // Outpost: leash ring as range preview. Guard: no ring (the blocker-tile
+      // decal preview in the placement controller is the indicator instead).
+      const leash = npcStats(defId, 0).leashRange;
+      game.setSelectedTile(buildTile.col, buildTile.row, leash, leash <= 0);
     },
     onConfirmBuild: () => {
       if (!buildTile) return;
-      const { col, row, previewDefId } = buildTile;
-      const res = placeTower(sim, ctx, col, row, previewDefId);
+      const { col, row, target } = buildTile;
+      const res =
+        target.kind === "tower"
+          ? placeTower(sim, ctx, col, row, target.defId)
+          : placeBuilding(sim, ctx, col, row, target.defId);
       if (!res.ok) {
         useUI.getState().setMessage(reason(res.reason));
         return;
       }
-      lastBuildDefId = previewDefId;
+      if (target.kind === "tower") lastBuildDefId = target.defId;
+      const name =
+        target.kind === "tower"
+          ? TOWER_DEFS[target.defId].displayName
+          : BUILDING_DEFS[target.defId].displayName;
       closeAllPopovers();
-      useUI.getState().setMessage(`${TOWER_DEFS[previewDefId].displayName} built.`);
+      useUI.getState().setMessage(`${name} built.`);
     },
     onCloseFloat: () => {
       closeAllPopovers();
@@ -114,6 +147,26 @@ async function init() {
         sellTower(sim, ctx, selected);
         closeAllPopovers();
         useUI.getState().setMessage("Tower sold.");
+      }
+    },
+    onUpgradeBuilding: () => {
+      if (selectedBuilding) {
+        const res = upgradeBuilding(sim, ctx, selectedBuilding);
+        if (!res.ok) {
+          useUI.getState().setMessage(reason(res.reason));
+        } else {
+          refreshSelectedBuilding();
+          const b = selectedBuilding.get(sim.comps.Building);
+          if (selectedBuildingTile) game.spawnLevelPop(selectedBuildingTile.col, selectedBuildingTile.row);
+          useUI.getState().setMessage(`Upgraded to Lv ${b.tier + 1}!`);
+        }
+      }
+    },
+    onSellBuilding: () => {
+      if (selectedBuilding) {
+        sellBuilding(sim, ctx, selectedBuilding);
+        closeAllPopovers();
+        useUI.getState().setMessage("Building sold.");
       }
     },
     onCycleTarget: () => {
@@ -159,6 +212,35 @@ async function init() {
     });
     if (selectedTile) game.setSelectedTile(selectedTile.col, selectedTile.row, t.range);
   }
+
+  // rev8: building float panel state — garrison occupancy + upgrade/sell info.
+  function refreshSelectedBuilding() {
+    if (!selectedBuilding || !selectedBuilding.has(sim.comps.Building)) return;
+    const b = selectedBuilding.get(sim.comps.Building);
+    const def = BUILDING_DEFS[b.defId];
+    if (!def) return;
+    let npcAlive = 0;
+    for (const id of b.npcIds) {
+      const npc = sim.world.getEntity(id);
+      if (npc && !npc.has(sim.comps.Dead)) npcAlive++;
+    }
+    const up = def.upgradeTiers[b.tier];
+    const refund = Math.floor(b.totalInvested * (ctx.betweenWaves ? 1.0 : 0.7));
+    useUI.getState().setSelectedBuilding({
+      defId: b.defId,
+      tier: b.tier,
+      npcAlive,
+      npcMax: buildingStats(b.defId, b.tier).garrisonSize,
+      nextCost: up ? up.cost : null,
+      refund,
+    });
+    // Keep the float panel pinned to the building tile (leash ring for
+    // outposts, no ring for guard posts).
+    if (selectedBuildingTile) {
+      const leash = npcStats(b.defId, b.tier).leashRange;
+      game.setSelectedTile(selectedBuildingTile.col, selectedBuildingTile.row, leash, leash <= 0);
+    }
+  }
   useUI.getState().bindHandlers(handlers);
 
   render(<HUD />, document.getElementById("hud")!);
@@ -197,6 +279,10 @@ async function init() {
       useUI.getState().setBuildMenu(null);
       game.clearPlacement();
       game.clearHover();
+      // Mutual exclusion (rev7): tower selection closes the building panel.
+      selectedBuilding = null;
+      selectedBuildingTile = null;
+      useUI.getState().setSelectedBuilding(null);
       selected = existing;
       selectedTile = { col, row };
       const t = existing.get(Tower);
@@ -204,6 +290,27 @@ async function init() {
       useUI
         .getState()
         .setMessage(`${TOWER_DEFS[t.defId]?.displayName ?? t.defId} (Lv ${t.tier + 1}) selected.`);
+      return;
+    }
+
+    // 1b. Existing building -> open its Upgrade / Sell popover (rev8).
+    const existingBuilding = buildingAt(sim, col, row);
+    if (existingBuilding) {
+      buildTile = null;
+      useUI.getState().setBuildMenu(null);
+      game.clearPlacement();
+      game.clearHover();
+      selected = null;
+      selectedTile = null;
+      useUI.getState().setSelected(null);
+      selectedBuilding = existingBuilding;
+      selectedBuildingTile = { col, row };
+      refreshSelectedBuilding();
+      const b = existingBuilding.get(sim.comps.Building);
+      const def = BUILDING_DEFS[b.defId];
+      useUI
+        .getState()
+        .setMessage(`${def?.displayName ?? b.defId} (Lv ${b.tier + 1}) selected.`);
       return;
     }
 
@@ -216,11 +323,15 @@ async function init() {
       }
       selected = null;
       selectedTile = null;
+      selectedBuilding = null;
+      selectedBuildingTile = null;
       useUI.getState().setSelected(null);
+      useUI.getState().setSelectedBuilding(null);
 
       const previewDefId = pickDefaultTower();
-      buildTile = { col, row, previewDefId };
+      buildTile = { col, row, target: { kind: "tower", defId: previewDefId } };
       useUI.getState().setBuildMenu(buildTile);
+      game.setPlacement(buildTile.target);
       game.setHover(e.clientX, e.clientY);
       game.setSelectedTile(col, row, TOWER_DEFS[previewDefId].range);
       useUI.getState().setMessage("");
@@ -281,6 +392,10 @@ function reason(r?: string) {
       return "Tile occupied.";
     case "max-tier":
       return "Already at max tier.";
+    case "unknown-building":
+      return "Unknown building.";
+    case "no-adjacent-path":
+      return "Guard posts need a free path tile next to them.";
     default:
       return "";
   }

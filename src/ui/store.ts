@@ -1,19 +1,22 @@
 // Zustand store for the HUD overlay.
 import { createStore } from "zustand/vanilla";
-import type { TargetingMode } from "../data/types.ts";
+import type { TargetingMode, BuildTarget } from "../data/types.ts";
 
 export type Speed = 1 | 2 | 3;
 // Re-export so existing consumers can keep importing TargetingMode from the store.
-export type { TargetingMode };
+export type { TargetingMode, BuildTarget };
 
 export interface HUDHandlers {
   onStartWave: () => void;
   onSelectBuildTower: (defId: string) => void;
+  onSelectBuildBuilding: (defId: string) => void;
   onConfirmBuild: () => void;
   onCloseFloat: () => void;
   onSpeed: (s: Speed) => void;
   onUpgrade: () => void;
   onSell: () => void;
+  onUpgradeBuilding: () => void;
+  onSellBuilding: () => void;
   onCycleTarget: () => void;
   onUpgradeHover: (hovering: boolean) => void;
   onRestart: () => void;
@@ -31,10 +34,23 @@ export interface SelectedTower {
   refund: number;
 }
 
+// rev7/rev8: the build picker targets EITHER a tower OR a building — the
+// kind disambiguates the defId namespace (TOWER_DEFS vs BUILDING_DEFS).
+// BuildTarget lives in data/types.ts and is re-exported above.
+
+export interface SelectedBuilding {
+  defId: string;
+  tier: number;
+  npcAlive: number;
+  npcMax: number;
+  nextCost: number | null;
+  refund: number;
+}
+
 export interface BuildMenuState {
   col: number;
   row: number;
-  previewDefId: string;
+  target: BuildTarget;
 }
 
 export interface UIState {
@@ -48,6 +64,7 @@ export interface UIState {
   speed: Speed;
   buildMenu: BuildMenuState | null;
   selected: SelectedTower | null;
+  selectedBuilding: SelectedBuilding | null;
   message: string;
   // Handlers wired in by the run layer (main.tsx).
   handlers: HUDHandlers;
@@ -57,15 +74,19 @@ export interface UIState {
   setSpeed: (s: Speed) => void;
   setBuildMenu: (b: BuildMenuState | null) => void;
   setSelected: (s: SelectedTower | null) => void;
+  setSelectedBuilding: (s: SelectedBuilding | null) => void;
   setMessage: (m: string) => void;
   // Actions.
   startWave: () => void;
   selectBuildTower: (defId: string) => void;
+  selectBuildBuilding: (defId: string) => void;
   confirmBuild: () => void;
   closeFloat: () => void;
   upgrade: () => void;
   cycleTarget: () => void;
   sell: () => void;
+  upgradeBuilding: () => void;
+  sellBuilding: () => void;
   restart: () => void;
 }
 
@@ -75,11 +96,14 @@ let msgTimer: ReturnType<typeof setTimeout> | null = null;
 const noopHandlers: HUDHandlers = {
   onStartWave: () => {},
   onSelectBuildTower: () => {},
+  onSelectBuildBuilding: () => {},
   onConfirmBuild: () => {},
   onCloseFloat: () => {},
   onSpeed: () => {},
   onUpgrade: () => {},
   onSell: () => {},
+  onUpgradeBuilding: () => {},
+  onSellBuilding: () => {},
   onCycleTarget: () => {},
   onUpgradeHover: () => {},
   onRestart: () => {},
@@ -94,6 +118,7 @@ export const useUI = createStore<UIState>((set, get) => ({
   speed: 1,
   buildMenu: null,
   selected: null,
+  selectedBuilding: null,
   message: "",
   handlers: noopHandlers,
 
@@ -107,6 +132,7 @@ export const useUI = createStore<UIState>((set, get) => ({
   },
   setBuildMenu: (b) => set({ buildMenu: b }),
   setSelected: (s) => set({ selected: s }),
+  setSelectedBuilding: (s) => set({ selectedBuilding: s }),
   setMessage: (m) => {
     if (msgTimer) clearTimeout(msgTimer);
     set({ message: m });
@@ -121,10 +147,13 @@ export const useUI = createStore<UIState>((set, get) => ({
 
   startWave: () => get().handlers.onStartWave(),
   selectBuildTower: (defId) => get().handlers.onSelectBuildTower(defId),
+  selectBuildBuilding: (defId) => get().handlers.onSelectBuildBuilding(defId),
   confirmBuild: () => get().handlers.onConfirmBuild(),
   closeFloat: () => get().handlers.onCloseFloat(),
   upgrade: () => get().handlers.onUpgrade(),
   sell: () => get().handlers.onSell(),
   cycleTarget: () => get().handlers.onCycleTarget(),
+  upgradeBuilding: () => get().handlers.onUpgradeBuilding(),
+  sellBuilding: () => get().handlers.onSellBuilding(),
   restart: () => get().handlers.onRestart(),
 }));

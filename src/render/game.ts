@@ -7,6 +7,7 @@ import { FX } from "./vfx.ts";
 import type { Sim } from "../sim/sim.ts";
 import type { GameContext } from "../sim/context.ts";
 import { MAPS } from "../data/types.ts";
+import type { BuildTarget } from "../data/types.ts";
 import { PlacementController } from "./placement.ts";
 import { SelectionController } from "./selection.ts";
 import { EntitySyncController } from "./entitySync.ts";
@@ -73,7 +74,7 @@ export class Game {
 
     // ECS-to-render sync: enemy fleet + hp bars, projectile visuals, tower
     // instanced meshes. Owns and adds all of its own meshes to the scene.
-    this.entitySync = new EntitySyncController(this.threeScene, this.camera, this.particles, this.sim);
+    this.entitySync = new EntitySyncController(this.threeScene, this.camera, this.particles, this.sim, () => this.ctx);
 
     // Placement indicators (tile highlight + range ring) and selection
     // feedback (float panel, tier badges, level pops).
@@ -99,16 +100,16 @@ export class Game {
     this.placement.clearHover();
   }
 
-  setPlacement(defId: string | null) {
-    this.placement.setBuildMode(defId);
+  setPlacement(target: BuildTarget | null) {
+    this.placement.setBuildTarget(target);
   }
 
   clearPlacement() {
     this.placement.clearBuildMode();
   }
 
-  setSelectedTile(col: number, row: number, range: number) {
-    this.selection.setSelected(col, row, range);
+  setSelectedTile(col: number, row: number, range: number, noRing = false) {
+    this.selection.setSelected(col, row, range, noRing);
   }
 
   clearSelected() {

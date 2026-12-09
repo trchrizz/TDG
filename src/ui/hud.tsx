@@ -1,5 +1,5 @@
 // Preact + Zustand HUD overlay.
-import { TOWER_DEFS } from "../data/types.ts";
+import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST } from "../data/types.ts";
 import { useUI, type Speed } from "./store.ts";
 import { useState, useEffect } from "preact/hooks";
 
@@ -45,27 +45,38 @@ export function HUD() {
     speed: s.speed,
     buildMenu: s.buildMenu,
     selected: s.selected,
+    selectedBuilding: s.selectedBuilding,
     message: s.message,
   }));
 
   const startWave = useStore((s) => s.startWave);
   const selectBuildTower = useStore((s) => s.selectBuildTower);
+  const selectBuildBuilding = useStore((s) => s.selectBuildBuilding);
   const confirmBuild = useStore((s) => s.confirmBuild);
   const closeFloat = useStore((s) => s.closeFloat);
   const setSpeed = useStore((s) => s.setSpeed);
   const upgrade = useStore((s) => s.upgrade);
   const sell = useStore((s) => s.sell);
+  const upgradeBuilding = useStore((s) => s.upgradeBuilding);
+  const sellBuilding = useStore((s) => s.sellBuilding);
   const cycleTarget = useStore((s) => s.cycleTarget);
   const upgradeHover = useStore((s) => s.handlers.onUpgradeHover);
   const restart = useStore((s) => s.restart);
 
   const selected = ui.selected;
+  const selectedBuilding = ui.selectedBuilding;
   const buildMenu = ui.buildMenu;
-  const floatOpen = Boolean(selected || buildMenu);
+  const floatOpen = Boolean(selected || selectedBuilding || buildMenu);
   const showNextWave = stats.betweenWaves && !stats.gameOver;
   const towers = Object.values(TOWER_DEFS);
+  const buildings = BUILDING_LIST;
 
-  const previewDef = buildMenu ? TOWER_DEFS[buildMenu.previewDefId] : null;
+  // rev7/rev8: the picker target decides which def namespace the preview uses.
+  const previewDef = buildMenu
+    ? buildMenu.target.kind === "tower"
+      ? TOWER_DEFS[buildMenu.target.defId]
+      : BUILDING_DEFS[buildMenu.target.defId]
+    : null;
   const canAffordPreview = previewDef ? stats.gold >= previewDef.cost : false;
 
   // PC keyboard shortcuts: 1-4 pick tower in build menu, Enter confirms, Space starts wave, Esc closes.
@@ -79,6 +90,10 @@ export function HUD() {
         if (idx < towers.length) {
           e.preventDefault();
           selectBuildTower(towers[idx].id);
+        } else if (idx >= towers.length && idx < towers.length + buildings.length) {
+          // rev8: hotkeys after the tower block pick buildings (5/6).
+          e.preventDefault();
+          selectBuildBuilding(buildings[idx - towers.length].id);
         }
       } else if (e.key === "Enter" && s.buildMenu) {
         e.preventDefault();
@@ -91,7 +106,7 @@ export function HUD() {
       } else if ((e.key === "t" || e.key === "T") && s.selected) {
         e.preventDefault();
         cycleTarget();
-      } else if (e.key === "Escape" && (s.buildMenu || s.selected)) {
+      } else if (e.key === "Escape" && (s.buildMenu || s.selected || s.selectedBuilding)) {
         e.preventDefault();
         closeFloat();
       }
@@ -259,7 +274,7 @@ export function HUD() {
           </>
         )}
 
-        {!selected && buildMenu && previewDef && (
+        {!selected && !selectedBuilding && buildMenu && previewDef && (
           <>
             <div className="fp-card">
               <div className="fp-header">
@@ -277,7 +292,8 @@ export function HUD() {
               <div className="fp-build-grid">
                 {towers.map((def, idx) => {
                   const affordable = stats.gold >= def.cost;
-                  const isPreview = def.id === buildMenu.previewDefId;
+                  const isPreview =
+                    buildMenu.target.kind === "tower" && buildMenu.target.defId === def.id;
                   return (
                     <button
                       key={def.id}
@@ -286,6 +302,34 @@ export function HUD() {
                       onClick={() => selectBuildTower(def.id)}
                     >
                       <span className="hotkey-badge">{idx + 1}</span>
+                      <span className="fp-opt-top">
+                        <span
+                          className="tower-swatch"
+                          style={{ color: rgbCss(def.color), backgroundColor: rgbCss(def.color) }}
+                        />
+                        <span>{def.displayName}</span>
+                      </span>
+                      <span className="fp-opt-cost">{def.cost}g</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* rev8: Buildings section — same popover, own swatches. */}
+              <div className="fp-section-label">Buildings</div>
+              <div className="fp-build-grid">
+                {buildings.map((def, idx) => {
+                  const affordable = stats.gold >= def.cost;
+                  const isPreview =
+                    buildMenu.target.kind === "building" && buildMenu.target.defId === def.id;
+                  return (
+                    <button
+                      key={def.id}
+                      type="button"
+                      className={`fp-tower-opt ${isPreview ? "selected" : ""} ${!affordable ? "unaffordable" : ""}`}
+                      onClick={() => selectBuildBuilding(def.id)}
+                    >
+                      <span className="hotkey-badge">{towers.length + idx + 1}</span>
                       <span className="fp-opt-top">
                         <span
                           className="tower-swatch"
@@ -309,6 +353,59 @@ export function HUD() {
                   {canAffordPreview
                     ? `Build ${previewDef.displayName} (${previewDef.cost}g)`
                     : `Need ${previewDef.cost}g`}
+                </button>
+              </div>
+            </div>
+            <div className="fp-arrow" />
+          </>
+        )}
+
+        {/* rev8: Upgrade / Sell popover for a selected BUILDING. */}
+        {selectedBuilding && !selected && !buildMenu && (
+          <>
+            <div className="fp-card">
+              <div className="fp-header">
+                <span className="fp-title">
+                  {BUILDING_DEFS[selectedBuilding.defId]?.displayName ?? selectedBuilding.defId}
+                </span>
+                <div className="fp-header-right">
+                  <span className="fp-tier">
+                    {selectedBuilding.nextCost != null ? `LV ${selectedBuilding.tier + 1}` : "MAX"}
+                  </span>
+                  <button
+                    type="button"
+                    className="fp-close"
+                    aria-label="Close"
+                    onClick={() => closeFloat()}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+
+              <div className="fp-stats-grid">
+                <span className="fp-stat-label">Garrison</span>
+                <span className="fp-stat-cur">
+                  {selectedBuilding.npcAlive} / {selectedBuilding.npcMax}
+                </span>
+              </div>
+
+              <div className="fp-buttons">
+                {selectedBuilding.nextCost != null ? (
+                  <button
+                    type="button"
+                    className={`upgrade ${stats.gold >= selectedBuilding.nextCost ? "can" : "cant"}`}
+                    onClick={() => upgradeBuilding()}
+                  >
+                    Upgrade ({selectedBuilding.nextCost}g)
+                  </button>
+                ) : (
+                  <button type="button" className="max" disabled>
+                    Max Tier
+                  </button>
+                )}
+                <button type="button" className="sell" onClick={() => sellBuilding()}>
+                  Sell (+{selectedBuilding.refund}g)
                 </button>
               </div>
             </div>
