@@ -1,7 +1,8 @@
 // Shared mutable game state that the sim systems read and write.
 // Kept as plain numbers/objects so the fixed-timestep loop stays allocation-free.
 
-import { MAPS, type MapDef, type RouteName } from "../data/types.ts";
+import { MAPS, scatterFlora, type MapDef, type RouteName } from "../data/types.ts";
+import { computeRiverCells } from "../data/river.ts";
 import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
 
 export interface GameContext {
@@ -44,8 +45,23 @@ export function buildContext(
   mapId: string,
   opts: { gold?: number; lives?: number; seed?: number; rngState?: number } = {}
 ): GameContext {
-  const map = MAPS[mapId];
-  if (!map) throw new Error(`Unknown map: ${mapId}`);
+  const baseMap = MAPS[mapId];
+  if (!baseMap) throw new Error(`Unknown map: ${mapId}`);
+  // Per-run map clone: the river is baked in first (water tiles become
+  // obstacles), then the seed-driven flora scatter marks its obstacle tiles —
+  // so sim placement, scatter and render scenery can never disagree.
+  const seed = opts.seed ?? DEFAULT_SEED;
+  const riverCells = computeRiverCells(baseMap);
+  const tiles = baseMap.tiles.slice();
+  const river: number[] = [];
+  for (const [c, r] of riverCells) {
+    const idx = r * baseMap.width + c;
+    river.push(idx);
+    if (baseMap.tiles[idx] !== 1) tiles[idx] = 2; // water: no towers in river
+  }
+  const scatter = scatterFlora({ ...baseMap, tiles }, seed);
+  for (const it of scatter) tiles[it.idx] = 2;
+  const map: MapDef = { ...baseMap, tiles, scatter, river };
   const tileCenterX = new Float32Array(map.width * map.height);
   const tileCenterY = new Float32Array(map.width * map.height);
   for (let row = 0; row < map.height; row++) {
@@ -67,8 +83,8 @@ export function buildContext(
     waveGroups: [],
     waveActive: false,
     betweenWaves: true,
-    seed: opts.seed ?? DEFAULT_SEED,
-    rng: createRng(opts.seed ?? DEFAULT_SEED, opts.rngState),
+    seed,
+    rng: createRng(seed, opts.rngState),
     nextId: 1,
     onEnemyReachesEnd: () => {},
     onGoldChange: () => {},
