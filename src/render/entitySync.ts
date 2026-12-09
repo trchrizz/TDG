@@ -360,7 +360,10 @@ export class EntitySyncController {
       }
     }
     // Blocker-tile rune decal: flat ring + center stud, additive.
-    const decalRing = new THREE.TorusGeometry(0.26, 0.028, 4, 18);
+    // NOTE: mergeGeometries requires a CONSISTENT index state — the torus is
+    // indexed while the octahedron is not, so de-index the ring first
+    // (otherwise the merge returns null and the manager renders garbage).
+    const decalRing = new THREE.TorusGeometry(0.26, 0.028, 4, 18).toNonIndexed();
     decalRing.rotateX(Math.PI / 2);
     const decalStud = new THREE.OctahedronGeometry(0.09);
     decalStud.scale(1, 0.25, 1);
