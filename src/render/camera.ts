@@ -12,6 +12,13 @@ export class CameraController {
   private last = { x: 0, y: 0 };
   private pointers = new Map<number, { x: number; y: number }>();
   private lastPinch = 0;
+  // Control scheme (main-menu setting): true = Inverted (current/legacy drag
+  // behaviour), false = Default (drag flips the pan on BOTH axes).
+  private invertPan = true;
+
+  setControls(inverted: boolean) {
+    this.invertPan = inverted;
+  }
 
   onTap?: (e: PointerEvent) => void;
   onHover?: (e: PointerEvent) => void;
@@ -107,8 +114,9 @@ export class CameraController {
     const speed = this.distance * 0.0016;
     const forward = new THREE.Vector3(Math.cos(this.yaw), 0, Math.sin(this.yaw)).normalize();
     const right = new THREE.Vector3(-forward.z, 0, forward.x);
-    this.target.addScaledVector(right, -dx * speed);
-    this.target.addScaledVector(forward, dy * speed);
+    const sign = this.invertPan ? 1 : -1;
+    this.target.addScaledVector(right, -dx * speed * sign);
+    this.target.addScaledVector(forward, dy * speed * sign);
     this.update();
   }
 

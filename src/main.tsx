@@ -132,6 +132,9 @@ async function init() {
       useUI.getState().setMessage("");
     },
     onSpeed: (s) => setSpeed(s),
+    onControls: (inverted) => {
+      game.camera.setControls(inverted);
+    },
     onSelectWorld: (worldId) => startRunWithWorld(worldId),
     onStartGame: () => startRunWithWorld(useUI.getState().selectedWorldId),
     onRestart: restart,
@@ -248,6 +251,8 @@ async function init() {
     }
   }
   useUI.getState().bindHandlers(handlers);
+  // Apply the persisted control scheme (main-menu "Controls") to the camera.
+  game.camera.setControls(useUI.getState().controlsInverted);
 
   render(<HUD />, document.getElementById("hud")!);
   if (runSeed.source === "url") {
