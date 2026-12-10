@@ -16,6 +16,7 @@ import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import type { CameraController } from "./camera.ts";
 import type { FX } from "./vfx.ts";
 import { buildSnapshot } from "../sim/snapshot.ts";
+import { DamagePopupSystem, DamageType } from "./damagePopups.ts";
 import type { Sim } from "../sim/sim.ts";
 import type { GameContext } from "../sim/context.ts";
 import {
@@ -23,6 +24,7 @@ import {
   TOWER_DEFS,
   BUILDING_DEFS,
   NPC_DEFS,
+  HitElement,
   type EnemyDef,
   type SnapshotEnemy,
   type SimSnapshot,
@@ -120,8 +122,20 @@ export class EntitySyncController {
 
   // Combat-feedback bookkeeping (render-side). Previous-frame snapshots let us
   // detect enemy deaths and projectile impacts to spawn particle bursts.
-  private prevEnemyMeta = new Map<number, { x: number; z: number; r: number; g: number; b: number }>();
+  private prevEnemyMeta = new Map<
+    number,
+    { x: number; z: number; r: number; g: number; b: number; defId: string }
+  >();
   private prevEnemyHealth = new Map<number, number>();
+  // Direct-hit sequence per enemy (sim bumps it per hit, DoT ticks don't):
+  // diffing it tells "direct hit this frame" from "burn tick" exactly —
+  // no damage-size heuristics.
+  private prevEnemyHitSeq = new Map<number, number>();
+  // GPU damage popups + DoT bundling (Docs/damage-popups.md): burn ticks
+  // arrive every sim step, so they accumulate per enemy and flush as one
+  // orange number every 0.3 s. Direct hits spawn immediately.
+  private popups!: DamagePopupSystem;
+  private dotAcc = new Map<number, { amount: number; since: number }>();
   private prevProjMeta = new Map<number, { x: number; z: number; visual: string; radius: number }>();
   private enemyFlash = new Map<number, number>();
   // NPC bookkeeping: attacking rising-edge (one lunge per swing), hp-drop
@@ -402,6 +416,11 @@ export class EntitySyncController {
       ...[...this.towers.values()].map((m) => m.mesh),
       ...[...this.buildings.values()].map((m) => m.mesh)
     );
+
+    // Damage popups: one InstancedBufferGeometry for all digits of all
+    // numbers (1 draw call). Lives here because syncEnemies() already owns
+    // the hp-diff detection that spawns them.
+    this.popups = new DamagePopupSystem(threeScene, 600);
   }
 
   // Smoothly rotate `yaw` toward `desired` along the shortest arc, at most
@@ -481,6 +500,7 @@ export class EntitySyncController {
   private resetBookkeeping() {
     this.prevEnemyMeta.clear();
     this.prevEnemyHealth.clear();
+    this.prevEnemyHitSeq.clear();
     this.prevProjMeta.clear();
     this.enemyFlash.clear();
     this.towerYaw.clear();
@@ -495,12 +515,19 @@ export class EntitySyncController {
     this.npcSeen.clear();
     this.activeNpcIds.clear();
     this.activeDecalIds.clear();
+    // Damage popups: drop pending DoT residue and clear all live slots —
+    // old numbers would otherwise hover ~0.8 s over the empty map.
+    this.dotAcc.clear();
+    this.popups.reset();
     for (const set of this.activeBuildingIds.values()) set.clear();
     this.allyFleet.clear();
   }
 
   update(dt: number, simTime: number) {
     this.simTime = simTime;
+    // Advance the GPU popup clock (single uTime uniform; buffer uploads are
+    // triggered directly by popups.spawn/reset).
+    this.popups.update(dt);
     const snap = buildSnapshot(this.sim, this.getCtx());
     if (snap.generation !== this.lastGeneration) {
       this.lastGeneration = snap.generation;
@@ -515,6 +542,20 @@ export class EntitySyncController {
     }
 
     this.syncEnemies(snap, dt);
+    // rev9b: killing blows — the entity is gone from snap.enemies (despawned
+    // in the same step), so spawn the popup from the death log at the
+    // enemy's last position instead.
+    for (const d of snap.deaths) {
+      const type = d.crit
+        ? DamageType.CRIT
+        : d.element === HitElement.BURN
+          ? DamageType.FIRE
+          : d.element === HitElement.ICE
+            ? DamageType.FROST
+            : DamageType.NORMAL;
+      this.popups.spawn(d.x, this.fleet.hpBarY(d.defId) + 0.35, d.z, d.damage, type);
+    }
+    this.flushDotPopups();
     this.syncProjectiles(snap);
 
     // 4. Towers. Layers: static stone BASE, aiming TURRET (+ tier attachments and unlit LIT
@@ -558,7 +599,36 @@ export class EntitySyncController {
       const prevHp = this.prevEnemyHealth.get(e.id);
       if (prevHp !== undefined && hp < prevHp) {
         this.enemyFlash.set(e.id, 0.07);
+        // Damage popup (Docs/damage-popups.md): the sim marks every direct
+        // hit with hitSeq/hitElement; DoT ticks leave hitSeq untouched, so
+        // a seq change means "direct hit this frame" (colored by element:
+        // frost = ice blue, burn = fire red), anything else on a burning
+        // enemy is a DoT tick that gets bundled into the 0.3 s accumulator.
+        const drop = prevHp - hp;
+        const prevSeq = this.prevEnemyHitSeq.get(e.id) ?? 0;
+        if (e.hitSeq !== prevSeq) {
+          const type =
+            e.hitCrit === 1
+              ? DamageType.CRIT
+              : e.hitElement === HitElement.BURN
+                ? DamageType.FIRE
+                : e.hitElement === HitElement.ICE
+                  ? DamageType.FROST
+                  : DamageType.NORMAL;
+          this.popups.spawn(
+            e.x,
+            this.fleet.hpBarY(e.defId) + 0.35,
+            e.z,
+            drop,
+            type
+          );
+        } else if (e.status?.kind === "burn" && e.status.damagePerSecond > 0) {
+          const acc = this.dotAcc.get(e.id);
+          if (acc) acc.amount += drop;
+          else this.dotAcc.set(e.id, { amount: drop, since: this.simTime });
+        }
       }
+      this.prevEnemyHitSeq.set(e.id, e.hitSeq);
 
       this.prevEnemyMeta.set(e.id, {
         x: e.x,
@@ -566,6 +636,7 @@ export class EntitySyncController {
         r: def.color[0],
         g: def.color[1],
         b: def.color[2],
+        defId: e.defId,
       });
       this.prevEnemyHealth.set(e.id, hp);
 
@@ -601,9 +672,73 @@ export class EntitySyncController {
     for (const [id, meta] of this.prevEnemyMeta) {
       if (!this.activeEnemyIds.has(id)) {
         this.particles.enemyDeath(meta.x, meta.z, meta.r, meta.g, meta.b);
+        // Pending DoT residue: show the killing burn number instead of
+        // swallowing the last 0.3 s of tick damage.
+        const pendingDot = this.dotAcc.get(id);
+        if (pendingDot) {
+          const finalBurn = Math.round(pendingDot.amount);
+          if (finalBurn >= 1) {
+            this.popups.spawn(
+              meta.x,
+              this.fleet.hpBarY(meta.defId) + 0.35,
+              meta.z,
+              finalBurn,
+              DamageType.FIRE
+            );
+          }
+          this.dotAcc.delete(id);
+        }
         this.prevEnemyMeta.delete(id);
         this.prevEnemyHealth.delete(id);
+        this.prevEnemyHitSeq.delete(id);
         this.enemyFlash.delete(id);
+      }
+    }
+  }
+
+  // DEV-only stress test (F9, gated in main.tsx): spawn `count` popups over
+  // random live enemies with mixed types — verifies the single-draw-call
+  // path under AoE-level fire without needing an actual wave. Falls back to
+  // the map center when no enemies are alive.
+  debugSpawnPopups(count = 150): void {
+    const types = [DamageType.NORMAL, DamageType.CRIT, DamageType.FIRE, DamageType.FROST];
+    const metas = [...this.prevEnemyMeta.values()];
+    const cx = this.getCtx().map.width / 2;
+    const cz = this.getCtx().map.height / 2;
+    for (let i = 0; i < count; i++) {
+      const meta = metas.length > 0 ? metas[(Math.random() * metas.length) | 0] : null;
+      const x = meta ? meta.x : cx;
+      const z = meta ? meta.z : cz;
+      const y = meta ? this.fleet.hpBarY(meta.defId) + 0.35 : 1.5;
+      const damage = 5 + Math.floor(Math.random() * 995);
+      this.popups.spawn(x, y, z, damage, types[(Math.random() * types.length) | 0]);
+    }
+  }
+
+  // Flush bundled burn damage: whole numbers only (a 0.4 residue would pop
+  // as "0"), remainder stays for the next window. A residue < 1 after the
+  // window means the burn expired — drop the entry, otherwise its stale
+  // `since` timestamp would instantly flush an inflated popup on the next
+  // burn.
+  private flushDotPopups() {
+    for (const [id, acc] of this.dotAcc) {
+      if (this.simTime - acc.since < 0.3) continue;
+      const whole = Math.floor(acc.amount);
+      if (whole >= 1) {
+        const meta = this.prevEnemyMeta.get(id);
+        if (meta) {
+          this.popups.spawn(
+            meta.x,
+            this.fleet.hpBarY(meta.defId) + 0.35,
+            meta.z,
+            whole,
+            DamageType.FIRE
+          );
+        }
+        acc.amount -= whole;
+        acc.since = this.simTime;
+      } else {
+        this.dotAcc.delete(id);
       }
     }
   }
@@ -780,27 +915,8 @@ export class EntitySyncController {
         track(`${recipe}|barrel`);
       }
 
-      // Pulsing muzzle/core glow orb (anchor is turret-local)
+      // Muzzle glow orb removed (anchor kept for shot effects below)
       const anchor = TOWER_GLOW_ANCHORS[recipe];
-      const glowManager = this.towers.get("glow");
-      if (anchor && glowManager) {
-        const pulse = 0.75 + 0.25 * Math.sin(this.simTime * 3.1 + (t.id % 7));
-        const flare = 1 + t.recoil * 1.6;
-        this.tmpVec.set(anchor[0], anchor[1], anchor[2]).applyQuaternion(this.tmpQuat).multiplyScalar(tierScale);
-        this.tmpVec.x += tx;
-        this.tmpVec.y += ty;
-        this.tmpVec.z += tz;
-        const gs = pulse * (1 + t.recoil * 1.2);
-        this.tmpScale.set(gs, gs, gs);
-        this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
-        this.tmpColor.setRGB(
-          Math.min(2, def.color[0] * 1.6 * flare),
-          Math.min(2, def.color[1] * 1.6 * flare),
-          Math.min(2, def.color[2] * 1.6 * flare)
-        );
-        glowManager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
-        track("glow");
-      }
 
       // Shot effects: a fresh shot is a sharp rise of the recoil value. The muzzle is the glow
       // anchor (turret-local); frost has no barrel, so it fires toward its target instead.

@@ -49,7 +49,12 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
       z: pos.z ?? pos.y,
       hp: health.current,
       hpMax: health.max,
-      status: status ? { kind: status.kind, factor: status.factor } : null,
+      status: status
+        ? { kind: status.kind, factor: status.factor, damagePerSecond: status.damagePerSecond }
+        : null,
+      hitSeq: e.get(Enemy).hitSeq,
+      hitElement: e.get(Enemy).hitElement,
+      hitCrit: e.get(Enemy).hitCrit,
     });
   }
 
@@ -191,5 +196,9 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
     });
   }
 
-  return { generation: world.generation, enemies, projectiles, towers, buildings, npcs };
+  // Drain the killing-blow log (rev9b): events pushed since the last
+  // snapshot, so the render can popup damage on hits that kill.
+  const deaths = ctx.deathEvents.splice(0, ctx.deathEvents.length);
+
+  return { generation: world.generation, enemies, projectiles, towers, buildings, npcs, deaths };
 }

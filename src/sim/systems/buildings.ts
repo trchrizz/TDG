@@ -10,7 +10,7 @@ import type { SimComponents } from "../world.ts";
 import type { BlockerRegistry } from "../blockers.ts";
 import { firstFreeGuard, probeAheadTile, pruneStaleBlockers } from "../blockers.ts";
 import { npcStats, buildingStats } from "../world.ts";
-import { ENEMY_DEFS, mapRoutes, type RouteName } from "../../data/types.ts";
+import { ENEMY_DEFS, NPC_DEFS, mapRoutes, type RouteName } from "../../data/types.ts";
 import { applyHit } from "./attack.ts";
 import { spawnNpcForBuilding } from "../buildings.ts";
 
@@ -146,7 +146,17 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
               ? targetDist <= 1.35 // Break-Hysterese-Grenze
               : targetDist <= stats.attackRange;
             if (inRange && n.attackTimer <= 0) {
-              applyHit(c, target, stats.damage, null);
+              // rev9: Guard-Crit pro Schlag (NpcDef critChance/critBoost).
+              const npcDef = NPC_DEFS[n.defId];
+              const isCrit = npcDef.critChance > 0 && ctx.rng.next() < npcDef.critChance;
+              applyHit(
+                c,
+                target,
+                isCrit ? stats.damage * npcDef.critBoost : stats.damage,
+                null,
+                isCrit,
+                ctx
+              );
               n.attackTimer = stats.attackCooldown;
             }
           } else {
@@ -181,7 +191,17 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
             n.targetId = target.id;
             if (targetDist <= stats.attackRange) {
               if (n.attackTimer <= 0) {
-                applyHit(c, target, stats.damage, null);
+                // rev9: Outpost-Söldner critten wie die Türme.
+                const npcDef = NPC_DEFS[n.defId];
+                const isCrit = npcDef.critChance > 0 && ctx.rng.next() < npcDef.critChance;
+                applyHit(
+                  c,
+                  target,
+                  isCrit ? stats.damage * npcDef.critBoost : stats.damage,
+                  null,
+                  isCrit,
+                  ctx
+                );
                 n.attackTimer = stats.attackCooldown;
               }
             } else {
@@ -292,7 +312,7 @@ export function registerBlockerCombat(world: ECSWorld, c: SimComponents, blocker
         e.meleeTimer -= dt;
         if (e.meleeTimer <= 0) {
           e.meleeTimer = melee.meleeCooldown;
-          applyHit(c, npc, melee.meleeDamage, null);
+          applyHit(c, npc, melee.meleeDamage, null, false, ctx);
         }
       }
     },

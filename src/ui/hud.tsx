@@ -1,5 +1,5 @@
 // Preact + Zustand HUD overlay.
-import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST, MAPS } from "../data/types.ts";
+import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST, MAPS, CRIT_ITEMS } from "../data/types.ts";
 import { useUI, type Speed } from "./store.ts";
 import { useState, useEffect } from "preact/hooks";
 
@@ -62,6 +62,9 @@ export function HUD() {
   const cycleTarget = useStore((s) => s.cycleTarget);
   const upgradeHover = useStore((s) => s.handlers.onUpgradeHover);
   const restart = useStore((s) => s.restart);
+  // rev9: crit booster item inventory + spend action (tower float panel).
+  const critItems = useStore((s) => s.critItems);
+  const useCritItem = useStore((s) => s.useCritItem);
 
   // Main menu state.
   const menu = useStore((s) => ({
@@ -245,6 +248,17 @@ export function HUD() {
                   <span className="fp-stat-cur">{Math.round(selected.damage)}</span>
                   <span className="fp-stat-arrow">→</span>
                   <span className="fp-stat-next">{Math.round(selected.nextDamage!)}</span>
+
+                  {/* rev9: crit preview — crit stats are def-based (no tier
+                      scaling yet), so next = current. */}
+                  <span className="fp-stat-label">Crit</span>
+                  <span className="fp-stat-cur">
+                    {Math.round(selected.critChance * 100)}% · ×{selected.critBoost.toFixed(1)}
+                  </span>
+                  <span className="fp-stat-arrow">→</span>
+                  <span className="fp-stat-next">
+                    {Math.round(selected.critChance * 100)}% · ×{selected.critBoost.toFixed(1)}
+                  </span>
                 </div>
               ) : (
                 <div className="fp-stats-grid is-max">
@@ -253,8 +267,38 @@ export function HUD() {
 
                   <span className="fp-stat-label">Damage</span>
                   <span className="fp-stat-cur">{Math.round(selected.damage)}</span>
+
+                  {/* rev9: effective crit incl. stacked item bonuses. */}
+                  <span className="fp-stat-label">Crit</span>
+                  <span className="fp-stat-cur">
+                    {Math.round(selected.critChance * 100)}% · ×{selected.critBoost.toFixed(1)}
+                  </span>
                 </div>
               )}
+
+              {/* rev9: spent crit items on this tower. Hidden until the player
+                  actually owns one; capped items stay visible but disabled. */}
+              {Object.values(CRIT_ITEMS).some((d) => (critItems[d.id] ?? 0) > 0) ? (
+                <div className="fp-buttons">
+                  {Object.values(CRIT_ITEMS).map((d) => {
+                    const count = critItems[d.id] ?? 0;
+                    if (count <= 0) return null;
+                    const capped =
+                      d.kind === "chance" ? selected.critCapChance <= 0 : selected.critCapBoost <= 0;
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        className="fp-target"
+                        disabled={capped}
+                        onClick={() => useCritItem(d.id)}
+                      >
+                        {capped ? `${d.displayName} (maxed)` : `Use ${d.displayName} ×${count}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               <button
                 type="button"

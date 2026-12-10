@@ -41,9 +41,19 @@ export function npcStats(buildingDefId: string, tier: number) {
   };
 }
 
+// Effective crit stats for a tower: def base + stacked item bonuses
+// (rev9). Chance caps at 100%, boost is uncapped here — applyCritItem
+// enforces the +100% bonus cap when stacking items.
+export function effectiveCrit(defId: string, bonusChance: number, bonusBoost: number) {
+  const def = TOWER_DEFS[defId];
+  return {
+    chance: Math.min(1, def.critChance + bonusChance),
+    boost: def.critBoost + bonusBoost,
+  };
+}
+
 export function towerStats(defId: string, tier: number) {
   const def = TOWER_DEFS[defId];
-  if (!def) throw new Error(`Unknown tower def: ${defId}`);
   let range = def.range;
   let cooldown = def.cooldown;
   let damage = def.payload.damage;
@@ -117,6 +127,13 @@ export function defineComponents(world: ECSWorld): SimComponents {
       engagedNpcId: number | null;
       // Attack-Tick gegen den gebundenen Blocker (Spawn = 0).
       meleeTimer: number;
+      // Direct-hit attribution (rev9, see HitElement in data/types): each
+      // direct hit bumps hitSeq and records its element; DoT ticks leave
+      // both untouched so the render layer can diff hitSeq.
+      hitSeq: number;
+      hitElement: number;
+      // 1 = the direct hit that bumped hitSeq crits (rev9, popup coloring).
+      hitCrit: number;
     }>("Enemy"),
     Status: world.defineComponent<{
       kind: "slow" | "burn";
@@ -138,6 +155,10 @@ export function defineComponents(world: ECSWorld): SimComponents {
       splashRadius: number;
       status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
       targeting: "first" | "strongest" | "closest" | "last";
+      // Crit-item bonuses stacked onto this tower (rev9; applyCritItem in
+      // build.ts). Effective stats: see effectiveCrit().
+      critBonusChance: number;
+      critBonusBoost: number;
     }>("Tower"),
     Projectile: world.defineComponent<{
       targetId: number | null;
@@ -149,6 +170,8 @@ export function defineComponents(world: ECSWorld): SimComponents {
       kind: "projectile" | "beam" | "aoe";
       visual: string;
       tracer: boolean;
+      // Rolled at launch (registerAttack); damage already includes the boost.
+      crit: boolean;
       status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
     }>("Projectile"),
     Movable: world.defineComponent<null>("Movable"),
