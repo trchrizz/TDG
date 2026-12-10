@@ -154,6 +154,13 @@ export class Game {
     this.selection.spawnLevelPop(col, row);
   }
 
+  // DEV-only damage-popup stress test — only reachable from the F9 handler
+  // in main.tsx, which is gated behind import.meta.env.DEV and dead-code
+  // eliminated in production builds.
+  debugSpawnPopups() {
+    this.entitySync.debugSpawnPopups(150);
+  }
+
   private bindResize() {
     const syncSize = () => {
       const w = this.canvas.clientWidth || window.innerWidth;

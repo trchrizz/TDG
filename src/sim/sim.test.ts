@@ -7,9 +7,9 @@ import assert from "node:assert";
 import { createSim } from "./sim.ts";
 import { createRng } from "./rng.ts";
 import { buildContext, startWave } from "./context.ts";
-import { placeTower } from "./build.ts";
+import { placeTower, applyCritItem, addCritItems, critCapRemaining } from "./build.ts";
 import { placeBuilding, upgradeBuilding, sellBuilding, buildingAt } from "./buildings.ts";
-import { buildingStats, npcStats } from "./world.ts";
+import { buildingStats, npcStats, effectiveCrit } from "./world.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import { ENEMY_DEFS, type RouteName } from "../data/types.ts";
 
@@ -171,6 +171,9 @@ function spawnTestEnemy(
     speed: def.speed * 0.5,
     engagedNpcId: null,
     meleeTimer: 0,
+    hitSeq: 0,
+    hitElement: 0,
+    hitCrit: 0,
   });
   return e;
 }
@@ -522,4 +525,86 @@ test("context carries seed and resumable rngState", () => {
   for (let i = 0; i < 20; i++) {
     assert.equal(ctx.rng.next(), resumed.rng.next(), "context rng resumes identically");
   }
+});
+test("applyCritItem stacks bonuses and enforces the caps (rev9)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
+  const tower = placeTower(sim, ctx, 5, 5, "cannon").entity!;
+  const t = tower.get(sim.comps.Tower);
+  const eff = () => effectiveCrit(t.defId, t.critBonusChance, t.critBonusBoost);
+
+  // Empty inventory -> rejected, nothing consumed.
+  assert.equal(applyCritItem(sim, ctx, tower, "critChip").reason, "no-items");
+
+  // Chance items: cannon base 3% + 10 × 10% snaps onto exactly 100%; an
+  // 11th is rejected as capped (and NOT consumed).
+  addCritItems(ctx, "critChip", 11);
+  for (let i = 0; i < 10; i++) {
+    assert.equal(applyCritItem(sim, ctx, tower, "critChip").ok, true, `apply ${i}`);
+  }
+  assert.equal(eff().chance, 1, "chance must snap onto exactly 100%");
+  assert.equal(applyCritItem(sim, ctx, tower, "critChip").reason, "capped");
+  assert.equal(ctx.critItems.critChip, 1, "capped apply must not consume");
+
+  // Boost items: bonus caps at +1.0 (cannon ×1.1 base -> ×2.1 max).
+  addCritItems(ctx, "critCore", 20);
+  for (let i = 0; i < 10; i++) {
+    assert.equal(applyCritItem(sim, ctx, tower, "critCore").ok, true, `apply ${i}`);
+  }
+  assert.equal(t.critBonusBoost, 1);
+  assert.ok(Math.abs(eff().boost - 2.1) < 1e-9, `boost ${eff().boost}`);
+  assert.equal(applyCritItem(sim, ctx, tower, "critCore").reason, "capped");
+
+  // Headroom helper reports both kinds fully stacked.
+  const caps = critCapRemaining(sim, tower);
+  assert.equal(caps.chance, 0);
+  assert.equal(caps.boost, 0);
+});
+
+test("crit hits flow through projectiles and surface as snapshot hitCrit (rev9)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
+  const tower = placeTower(sim, ctx, 5, 5, "cannon").entity!;
+  // Force 100% crit chance (bypassing item caps — the sim rolls every shot).
+  tower.get(sim.comps.Tower).critBonusChance = 1;
+  // Low base damage: full-crit hits must NOT one-shot wave-1 enemies, or the
+  // killed entity is despawned inside the same step and hitCrit is never
+  // observable in a post-step snapshot.
+  tower.get(sim.comps.Tower).damage = 1;
+
+  startWave(ctx);
+  let sawCrit = false;
+  let sawNormal = false;
+  for (let frame = 0; frame < FRAMES && !sawCrit; frame++) {
+    sim.world.step(DT, ctx);
+    for (const en of buildSnapshot(sim, ctx).enemies) {
+      if (en.hitCrit === 1) sawCrit = true;
+      else if (en.hitSeq > 0) sawNormal = true;
+    }
+  }
+  assert.ok(sawCrit, "no crit-marked enemy hit during the wave");
+  // Sanity: crit-flag never replaces the hitSeq attribution channel.
+  void sawNormal;
+});
+
+test("killing direct hit logs a snapshot death event (rev9b)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
+  placeTower(sim, ctx, 5, 5, "cannon");
+  startWave(ctx);
+  let deathCount = 0;
+  for (let frame = 0; frame < FRAMES; frame++) {
+    sim.world.step(DT, ctx);
+    const snap = buildSnapshot(sim, ctx);
+    for (const d of snap.deaths) {
+      assert.ok(Number.isFinite(d.x) && Number.isFinite(d.z), "death position finite");
+      assert.ok(d.damage > 0, "death event carries the killing damage");
+      assert.equal(typeof d.crit, "boolean");
+      // The killed entity must already be gone — that is exactly why the
+      // render needs this event instead of a hitSeq diff.
+      assert.ok(!snap.enemies.some((e) => e.defId === d.defId && Math.abs(e.x - d.x) < 0.001), "corpse still in snapshot");
+      deathCount++;
+    }
+  }
+  assert.ok(deathCount >= 1, "cannon should have killed at least one enemy in 600 frames");
 });

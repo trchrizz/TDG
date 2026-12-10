@@ -2,7 +2,7 @@
 import { buildContext, startWave, waveClearBonus } from "./sim/context.ts";
 import { createSim } from "./sim/sim.ts";
 import { startSim, setSpeed, stopSim } from "./sim/runner.ts";
-import { placeTower, upgradeTower, sellTower, towerAt, canPlaceAt, cycleTargeting } from "./sim/build.ts";
+import { placeTower, upgradeTower, sellTower, towerAt, canPlaceAt, cycleTargeting, applyCritItem, critCapRemaining } from "./sim/build.ts";
 import {
   placeBuilding,
   upgradeBuilding,
@@ -11,7 +11,7 @@ import {
 } from "./sim/buildings.ts";
 import { buildingStats, npcStats } from "./sim/world.ts";
 import { Game } from "./render/game.ts";
-import { TOWER_DEFS, BUILDING_DEFS } from "./data/types.ts";
+import { TOWER_DEFS, BUILDING_DEFS, CRIT_ITEMS } from "./data/types.ts";
 import { useUI, parseSeedInfo, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
 import { HUD } from "./ui/hud.tsx";
 import { render } from "preact";
@@ -184,6 +184,17 @@ async function init() {
         refreshSelected();
       }
     },
+    onUseCritItem: (itemId) => {
+      if (!selected) return;
+      const res = applyCritItem(sim, ctx, selected, itemId);
+      if (!res.ok) {
+        useUI.getState().setMessage(reason(res.reason));
+        return;
+      }
+      refreshSelected();
+      const def = TOWER_DEFS[selected.get(Tower).defId];
+      useUI.getState().setMessage(`${CRIT_ITEMS[itemId].displayName} applied to ${def.displayName}.`);
+    },
     onUpgradeHover: (hovering) => {
       if (selectedTile && selected) {
         const t = selected.get(Tower);
@@ -208,6 +219,12 @@ async function init() {
     let refunded = def.cost;
     for (let i = 0; i < t.tier; i++) refunded += def.upgradeTiers?.[i]?.cost ?? 0;
     const refund = Math.floor(refunded * (ctx.betweenWaves ? 1.0 : 0.7));
+    // rev9: effective crit stats incl. stacked item bonuses + cap headroom.
+    const eff = {
+      chance: Math.min(1, def.critChance + t.critBonusChance),
+      boost: def.critBoost + t.critBonusBoost,
+    };
+    const caps = critCapRemaining(sim, selected);
     useUI.getState().setSelected({
       defId: t.defId,
       tier: t.tier,
@@ -218,6 +235,10 @@ async function init() {
       nextRange,
       nextDamage,
       refund,
+      critChance: eff.chance,
+      critBoost: eff.boost,
+      critCapChance: caps.chance,
+      critCapBoost: caps.boost,
     });
     if (selectedTile) game.setSelectedTile(selectedTile.col, selectedTile.row, t.range);
   }
@@ -271,6 +292,9 @@ async function init() {
       refreshSelected();
       useUI.getState().setMessage(`Wave ${runCtx.waveIndex} cleared! +${bonus}g bonus.`);
     };
+    // rev9: crit-item inventory mirrors ctx.critItems into the store.
+    runCtx.onCritItemsChange = (items) => useUI.getState().setCritItems(items);
+    useUI.getState().setCritItems(runCtx.critItems);
   }
   bindRunCallbacks(ctx);
 
@@ -379,6 +403,19 @@ async function init() {
   };
   tick();
 
+  // F9: DEV-only damage-popup stress test (rev9). In production builds
+  // import.meta.env.DEV compiles to `false`, so this handler is dead-code
+  // eliminated and F9 does nothing.
+  if (import.meta.env.DEV) {
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "F9") {
+        e.preventDefault();
+        game.debugSpawnPopups();
+        useUI.getState().setMessage("Debug: spawned 150 popups.");
+      }
+    });
+  }
+
   (window as any).tdg = { ctx, sim, game, startWave, getCtx: () => ctx, useUI };
 }
 
@@ -398,6 +435,12 @@ function reason(r?: string) {
       return "Unknown building.";
     case "no-adjacent-path":
       return "Guard posts need a free path tile next to them.";
+    case "no-items":
+      return "No crit items.";
+    case "capped":
+      return "This tower's crit is fully stacked.";
+    case "unknown-item":
+      return "Unknown item.";
     default:
       return "";
   }

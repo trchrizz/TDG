@@ -4,7 +4,7 @@
 import type { Sim } from "./sim.ts";
 import type { GameContext } from "./context.ts";
 import { towerStats } from "./world.ts";
-import { TOWER_DEFS, type TargetingMode } from "../data/types.ts";
+import { TOWER_DEFS, CRIT_ITEMS, type TargetingMode } from "../data/types.ts";
 
 const TARGET_MODES: TargetingMode[] = ["first", "strongest", "closest", "last"];
 
@@ -71,6 +71,8 @@ export function placeTower(
     projectileSpeed: stats.projectileSpeed,
     splashRadius: stats.splashRadius,
     status: stats.status,
+    critBonusChance: 0,
+    critBonusBoost: 0,
   });
   e.add(Movable, null);
   ctx.gold -= def.cost;
@@ -98,6 +100,72 @@ export function upgradeTower(sim: Sim, ctx: GameContext, tower: any): PlacementR
   ctx.gold -= up.cost;
   ctx.onGoldChange(ctx.gold);
   return { ok: true };
+}
+
+// --- Crit booster items (rev9) ------------------------------------------------
+// Inventory lives on the run context (counts per item id, like gold). Drops
+// from enemies come later via addCritItems; players spend items on a single
+// tower with applyCritItem. Caps: crit chance 100%, crit-boost bonus +100%
+// (a x2.0 base tower can reach x3.0). The last item that would overshoot is
+// clamped exactly onto the cap and still consumed.
+
+export interface ApplyCritItemResult {
+  ok: boolean;
+  reason?: "unknown-item" | "no-items" | "capped" | "unknown-tower";
+}
+
+/** Current crit bonus headroom of a tower (0 = fully stacked). */
+export function critCapRemaining(
+  sim: Sim,
+  tower: any
+): { chance: number; boost: number } {
+  const { Tower } = sim.comps;
+  const t = tower.get(Tower);
+  const def = TOWER_DEFS[t.defId];
+  return {
+    chance: Math.max(0, 1 - (def.critChance + t.critBonusChance)),
+    boost: Math.max(0, 1 - t.critBonusBoost),
+  };
+}
+
+export function applyCritItem(
+  sim: Sim,
+  ctx: GameContext,
+  tower: any,
+  itemId: string
+): ApplyCritItemResult {
+  const { Tower } = sim.comps;
+  const item = CRIT_ITEMS[itemId];
+  if (!item) return { ok: false, reason: "unknown-item" };
+  if (!tower || !tower.has(Tower)) return { ok: false, reason: "unknown-tower" };
+  if ((ctx.critItems[itemId] ?? 0) <= 0) return { ok: false, reason: "no-items" };
+  const t = tower.get(Tower);
+  const def = TOWER_DEFS[t.defId];
+
+  // Epsilon: repeated 0.1 additions can undershoot the cap by ~1e-16; snap
+  // onto it so "stacked to 100%" is exact (and the next apply reports
+  // capped instead of offering another 0.0000000001%).
+  const EPS = 1e-9;
+
+  if (item.kind === "chance") {
+    const cap = 1 - def.critChance;
+    if (t.critBonusChance >= cap - EPS) return { ok: false, reason: "capped" };
+    t.critBonusChance = t.critBonusChance + item.value >= cap - EPS ? cap : t.critBonusChance + item.value;
+  } else {
+    if (t.critBonusBoost >= 1 - EPS) return { ok: false, reason: "capped" };
+    t.critBonusBoost = t.critBonusBoost + item.value >= 1 - EPS ? 1 : t.critBonusBoost + item.value;
+  }
+
+  ctx.critItems[itemId]--;
+  ctx.onCritItemsChange(ctx.critItems);
+  return { ok: true };
+}
+
+/** Grant crit items (enemy drops, wave rewards, ...). Counts stack. */
+export function addCritItems(ctx: GameContext, itemId: string, count: number): void {
+  if (!CRIT_ITEMS[itemId] || count <= 0) return;
+  ctx.critItems[itemId] = (ctx.critItems[itemId] ?? 0) + count;
+  ctx.onCritItemsChange(ctx.critItems);
 }
 
 export function sellTower(sim: Sim, ctx: GameContext, tower: any): PlacementResult {

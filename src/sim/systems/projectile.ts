@@ -2,12 +2,36 @@
 // AOE payloads splash damage to all enemies near the impact point.
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
+import type { GameContext } from "../context.ts";
+import { elementOfStatus } from "./attack.ts";
 
 export function registerProjectile(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Projectile, Enemy, Health, Status, Movable, Dead } = c;
 
+  // Killing-blow log (rev9b): direct hits that drop HP to <= 0 push a death
+  // event — the entity despawns inside the same step, so the render layer
+  // would never see the killing hit in a snapshot diff.
+  function recordDeath(
+    ctx: GameContext,
+    e: any,
+    damage: number,
+    status: any,
+    crit: boolean
+  ) {
+    if (!e.has(Enemy) || !e.has(Position)) return;
+    const pos = e.get(Position);
+    ctx.deathEvents.push({
+      x: pos.x,
+      z: pos.y,
+      defId: e.get(Enemy).defId,
+      damage,
+      element: elementOfStatus(status),
+      crit,
+    });
+  }
+
   world.defineSystem(
-    (entities, { dt }) => {
+    (entities, { dt, ctx }) => {
       for (const p of entities) {
         const proj = p.get(Projectile);
         const pos = p.get(Position);
@@ -30,7 +54,7 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
         const hitRadius = Math.max(0.4, proj.speed * dt);
 
         if (dist <= hitRadius) {
-          resolveImpact(proj, { x: proj.targetX, y: proj.targetY });
+          resolveImpact(proj, { x: proj.targetX, y: proj.targetY }, ctx);
           p.delete();
           continue;
         }
@@ -43,7 +67,7 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
     { with: [Position, Velocity, Projectile, Movable] }
   );
 
-  function resolveImpact(proj: any, impact: { x: number; y: number }) {
+  function resolveImpact(proj: any, impact: { x: number; y: number }, ctx: GameContext) {
     if (proj.kind === "aoe" && proj.radius > 0) {
       // Splash: damage every enemy within the radius.
       const r2 = proj.radius * proj.radius;
@@ -53,17 +77,36 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
         const dx = epos.x - impact.x;
         const dy = epos.y - impact.y;
         if (dx * dx + dy * dy <= r2) {
-          e.get(Health).current -= proj.damage;
+          const hp = e.get(Health);
+          const wasAlive = hp.current > 0;
+          hp.current -= proj.damage;
+          markHit(e, proj.status, proj.crit);
+          if (wasAlive && hp.current <= 0) recordDeath(ctx, e, proj.damage, proj.status, proj.crit);
           applyStatus(e, proj.status);
         }
       }
     } else {
       const target = proj.targetId != null ? world.getEntity(proj.targetId) : null;
       if (target && target.has(Health) && !target.has(Dead)) {
-        target.get(Health).current -= proj.damage;
+        const hp = target.get(Health);
+        const wasAlive = hp.current > 0;
+        hp.current -= proj.damage;
+        markHit(target, proj.status, proj.crit);
+        if (wasAlive && hp.current <= 0) recordDeath(ctx, target, proj.damage, proj.status, proj.crit);
         applyStatus(target, proj.status);
       }
     }
+  }
+
+  // Direct-hit attribution for render-side damage popups (rev9): bump the
+  // seq + record the payload element and crit flag. Crits were rolled at
+  // launch (registerAttack).
+  function markHit(e: any, status: any, crit: boolean) {
+    if (!e.has(Enemy)) return;
+    const en = e.get(Enemy);
+    en.hitSeq++;
+    en.hitCrit = crit ? 1 : 0;
+    en.hitElement = elementOfStatus(status);
   }
 
   function applyStatus(e: any, status: any) {

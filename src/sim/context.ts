@@ -1,7 +1,7 @@
 // Shared mutable game state that the sim systems read and write.
 // Kept as plain numbers/objects so the fixed-timestep loop stays allocation-free.
 
-import { MAPS, scatterFlora, type MapDef, type RouteName } from "../data/types.ts";
+import { MAPS, scatterFlora, type MapDef, type RouteName, type SnapshotDeath } from "../data/types.ts";
 import { computeRiverCells } from "../data/river.ts";
 import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
 
@@ -15,6 +15,14 @@ export interface GameContext {
   tileCenterY: Float32Array;
   // Economy / run state.
   gold: number;
+  // Crit booster item inventory (rev9), stored like gold: counts per item id
+  // (see CRIT_ITEMS in data/types). Enemies drop them later; spent on single
+  // towers via applyCritItem (sim/build.ts).
+  critItems: Record<string, number>;
+  // Killing-blow log (rev9b): damage-application points push death events
+  // here; buildSnapshot drains them into snapshot.deaths so the render can
+  // spawn the popup for hits that kill (entity despawns same step).
+  deathEvents: SnapshotDeath[];
   lives: number;
   waveIndex: number;
   // Active wave schedule.
@@ -37,6 +45,7 @@ export interface GameContext {
   // Callbacks for the run layer to react to sim events.
   onEnemyReachesEnd: () => void;
   onGoldChange: (gold: number) => void;
+  onCritItemsChange: (items: Record<string, number>) => void;
   onLivesChange: (lives: number) => void;
   onWaveCleared: () => void;
 }
@@ -78,6 +87,8 @@ export function buildContext(
     tileCenterX,
     tileCenterY,
     gold: opts.gold ?? 200,
+    critItems: {},
+    deathEvents: [],
     lives: opts.lives ?? 20,
     waveIndex: 0,
     waveGroups: [],
@@ -88,6 +99,7 @@ export function buildContext(
     nextId: 1,
     onEnemyReachesEnd: () => {},
     onGoldChange: () => {},
+    onCritItemsChange: () => {},
     onLivesChange: () => {},
     onWaveCleared: () => {},
   };

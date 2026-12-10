@@ -2,7 +2,6 @@
 import { createStore } from "zustand/vanilla";
 import type { TargetingMode, BuildTarget } from "../data/types.ts";
 import { MAPS } from "../data/types.ts";
-
 export type Speed = 1 | 2 | 3;
 // Re-export so existing consumers can keep importing TargetingMode from the store.
 export type { TargetingMode, BuildTarget };
@@ -24,6 +23,8 @@ export interface HUDHandlers {
   onUpgradeHover: (hovering: boolean) => void;
   onRestart: () => void;
   onControls: (inverted: boolean) => void;
+  // Crit booster items (rev9): spend one item of `itemId` on the selected tower.
+  onUseCritItem: (itemId: string) => void;
 }
 
 export interface SelectedTower {
@@ -36,6 +37,12 @@ export interface SelectedTower {
   nextRange: number | null;
   nextDamage: number | null;
   refund: number;
+  // Effective crit stats incl. stacked item bonuses (rev9).
+  critChance: number;
+  critBoost: number;
+  // Bonus headroom per kind (0 = capped): drives item-button disabled state.
+  critCapChance: number;
+  critCapBoost: number;
 }
 
 // rev7/rev8: the build picker targets EITHER a tower OR a building — the
@@ -104,6 +111,8 @@ export interface UIState {
   controlsInverted: boolean;
   // Run stats.
   gold: number;
+  // Crit booster item inventory (rev9): counts per item id, like gold.
+  critItems: Record<string, number>;
   lives: number;
   waveIndex: number;
   betweenWaves: boolean;
@@ -119,6 +128,7 @@ export interface UIState {
   bindHandlers: (h: HUDHandlers) => void;
   // Mutators.
   setStats: (g: number, l: number, w: number, between: boolean, over: boolean) => void;
+  setCritItems: (items: Record<string, number>) => void;
   setSpeed: (s: Speed) => void;
   setBuildMenu: (b: BuildMenuState | null) => void;
   setSelected: (s: SelectedTower | null) => void;
@@ -133,6 +143,7 @@ export interface UIState {
   selectBuildBuilding: (defId: string) => void;
   confirmBuild: () => void;
   closeFloat: () => void;
+  useCritItem: (itemId: string) => void;
   upgrade: () => void;
   cycleTarget: () => void;
   sell: () => void;
@@ -161,6 +172,7 @@ const noopHandlers: HUDHandlers = {
   onUpgradeHover: () => {},
   onRestart: () => {},
   onControls: () => {},
+  onUseCritItem: () => {},
 };
 
 // Control scheme persistence (main-menu "Controls": Default vs. Inverted).
@@ -182,6 +194,7 @@ export const useUI = createStore<UIState>((set, get) => ({
   savedRun: null,
   controlsInverted: loadControlsInverted(),
   gold: 200,
+  critItems: {},
   lives: 20,
   waveIndex: 0,
   betweenWaves: true,
@@ -197,6 +210,7 @@ export const useUI = createStore<UIState>((set, get) => ({
 
   setStats: (g, l, w, between, over) =>
     set({ gold: g, lives: l, waveIndex: w, betweenWaves: between, gameOver: over }),
+  setCritItems: (items) => set({ critItems: { ...items } }),
   setSpeed: (s) => {
     set({ speed: s });
     get().handlers.onSpeed(s);
@@ -239,6 +253,7 @@ export const useUI = createStore<UIState>((set, get) => ({
   selectBuildBuilding: (defId) => get().handlers.onSelectBuildBuilding(defId),
   confirmBuild: () => get().handlers.onConfirmBuild(),
   closeFloat: () => get().handlers.onCloseFloat(),
+  useCritItem: (itemId) => get().handlers.onUseCritItem(itemId),
   upgrade: () => get().handlers.onUpgrade(),
   sell: () => get().handlers.onSell(),
   cycleTarget: () => get().handlers.onCycleTarget(),

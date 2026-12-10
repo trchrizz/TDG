@@ -2,7 +2,7 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
-import { ENEMY_DEFS, mapRoutes, type EnemyDef, type RouteName } from "../../data/types.ts";
+import { ENEMY_DEFS, HitElement, mapRoutes, type EnemyDef, type RouteName } from "../../data/types.ts";
 
 export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Enemy, Health, Movable, Dead } = c;
@@ -94,6 +94,9 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       // systems/buildings.ts).
       engagedNpcId: null,
       meleeTimer: 0,
+      hitSeq: 0,
+      hitElement: HitElement.PHYSICAL,
+      hitCrit: 0,
     });
     e.add(Movable, null);
   }

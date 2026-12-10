@@ -25,6 +25,23 @@ export type StatusEffect =
   | { type: "slow"; factor: number; duration: number }
   | { type: "burn"; damagePerSecond: number; duration: number };
 
+// Crit booster items (rev9): dropped from enemies later, stored on the run
+// context like gold (counts per id) and spent on a single tower via
+// applyCritItem. "chance" adds percentage points to the tower's crit rate
+// (capped at 100%), "boost" adds to its crit multiplier (capped at +100%,
+// i.e. a x2.0 base tower can reach x3.0).
+export interface CritItemDef {
+  id: string;
+  displayName: string;
+  kind: "chance" | "boost";
+  value: number;
+}
+
+export const CRIT_ITEMS: Record<string, CritItemDef> = {
+  critChip: { id: "critChip", displayName: "Crit Chip", kind: "chance", value: 0.1 },
+  critCore: { id: "critCore", displayName: "Crit Core", kind: "boost", value: 0.1 },
+};
+
 export interface TowerDef {
   id: string;
   displayName: string;
@@ -33,6 +50,11 @@ export interface TowerDef {
   cooldown: number; // seconds between shots
   targeting: TargetingMode;
   payload: Payload;
+  // Base crit stats (same format as EnemyDef.critChance/critBoost). Each
+  // tower has its own set; crit-item bonuses stack on top (see CRIT_ITEMS,
+  // capped at 100% chance / +100% boost by applyCritItem in sim/build.ts).
+  critChance: number;
+  critBoost: number;
   // Maps to a procedural mesh builder in render/meshes.ts.
   meshRecipe: string;
   // Color used for the kitbashed geometry (vertex colors, no textures).
@@ -128,6 +150,11 @@ export interface NpcDef {
   attackCooldown: number;
   // Nahkampf-Distanz (Tiles).
   attackRange: number;
+  // NPC-Crit (rev9): Guard + Outpost-Söldner critten wie Türme — Würfel
+  // pro Schlag in npcCombatSystem, Bonus geht auf den Treffer (goldener
+  // "!"-Popup via hitCrit). Gleiche Starts wie die Türme: 3 % / ×1.1.
+  critChance: number;
+  critBoost: number;
   mode: "blocker" | "attacker";
   // Nur attacker: wie weit der Söldner von homeX/homeY läuft.
   leashRange?: number;
@@ -298,6 +325,8 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     cooldown: 1.2,
     targeting: "first",
     payload: { type: "projectile", damage: 12, speed: 24, radius: 0.8 },
+    critChance: 0.03,
+    critBoost: 1.1,
     meshRecipe: "cannon",
     color: [0.35, 0.55, 0.8],
     upgradeTiers: [
@@ -313,6 +342,8 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     cooldown: 2.2,
     targeting: "strongest",
     payload: { type: "projectile", damage: 40, radius: 0, speed: 40 },
+    critChance: 0.03,
+    critBoost: 1.1,
     meshRecipe: "sniper",
     color: [0.75, 0.3, 0.4],
     upgradeTiers: [
@@ -328,6 +359,8 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     cooldown: 1.8,
     targeting: "closest",
     payload: { type: "aoe", damage: 8, radius: 1.6, speed: 18 },
+    critChance: 0.03,
+    critBoost: 1.1,
     meshRecipe: "bomber",
     color: [0.8, 0.7, 0.3],
     upgradeTiers: [
@@ -348,6 +381,8 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
       speed: 28,
       status: { type: "slow", factor: 0.5, duration: 1.5 },
     },
+    critChance: 0.03,
+    critBoost: 1.1,
     meshRecipe: "frost",
     color: [0.4, 0.75, 0.85],
     upgradeTiers: [
@@ -499,6 +534,8 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     damage: 4,
     attackCooldown: 1.0,
     attackRange: 0.6,
+    critChance: 0.03,
+    critBoost: 1.1,
     mode: "blocker",
     meshRecipe: "guardNpc",
     color: [0.23, 0.51, 0.96],
@@ -510,6 +547,8 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     damage: 7,
     attackCooldown: 0.8,
     attackRange: 0.9,
+    critChance: 0.03,
+    critBoost: 1.1,
     mode: "attacker",
     leashRange: 2.2,
     moveSpeed: 2.8,
@@ -637,6 +676,16 @@ export const MAPS: Record<string, MapDef> = {
 // ratios, tower levels, active projectiles. Built by sim/snapshot.ts from the
 // ECS world; render code must never mutate it (all fields are plain values).
 
+// Damage-element attribution for render-side damage popups (rev9).
+// Direct hits bump Enemy.hitSeq and record their element; DoT ticks do NOT
+// bump the seq, so the render layer distinguishes "hit this frame" (diff of
+// hitSeq) from "burn tick" precisely — no damage-size heuristics.
+export const HitElement = Object.freeze({
+  PHYSICAL: 0,
+  BURN: 1,
+  ICE: 2,
+});
+
 export interface SnapshotEnemy {
   id: number;
   defId: string;
@@ -644,7 +693,12 @@ export interface SnapshotEnemy {
   z: number;
   hp: number;
   hpMax: number;
-  status: { kind: "slow" | "burn"; factor: number } | null;
+  status: { kind: "slow" | "burn"; factor: number; damagePerSecond: number } | null;
+  // Direct-hit attribution (see HitElement above): bumped per direct hit.
+  hitSeq: number;
+  hitElement: number;
+  // 1 = the hit that bumped hitSeq was a crit (golden "!" popup).
+  hitCrit: number;
 }
 
 export interface SnapshotProjectile {
@@ -655,6 +709,20 @@ export interface SnapshotProjectile {
   dy: number; // velocity z component
   visual: string;
   radius: number;
+}
+
+// Killing-blow record (rev9): a direct hit that dropped an enemy to 0 HP.
+// The entity is despawned inside the same sim step, so the render layer can
+// never diff it — the sim pushes these events onto the run context and the
+// snapshot drains them, letting the render spawn the popup at the enemy's
+// last position (what was on screen when it died).
+export interface SnapshotDeath {
+  x: number;
+  z: number;
+  defId: string;
+  damage: number;
+  element: number; // HitElement
+  crit: boolean;
 }
 
 export interface SnapshotTower {
@@ -718,4 +786,6 @@ export interface SimSnapshot {
   towers: SnapshotTower[];
   buildings: SnapshotBuilding[];
   npcs: SnapshotNpc[];
+  // Drained per snapshot build (rev9): killing blows of this step.
+  deaths: SnapshotDeath[];
 }
