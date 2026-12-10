@@ -1,0 +1,223 @@
+import type { FX, Col } from "./vfx.ts";
+
+// ---------------------------------------------------------------------------
+// Muzzle flash + shot effects, one signature look per tower:
+//   cannon  fireball cone, hot sparks, rolling grey smoke jet, ground thump
+//   sniper  red energy streak down the barrel line, flare, backward sparks
+//   bomber  upward launch plume, smoke column, arcing embers, dust shock
+//   frost   icy flash toward the target, shard fan, sparkles, mist, frost ring
+// Tier 1 adds gold sparks, tier 2 bigger flashes with white-blue sparks.
+//
+// Uses only FX's public emit hooks (emitGlow / emitSmoke / ring), so it works
+// with whatever else you have added to vfx.ts.
+// ---------------------------------------------------------------------------
+
+const TAU = Math.PI * 2;
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+
+const HOT: Col = [1, 0.95, 0.75];
+const FIRE0: Col = [1, 0.78, 0.32];
+const FIRE1: Col = [0.75, 0.14, 0.02];
+const EMBER0: Col = [1, 0.7, 0.2];
+const EMBER1: Col = [0.6, 0.08, 0];
+const SPARK0: Col = [1, 0.9, 0.55];
+const SPARK1: Col = [0.9, 0.3, 0.05];
+const ICE0: Col = [0.8, 0.97, 1];
+const ICE1: Col = [0.15, 0.45, 0.95];
+const MIST: Col = [0.35, 0.65, 0.85];
+const SMOKE0: Col = [0.55, 0.55, 0.6];
+const SMOKE1: Col = [0.3, 0.3, 0.34];
+const DUST: Col = [0.8, 0.68, 0.5];
+const RED0: Col = [1, 0.85, 0.9];
+const RED1: Col = [1, 0.2, 0.3];
+const GOLD: Col = [1, 0.82, 0.3];
+const PLAT: Col = [0.9, 0.95, 1];
+
+export interface Shot {
+  recipe: string;
+  tier: number;
+  /** muzzle in world space */
+  mx: number; my: number; mz: number;
+  /** unit shot direction (includes the barrel lift) */
+  dx: number; dy: number; dz: number;
+  /** tower centre on the ground (for dust + rings) */
+  bx: number; bz: number;
+}
+
+// random direction inside a cone around (dx,dy,dz)
+function cone(dx: number, dy: number, dz: number, spread: number): [number, number, number] {
+  const x = dx + rnd(-spread, spread);
+  const y = dy + rnd(-spread, spread) * 0.7;
+  const z = dz + rnd(-spread, spread);
+  const l = Math.hypot(x, y, z) || 1;
+  return [x / l, y / l, z / l];
+}
+
+export class ShotFX {
+  constructor(private fx: FX) {}
+
+  fire(s: Shot) {
+    switch (s.recipe) {
+      case "cannon": return this.cannon(s);
+      case "sniper": return this.sniper(s);
+      case "bomber": return this.bomber(s);
+      case "frost": return this.frost(s);
+    }
+  }
+
+  private accent(s: Shot, n: number) {
+    if (s.tier <= 0) return;
+    const col = s.tier === 1 ? GOLD : PLAT;
+    for (let i = 0; i < n * s.tier; i++) {
+      const v = cone(s.dx, s.dy, s.dz, 0.45);
+      const sp = rnd(4, 8);
+      this.fx.emitGlow({
+        x: s.mx, y: s.my, z: s.mz, vx: v[0] * sp, vy: v[1] * sp, vz: v[2] * sp,
+        life: rnd(0.2, 0.4), size: 0.1, size1: 0.03, c0: col, c1: mixCol(col, 0.35),
+        drag: 0.9, gravity: -6, stretch: 0.7, fadePow: 1,
+      });
+    }
+  }
+
+  // --- Cannon -----------------------------------------------------------------
+  private cannon(s: Shot) {
+    const fx = this.fx;
+    const k = 1 + s.tier * 0.15;
+    fx.emitGlow({ x: s.mx, y: s.my, z: s.mz, life: 0.1, size: 0.5 * k, size1: 0.95 * k, c0: HOT, c1: [1, 0.5, 0.12], fadePow: 1.6 });
+    for (let i = 0; i < 6; i++) {
+      const v = cone(s.dx, s.dy, s.dz, 0.35);
+      const sp = rnd(2.5, 5.5);
+      fx.emitGlow({
+        x: s.mx + s.dx * 0.05, y: s.my, z: s.mz + s.dz * 0.05, vx: v[0] * sp, vy: v[1] * sp, vz: v[2] * sp,
+        life: rnd(0.14, 0.26), size: 0.2 * k, size1: 0.5 * k, c0: FIRE0, c1: FIRE1, drag: 3, fadePow: 1.4,
+        rot: rnd(0, TAU), spin: rnd(-3, 3),
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      const v = cone(s.dx, s.dy, s.dz, 0.3);
+      const sp = rnd(5, 9);
+      fx.emitGlow({
+        x: s.mx, y: s.my, z: s.mz, vx: v[0] * sp, vy: v[1] * sp, vz: v[2] * sp,
+        life: rnd(0.18, 0.34), size: 0.1, size1: 0.03, c0: SPARK0, c1: SPARK1, drag: 0.8, gravity: -7, stretch: 0.7, fadePow: 1,
+      });
+    }
+    for (let i = 0; i < 5; i++) {
+      const sp = rnd(1.2, 2.6);
+      fx.emitSmoke({
+        x: s.mx, y: s.my, z: s.mz, vx: s.dx * sp + rnd(-0.2, 0.2), vy: s.dy * sp + rnd(0.2, 0.5), vz: s.dz * sp + rnd(-0.2, 0.2),
+        life: rnd(0.9, 1.4), size: 0.16 * k, size1: rnd(0.5, 0.8) * k, c0: SMOKE0, c1: SMOKE1,
+        drag: 1.4, gain: 0.6, fadeIn: 0.05, fadePow: 1.2, rot: rnd(0, TAU), spin: rnd(-1, 1),
+      });
+    }
+    fx.ring(s.mx + s.dx * 0.2, 0.09, s.mz + s.dz * 0.2, 0.5 * k, 0.22, 0.95, 0.8, 0.55);
+    this.accent(s, 3);
+  }
+
+  // --- Sniper -----------------------------------------------------------------
+  private sniper(s: Shot) {
+    const fx = this.fx;
+    const k = 1 + s.tier * 0.15;
+    // a hot streak laid down the barrel line, gone in ~70 ms
+    for (let i = 0; i < 9; i++) {
+      const p = 0.2 + i * 0.38;
+      const x = s.mx + s.dx * p, y = s.my + s.dy * p, z = s.mz + s.dz * p;
+      const fade = 1 - i * 0.07;
+      fx.emitGlow({ x, y, z, life: 0.07 + i * 0.004, size: 0.22 * k * fade, c0: [1, 0.3, 0.38], gain: 1, fadePow: 1 });
+      fx.emitGlow({ x, y, z, life: 0.055, size: 0.1 * k * fade, c0: [1, 0.92, 0.92], gain: 1, fadePow: 1 });
+    }
+    fx.emitGlow({ x: s.mx, y: s.my, z: s.mz, life: 0.12, size: 0.4 * k, size1: 0.85 * k, c0: RED0, c1: RED1, fadePow: 1.5 });
+    for (let i = 0; i < 5; i++) {
+      const sp = rnd(1.5, 3);
+      fx.emitGlow({
+        x: s.mx - s.dx * 0.5, y: s.my + 0.05, z: s.mz - s.dz * 0.5,
+        vx: -s.dx * sp + rnd(-0.6, 0.6), vy: rnd(0.8, 2), vz: -s.dz * sp + rnd(-0.6, 0.6),
+        life: rnd(0.2, 0.4), size: 0.08, size1: 0.02, c0: [1, 0.6, 0.65], c1: RED1, drag: 1, gravity: -6, stretch: 0.6, fadePow: 1,
+      });
+    }
+    fx.emitSmoke({
+      x: s.mx, y: s.my, z: s.mz, vx: s.dx * 0.8, vy: 0.4, vz: s.dz * 0.8, life: 0.7, size: 0.1, size1: 0.3,
+      c0: [0.5, 0.5, 0.55], gain: 0.35, drag: 1.2, fadePow: 1, rot: rnd(0, TAU),
+    });
+    fx.ring(s.mx + s.dx * 0.3, 0.09, s.mz + s.dz * 0.3, 0.32 * k, 0.16, 1, 0.3, 0.4);
+    this.accent(s, 2);
+  }
+
+  // --- Bomber (mortar, fires up and forward) -----------------------------------
+  private bomber(s: Shot) {
+    const fx = this.fx;
+    const k = 1 + s.tier * 0.15;
+    fx.emitGlow({ x: s.mx, y: s.my, z: s.mz, life: 0.14, size: 0.8 * k, size1: 1.5 * k, c0: HOT, c1: [1, 0.5, 0.12], fadePow: 1.6 });
+    for (let i = 0; i < 8; i++) {
+      const v = cone(s.dx, s.dy, s.dz, 0.3);
+      const sp = rnd(2.5, 5);
+      fx.emitGlow({
+        x: s.mx, y: s.my, z: s.mz, vx: v[0] * sp, vy: v[1] * sp, vz: v[2] * sp,
+        life: rnd(0.22, 0.4), size: 0.25 * k, size1: 0.75 * k, c0: FIRE0, c1: FIRE1, drag: 2.2, fadePow: 1.4,
+        rot: rnd(0, TAU), spin: rnd(-2, 2),
+      });
+    }
+    for (let i = 0; i < 7; i++) {
+      const sp = rnd(1.2, 2.6);
+      fx.emitSmoke({
+        x: s.mx, y: s.my, z: s.mz, vx: s.dx * sp + rnd(-0.2, 0.2), vy: s.dy * sp + 0.5, vz: s.dz * sp + rnd(-0.2, 0.2),
+        life: rnd(1.3, 2.0), size: 0.25 * k, size1: rnd(0.8, 1.1) * k, c0: SMOKE0, c1: SMOKE1,
+        drag: 1.1, gain: 0.7, fadeIn: 0.06, fadePow: 1.2, rot: rnd(0, TAU), spin: rnd(-0.8, 0.8),
+      });
+    }
+    for (let i = 0; i < 12; i++) {
+      const v = cone(s.dx, s.dy, s.dz, 0.5);
+      const sp = rnd(3, 7);
+      fx.emitGlow({
+        x: s.mx, y: s.my, z: s.mz, vx: v[0] * sp, vy: v[1] * sp, vz: v[2] * sp,
+        life: rnd(0.5, 0.9), size: 0.11, size1: 0.03, c0: EMBER0, c1: EMBER1, drag: 0.7, gravity: -6, stretch: 0.6, fadePow: 1.2,
+      });
+    }
+    // the whole fort shudders: dust rolls out from its base
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU + rnd(-0.2, 0.2);
+      const sp = rnd(0.9, 1.6);
+      fx.emitGlow({
+        x: s.bx + Math.cos(a) * 0.45, y: 0.12, z: s.bz + Math.sin(a) * 0.45, vx: Math.cos(a) * sp, vy: 0.2, vz: Math.sin(a) * sp,
+        life: rnd(0.5, 0.8), size: 0.3, size1: 0.75, c0: DUST, c1: [0.4, 0.34, 0.25], drag: 2.4, gain: 0.35, fadePow: 1.2,
+        rot: rnd(0, TAU), spin: rnd(-1, 1),
+      });
+    }
+    fx.ring(s.bx, 0.09, s.bz, 0.95 * k, 0.3, 1, 0.7, 0.3);
+    this.accent(s, 3);
+  }
+
+  // --- Frost (aims at the target, but the crystal itself spins) -------------------
+  private frost(s: Shot) {
+    const fx = this.fx;
+    const k = 1 + s.tier * 0.15;
+    fx.emitGlow({ x: s.mx, y: s.my, z: s.mz, life: 0.13, size: 0.45 * k, size1: 0.95 * k, c0: ICE0, c1: [0.3, 0.7, 1], fadePow: 1.6 });
+    for (let i = 0; i < 9; i++) {
+      const v = cone(s.dx, s.dy, s.dz, 0.5);
+      const sp = rnd(5, 8);
+      fx.emitGlow({
+        x: s.mx, y: s.my, z: s.mz, vx: v[0] * sp, vy: v[1] * sp, vz: v[2] * sp,
+        life: rnd(0.25, 0.4), size: 0.12, size1: 0.04, c0: ICE0, c1: ICE1, drag: 1.2, gravity: -2, stretch: 0.7, fadePow: 1.2,
+      });
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = rnd(0, TAU);
+      fx.emitGlow({
+        x: s.mx + Math.cos(a) * rnd(0.05, 0.25), y: s.my + rnd(-0.15, 0.2), z: s.mz + Math.sin(a) * rnd(0.05, 0.25),
+        vx: Math.cos(a) * 0.4, vy: rnd(0.2, 0.6), vz: Math.sin(a) * 0.4,
+        life: rnd(0.8, 1.2), size: 0.08, size1: 0.01, c0: [0.9, 1, 1], c1: ICE1, drag: 0.6, fadeIn: 0.04, fadePow: 1,
+      });
+    }
+    for (let i = 0; i < 3; i++) {
+      fx.emitGlow({
+        x: s.mx + rnd(-0.1, 0.1), y: s.my - 0.1, z: s.mz + rnd(-0.1, 0.1), vy: 0.3, life: 0.6,
+        size: 0.4, size1: 0.9, c0: MIST, gain: 0.3, drag: 1.5, rot: rnd(0, TAU), spin: rnd(-0.5, 0.5), fadeIn: 0.04,
+      });
+    }
+    fx.ring(s.bx, 0.09, s.bz, 0.7 * k, 0.3, 0.5, 0.9, 1);
+    this.accent(s, 2);
+  }
+}
+
+function mixCol(c: Col, k: number): Col {
+  return [c[0] * k, c[1] * k, c[2] * k];
+}

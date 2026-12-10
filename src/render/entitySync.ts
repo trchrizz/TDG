@@ -11,6 +11,7 @@ import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBo
 import { buildTowerLayer, buildTierMesh, TOWER_GLOW_ANCHORS, TOWER_LAYOUT } from "./meshes.ts";
 import { EnemyFleet } from "./enemies.ts";
 import { AllyFleet } from "./npcs.ts";
+import { ShotFX } from "./shotfx.ts";
 import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import type { CameraController } from "./camera.ts";
 import type { FX } from "./vfx.ts";
@@ -107,6 +108,8 @@ export class EntitySyncController {
   private towerYaw = new Map<number, number>();
   private towerHoldYaw = new Map<number, number>();
   private towerIdleT = new Map<number, number>();
+  private prevRecoil = new Map<number, number>();
+  private shotFx: ShotFX;
   private activeTowerEnts = new Set<number>();
   // Seconds a turret keeps its last firing direction before idling.
   private static readonly IDLE_HOLD = 2.5;
@@ -139,6 +142,7 @@ export class EntitySyncController {
   ) {
     this.fleet = new EnemyFleet(ENEMY_DEFS, 1024);
     this.allyFleet = new AllyFleet(NPC_DEFS, 64);
+    this.shotFx = new ShotFX(this.particles);
     // HP bars: left-anchored unit plane for the fill (scaled by hp ratio),
     // plain plane for the dark backing. Unlit so the color ramp reads clearly.
     const hpFillGeo = new THREE.PlaneGeometry(1, 1);
@@ -482,6 +486,7 @@ export class EntitySyncController {
     this.towerYaw.clear();
     this.towerHoldYaw.clear();
     this.towerIdleT.clear();
+    this.prevRecoil.clear();
     this.activeTowerEnts.clear();
     this.prevNpcAttacking.clear();
     this.prevNpcHealth.clear();
@@ -796,6 +801,38 @@ export class EntitySyncController {
         glowManager.place(t.id, { x: wx, y: 0.02, z: wz }, this.tmpMat4, this.tmpColor);
         track("glow");
       }
+
+      // Shot effects: a fresh shot is a sharp rise of the recoil value. The muzzle is the glow
+      // anchor (turret-local); frost has no barrel, so it fires toward its target instead.
+      const prev = this.prevRecoil.get(t.id) ?? 0;
+      this.prevRecoil.set(t.id, t.recoil);
+      if (anchor && t.recoil > prev + 0.25) {
+        const lift = layout?.lift ?? 0;
+        let dx = Math.sin(yaw) * Math.cos(lift);
+        let dy = Math.sin(lift);
+        let dz = Math.cos(yaw) * Math.cos(lift);
+        if (layout?.spin && t.targetX != null) {
+          const ax = t.targetX - wx;
+          const az = t.targetZ! - wz;
+          const l = Math.hypot(ax, az) || 1;
+          dx = (ax / l) * 0.98;
+          dy = 0.15;
+          dz = (az / l) * 0.98;
+        }
+        this.tmpVec3.set(anchor[0], anchor[1], anchor[2]).applyQuaternion(this.tmpQuat).multiplyScalar(tierScale);
+        this.shotFx.fire({
+          recipe,
+          tier: t.tier,
+          mx: tx + this.tmpVec3.x,
+          my: ty + this.tmpVec3.y,
+          mz: tz + this.tmpVec3.z,
+          dx,
+          dy,
+          dz,
+          bx: wx,
+          bz: wz,
+        });
+      }
     }
     for (const [key, mgr] of this.towers) {
       mgr.syncActive(this.activeTowerIds.get(key) ?? this.EMPTY_IDS);
@@ -807,6 +844,7 @@ export class EntitySyncController {
         this.towerYaw.delete(id);
         this.towerHoldYaw.delete(id);
         this.towerIdleT.delete(id);
+        this.prevRecoil.delete(id);
       }
     }
   }

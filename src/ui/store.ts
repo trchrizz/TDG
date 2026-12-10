@@ -23,6 +23,7 @@ export interface HUDHandlers {
   onCycleTarget: () => void;
   onUpgradeHover: (hovering: boolean) => void;
   onRestart: () => void;
+  onControls: (inverted: boolean) => void;
 }
 
 export interface SelectedTower {
@@ -99,6 +100,8 @@ export interface UIState {
   selectedWorldId: string;
   seedInfo: SeedInfo;
   savedRun: SavedRun | null;
+  // Main-menu control scheme: true = Inverted (legacy), false = Default.
+  controlsInverted: boolean;
   // Run stats.
   gold: number;
   lives: number;
@@ -121,6 +124,7 @@ export interface UIState {
   setSelected: (s: SelectedTower | null) => void;
   setSelectedBuilding: (s: SelectedBuilding | null) => void;
   setMessage: (m: string) => void;
+  setControls: (inverted: boolean) => void;
   // Actions.
   startWave: () => void;
   selectWorld: (worldId: string) => void;
@@ -156,13 +160,27 @@ const noopHandlers: HUDHandlers = {
   onCycleTarget: () => {},
   onUpgradeHover: () => {},
   onRestart: () => {},
+  onControls: () => {},
 };
+
+// Control scheme persistence (main-menu "Controls": Default vs. Inverted).
+// localStorage key tdg_controls_inverted — absent or "1" = Inverted (legacy
+// behaviour), "0" = Default. Both axes flip together in Default mode.
+function loadControlsInverted(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    return window.localStorage.getItem("tdg_controls_inverted") !== "0";
+  } catch {
+    return true;
+  }
+}
 
 export const useUI = createStore<UIState>((set, get) => ({
   menuOpen: true,
   selectedWorldId: Object.keys(MAPS)[0],
   seedInfo: typeof window !== "undefined" ? parseSeedInfo() : { value: "default", source: "default" },
   savedRun: null,
+  controlsInverted: loadControlsInverted(),
   gold: 200,
   lives: 20,
   waveIndex: 0,
@@ -182,6 +200,15 @@ export const useUI = createStore<UIState>((set, get) => ({
   setSpeed: (s) => {
     set({ speed: s });
     get().handlers.onSpeed(s);
+  },
+  setControls: (inverted) => {
+    set({ controlsInverted: inverted });
+    try {
+      window.localStorage.setItem("tdg_controls_inverted", inverted ? "1" : "0");
+    } catch {
+      // Private mode etc. — the run still works, the choice just isn't kept.
+    }
+    get().handlers.onControls(inverted);
   },
   setBuildMenu: (b) => set({ buildMenu: b }),
   setSelected: (s) => set({ selected: s }),

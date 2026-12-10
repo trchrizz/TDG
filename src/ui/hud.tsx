@@ -69,8 +69,10 @@ export function HUD() {
     selectedWorldId: s.selectedWorldId,
     seedInfo: s.seedInfo,
     savedRun: s.savedRun,
+    controlsInverted: s.controlsInverted,
   }));
   const selectWorld = useStore((s) => s.selectWorld);
+  const setControls = useStore((s) => s.setControls);
   const startGame = useStore((s) => s.startGame);
   const worldList = Object.values(MAPS);
 
@@ -469,6 +471,26 @@ export function HUD() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="menu-section">
+                <span className="menu-label">Controls</span>
+                <div className="menu-controls-row">
+                  <button
+                    type="button"
+                    className={`speed-btn ${menu.controlsInverted ? "" : "selected"}`}
+                    onClick={() => setControls(false)}
+                  >
+                    Default
+                  </button>
+                  <button
+                    type="button"
+                    className={`speed-btn ${menu.controlsInverted ? "selected" : ""}`}
+                    onClick={() => setControls(true)}
+                  >
+                    Inverted
+                  </button>
+                </div>
               </div>
 
               <div className="menu-section">
