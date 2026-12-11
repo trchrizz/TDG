@@ -526,12 +526,57 @@ export function HUD() {
                 </div>
               </div>
 
-              <div className="fp-stats-grid">
-                <span className="fp-stat-label">Garrison</span>
-                <span className="fp-stat-cur">
-                  {selectedBuilding.npcAlive} / {selectedBuilding.npcMax}
-                </span>
-              </div>
+              {/* Garrison + the same stat rows the tower panel has. Range and
+                  crit are def-based (no tier multipliers), so next = current —
+                  exactly like the tower's crit row. Damage scales with the
+                  building's tier damageMultiplier. */}
+              {selectedBuilding.nextCost != null ? (
+                <div className="fp-stats-grid">
+                  <span className="fp-stat-label">Garrison</span>
+                  <span className="fp-stat-cur fp-stat-wide">
+                    {selectedBuilding.npcAlive} / {selectedBuilding.npcMax}
+                  </span>
+
+                  <span className="fp-stat-label">Range</span>
+                  <span className="fp-stat-cur">{selectedBuilding.range.toFixed(1)}</span>
+                  <span className="fp-stat-arrow">→</span>
+                  <span className="fp-stat-next">{selectedBuilding.range.toFixed(1)}</span>
+
+                  <span className="fp-stat-label">Damage</span>
+                  <span className="fp-stat-cur">{Math.round(selectedBuilding.damage)}</span>
+                  <span className="fp-stat-arrow">→</span>
+                  <span className="fp-stat-next">
+                    {selectedBuilding.nextDamage != null ? Math.round(selectedBuilding.nextDamage) : "—"}
+                  </span>
+
+                  <span className="fp-stat-label">Crit</span>
+                  <span className="fp-stat-cur">
+                    {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
+                  </span>
+                  <span className="fp-stat-arrow">→</span>
+                  <span className="fp-stat-next">
+                    {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
+                  </span>
+                </div>
+              ) : (
+                <div className="fp-stats-grid is-max">
+                  <span className="fp-stat-label">Garrison</span>
+                  <span className="fp-stat-cur">
+                    {selectedBuilding.npcAlive} / {selectedBuilding.npcMax}
+                  </span>
+
+                  <span className="fp-stat-label">Range</span>
+                  <span className="fp-stat-cur">{selectedBuilding.range.toFixed(1)}</span>
+
+                  <span className="fp-stat-label">Damage</span>
+                  <span className="fp-stat-cur">{Math.round(selectedBuilding.damage)}</span>
+
+                  <span className="fp-stat-label">Crit</span>
+                  <span className="fp-stat-cur">
+                    {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
+                  </span>
+                </div>
+              )}
 
               <div className="fp-buttons">
                 {selectedBuilding.nextCost != null ? (

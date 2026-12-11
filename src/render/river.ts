@@ -103,11 +103,11 @@ function createWaterMaterial(uTime: { value: number }): THREE.Material {
       .replace(
         "#include <dithering_fragment>",
         `
-        float flow = vWorldPos.z - vWorldPos.y - uTime * 2.2;
-        float ripple = sin(flow * 9.0 + sin(vWorldPos.x * 7.0 + uTime * 1.5) * 1.6);
+        float flow = vWorldPos.z - vWorldPos.y - uTime * 0.85;
+        float ripple = sin(flow * 9.0 + sin(vWorldPos.x * 7.0 + uTime * 0.6) * 1.6);
         float foam = smoothstep(0.82, 0.98, ripple);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.88, 0.97, 1.0), foam * 0.35);
-        float glint = pow(max(0.0, sin(vWorldPos.x * 23.0 + uTime * 1.7) * sin(vWorldPos.z * 19.0 - uTime * 1.3)), 18.0);
+        float glint = pow(max(0.0, sin(vWorldPos.x * 23.0 + uTime * 0.7) * sin(vWorldPos.z * 19.0 - uTime * 0.55)), 18.0);
         gl_FragColor.rgb += vec3(1.0, 0.97, 0.85) * glint * 0.45;
         #include <dithering_fragment>
         `
@@ -158,6 +158,61 @@ function buildExtensionRibbon(
   g.setIndex(idx);
   g.computeVertexNormals();
   return g.toNonIndexed();
+}
+
+function makeDriftwoodParts(
+  rand: () => number,
+  len: number,
+  rad: number
+): THREE.BufferGeometry[] {
+  const parts: THREE.BufferGeometry[] = [];
+  const cBark = new THREE.Color(0x694a30);
+  const cBarkDk = new THREE.Color(0x4f3622);
+  const cWoodEnd = new THREE.Color(0xb89668);
+  const cMoss = new THREE.Color(0x4e823c);
+  const cShroom = new THREE.Color(0xd98a3c);
+
+  const y0 = rad * 0.82;
+
+  // Main weathered trunk along X
+  const trunk = new THREE.CylinderGeometry(rad * 0.88, rad, len, 6);
+  trunk.rotateZ(Math.PI / 2);
+  trunk.translate(0, y0, 0);
+  parts.push(
+    colorizeGeometry(trunk, (_x, y) => (y > y0 ? cBark : cBarkDk), 0.1)
+  );
+
+  // Light inner-wood end caps so it reads as a log from above
+  for (const dir of [-1, 1]) {
+    const end = new THREE.CircleGeometry(rad * (dir > 0 ? 0.87 : 0.99), 6);
+    end.rotateY((dir * Math.PI) / 2);
+    end.translate(dir * (len / 2 + 0.001), y0, 0);
+    parts.push(colorizeGeometry(end, () => cWoodEnd, 0.06));
+  }
+
+  // Broken side-branch stub
+  const branchLen = len * (0.3 + rand() * 0.12);
+  const branch = new THREE.CylinderGeometry(rad * 0.36, rad * 0.58, branchLen, 5);
+  branch.translate(0, branchLen / 2, 0);
+  branch.rotateZ((rand() > 0.5 ? 1 : -1) * (0.45 + rand() * 0.25));
+  branch.rotateX(0.55 + rand() * 0.35);
+  branch.translate((rand() - 0.5) * len * 0.25, y0 + rad * 0.2, rad * 0.35);
+  parts.push(colorizeGeometry(branch, () => cBark, 0.08));
+
+  // Moss cushion along the damp upper side
+  const moss = new THREE.IcosahedronGeometry(rad * 1.05, 0);
+  moss.scale((len * 0.26) / rad, 0.42, 0.92);
+  moss.translate((rand() - 0.5) * len * 0.2, y0 + rad * 0.68, 0);
+  parts.push(colorizeGeometry(moss, () => cMoss, 0.1));
+
+  // Occasional tiny amber shelf mushroom on larger logs
+  if (len > 0.5 && rand() < 0.55) {
+    const cap = new THREE.CylinderGeometry(rad * 0.45, rad * 0.2, rad * 0.28, 5);
+    cap.translate(len * 0.18, y0 + rad * 0.55, -rad * 0.72);
+    parts.push(colorizeGeometry(cap, () => cShroom, 0.06));
+  }
+
+  return parts;
 }
 
 export function buildRiverAndBridges(map: MapDef): RiverBuildResult {
@@ -283,6 +338,21 @@ export function buildRiverAndBridges(map: MapDef): RiverBuildResult {
             head.translate(rx, hh * 0.85, rz);
             bankParts.push(colorizeGeometry(head, () => cCattail));
           }
+        }
+      }
+      if (!isRoad && rand() < 0.16) {
+        const len = 0.34 + rand() * 0.16;
+        const rad = 0.036 + rand() * 0.012;
+        const lx = bx + (alongX ? (rand() - 0.5) * 0.35 : (nc < col ? 0.05 : -0.05));
+        const lz = bz + (!alongX ? (rand() - 0.5) * 0.35 : (nr < row ? 0.05 : -0.05));
+        // Align roughly along the bank with a slight natural angle into the water
+        const yaw = (alongX ? 0 : Math.PI / 2) + (rand() - 0.5) * 0.45;
+        const tilt = (rand() - 0.5) * 0.08;
+        for (const p of makeDriftwoodParts(rand, len, rad)) {
+          p.rotateZ(tilt);
+          p.rotateY(yaw);
+          p.translate(lx, 0.018, lz);
+          bankParts.push(p);
         }
       }
     }

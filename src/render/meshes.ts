@@ -36,14 +36,32 @@ const C = (hex: number): THREE.Color => {
 
 function paint(g: G, color: number | ColorFn, jitter = 0.08): G {
   const fn: ColorFn = typeof color === "number" ? ((c) => () => c)(C(color)) : color;
-  return colorizeGeometry(g, fn, jitter);
+  return setWind(colorizeGeometry(g, fn, jitter), () => 0);
 }
 
 // HDR glow color (values > 1 bloom and survive tone mapping as "hot")
 function glowPaint(g: G, hex: number, k = 1.8): G {
   const c = C(hex).clone().multiplyScalar(k);
-  return colorizeGeometry(g, () => c, 0);
+  return setWind(colorizeGeometry(g, () => c, 0), () => 0);
 }
+
+// Per-vertex wind weight: 0 = rigid (stone, merlons, palisades, poles),
+// 1 = free banner tip. paint()/glowPaint() write aWind = 0 on EVERY part so
+// mergeGeometries keeps the attribute valid on every layer; the shader in
+// entitySync.ts only displaces vertices with aWind > 0.
+function setWind(g: G, fn: (x: number, y: number, z: number) => number): G {
+  const pos = g.getAttribute("position");
+  const w = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    w[i] = fn(pos.getX(i), pos.getY(i), pos.getZ(i));
+  }
+  g.setAttribute("aWind", new THREE.BufferAttribute(w, 1));
+  return g;
+}
+
+// Pins the banner edge at the mast (0) and lets the tip flutter (1).
+const flag = (g: G, mastX: number, mastZ: number, span: number): G =>
+  setWind(g, (x, _y, z) => clamp01(Math.hypot(x - mastX, z - mastZ) / span));
 
 const MOSS = C(0x58804c);
 function stone(yMax: number, mossy = 0.7, lo = 0x7f858f, hi = 0xb8bdc6): ColorFn {
@@ -460,8 +478,9 @@ function guardPost(): Layers {
   // dedicated sturdy flagpole on the rear-left + blue banner attached directly to it
   L.base.push(paint(T(cyl(0.02, 0.024, 0.86, 6), -0.2, 0.64, -0.22), K.wood, 0.06));
   L.base.push(paint(T(sph(0.032, 6, 5), -0.2, 1.08, -0.22), K.brass, 0));
-  L.base.push(paint(T(box(0.2, 0.14, 0.012), -0.1, 0.96, -0.22), K.blue, 0.1));
-  L.base.push(paint(T(box(0.2, 0.028, 0.014), -0.1, 0.9, -0.22), 0xf0f4ff, 0));
+  // 4 width subdivisions along the banner for a smooth cloth wave
+  L.base.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.14, 0.012, 4, 1, 1), -0.1, 0.96, -0.22), K.blue, 0.1), -0.2, -0.22, 0.2));
+  L.base.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.028, 0.014, 4, 1, 1), -0.1, 0.9, -0.22), 0xf0f4ff, 0), -0.2, -0.22, 0.2));
 
   // lantern on a post at the gate corner (LIT orb)
   L.base.push(paint(T(cyl(0.014, 0.018, 0.44, 4), -0.3, 0.42, 0.28), K.wood, 0));
@@ -514,10 +533,12 @@ function outpost(): Layers {
   L.lit.push(glowPaint(T(sph(0.07, 6, 5), -0.71, 0.07, 0.06), 0xff5a1f, 2.4));
   L.lit.push(glowPaint(T(octa(0.045, 1, 1.6, 1), -0.71, 0.14, 0.06), 0xffb347, 1.8));
 
-  // red (aggressive) banner on the fort
-  L.base.push(paint(T(cyl(0.01, 0.01, 0.42, 4), 0.3, 0.62, 0.24), K.wood, 0));
-  L.base.push(paint(T(box(0.18, 0.12, 0.012), 0.4, 0.72, 0.24), K.red, 0.1));
-  L.base.push(paint(T(box(0.18, 0.024, 0.014), 0.4, 0.67, 0.24), 0x1a1410, 0));
+  // red (aggressive) banner on the fort — matched to guardPost flagpole & banner proportions
+  L.base.push(paint(T(cyl(0.02, 0.024, 0.68, 6), 0.3, 0.76, 0.24), K.wood, 0.06));
+  L.base.push(paint(T(sph(0.032, 6, 5), 0.3, 1.11, 0.24), K.brass, 0));
+  // 4 width subdivisions along the banner for a smooth cloth wave
+  L.base.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.14, 0.012, 4, 1, 1), 0.4, 0.99, 0.24), K.red, 0.1), 0.3, 0.24, 0.2));
+  L.base.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.028, 0.014, 4, 1, 1), 0.4, 0.93, 0.24), 0x1a1410, 0), 0.3, 0.24, 0.2));
 
   // spear rack + chest on the right flank
   L.base.push(paint(T(box(0.05, 0.26, 0.05), 0.52, 0.13, -0.18), K.wood, 0.08));
@@ -693,7 +714,7 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
           const a = PI * 0.25 + (i / 8) * PI * 1.5;
           P.push(paint(T(cone(0.032, 0.06, 4), Math.sin(a) * 0.36, 0.67, Math.cos(a) * 0.36), K.goldLo, 0));
         }
-        P.push(paint(T(box(0.2, 0.02, 0.014), -0.1, 1.035, -0.22), K.gold, 0));
+        P.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.02, 0.014, 4, 1, 1), -0.1, 1.035, -0.22), K.gold, 0), -0.2, -0.22, 0.2));
       } else {
         P.push(paint(T(ringY(0.42, 0.032, 18), 0, 0.21), K.plat, 0.06));
         for (let i = 0; i < 9; i++) {
@@ -709,13 +730,14 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
         for (const s of [-1, 1]) {
           P.push(paint(T(box(0.13, 0.09, 0.012), s * 0.36, 0.62, 0.3), K.goldLo, 0.08));
         }
+        P.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.02, 0.014, 4, 1, 1), 0.4, 1.065, 0.24), K.gold, 0), 0.3, 0.24, 0.2));
         P.push(paint(T(box(0.21, 0.026, 0.15), 0.42, 0.155, 0.3), K.gold, 0));
       } else {
         for (let i = 0; i < 4; i++) {
           const a = (i / 4) * TAU + PI / 4;
           P.push(paint(T(cone(0.03, 0.15, 4), Math.sin(a) * 0.42, 0.6, Math.cos(a) * 0.42), K.plat, 0));
         }
-        P.push(paint(T(box(0.18, 0.12, 0.012), 0.4, 0.72, 0.24), K.plat, 0.08));
+        P.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.022, 0.015, 4, 1, 1), 0.4, 1.065, 0.24), K.plat, 0), 0.3, 0.24, 0.2));
         P.push(paint(T(ringY(0.46, 0.034, 20), 0, 0.44), K.plat, 0.06));
         P.push(paint(T(octa(0.05, 1, 1.6, 1), -0.71, 0.2, 0.06), K.core, 0));
       }

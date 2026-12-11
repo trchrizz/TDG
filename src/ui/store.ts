@@ -62,6 +62,14 @@ export interface SelectedBuilding {
   npcMax: number;
   nextCost: number | null;
   refund: number;
+  // Garrison stats — same rows as the tower float panel. Range + crit are
+  // def-based (no tier multipliers), damage scales with the building's
+  // damageMultiplier (nextDamage = value at the next tier, null at max).
+  range: number;
+  damage: number;
+  nextDamage: number | null;
+  critChance: number;
+  critBoost: number;
 }
 
 export interface BuildMenuState {
