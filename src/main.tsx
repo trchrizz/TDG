@@ -12,7 +12,7 @@ import {
 import { buildingStats, npcStats } from "./sim/world.ts";
 import { Game } from "./render/game.ts";
 import { TOWER_DEFS, BUILDING_DEFS, CRIT_ITEMS } from "./data/types.ts";
-import { useUI, parseSeedInfo, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
+import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
 import { HUD } from "./ui/hud.tsx";
 import { render } from "preact";
 
@@ -26,7 +26,7 @@ async function init() {
   const Tower = sim.comps.Tower;
   // Seed comes from the store (single parse of ?seed= / #/ hash) so the main
   // menu display and the run always agree.
-  const runSeed = parseSeedInfo();
+  let runSeed = parseSeedInfo();
   let ctx = buildContext(useUI.getState().selectedWorldId, {
     gold: 200,
     lives: 20,
@@ -84,6 +84,24 @@ async function init() {
     startSim(sim, ctx, () => game.renderFrame());
   }
 
+  // Apply a pasted seed / seed-URL in-place: update the address bar via
+  // history.replaceState (no page reload — stays stable in Android/Steam
+  // wrappers), re-parse the cleaned seed and rebuild the run. The cleaned
+  // value is handed to parseSeedInfo directly so a blocked replaceState
+  // (file:// in some WebViews) cannot desync the run from the UI.
+  function applyNewSeed(rawSeed: string, worldId = useUI.getState().selectedWorldId) {
+    const clean = applySeedToUrl(rawSeed);
+    runSeed = parseSeedInfo(clean);
+    useUI.getState().setActiveSeed(runSeed.value);
+    useUI.setState({ seedInfo: runSeed });
+    // Keep the menu input in sync and persist for the next app start
+    // (APK / Steam wrappers restart without ?seed= in the URL).
+    useUI.getState().setSeedDraft(runSeed.value);
+    saveLastSeed(clean);
+    startRunWithWorld(worldId);
+    useUI.getState().setMessage(`Seed: ${runSeed.value}`);
+  }
+
   const handlers: HUDHandlers = {
     onStartWave: () => {
       if (ctx.betweenWaves) {
@@ -139,7 +157,19 @@ async function init() {
       game.camera.setControls(inverted);
     },
     onSelectWorld: (worldId) => startRunWithWorld(worldId),
-    onStartGame: () => startRunWithWorld(useUI.getState().selectedWorldId),
+    onApplySeed: (rawSeed) => applyNewSeed(rawSeed),
+    onStartGame: () => {
+      // Apply whatever sits in the seed field before starting. An EMPTY
+      // field is an explicit reset to the default seed "TDG"
+      // (parseSeedInfo("") falls back to DEFAULT_SEED_TEXT) — not "keep the
+      // previous seed".
+      const draft = useUI.getState().seedDraft?.trim() ?? "";
+      if (draft !== runSeed.value) {
+        applyNewSeed(draft, useUI.getState().selectedWorldId);
+        return;
+      }
+      startRunWithWorld(useUI.getState().selectedWorldId);
+    },
     onRestart: restart,
     onUpgrade: () => {
       if (selected) {

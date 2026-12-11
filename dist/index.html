@@ -77,7 +77,9 @@
       /* --- Top Bar --- */
       .hud-top {
         display: flex;
-        align-items: flex-start;
+        /* stretch: the #stats pill (seed row + gold/lives/wave row) and the
+           #speedcontrols pill end up exactly the same height. */
+        align-items: stretch;
         justify-content: space-between;
         gap: 10px;
         flex-wrap: wrap;
@@ -95,10 +97,84 @@
 
       #stats {
         display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 4px;
+        min-height: 48px;
+        padding: 6px 12px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Row 1 of #stats: the run seed as a one-click copy button. */
+      .hud-seed-btn {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        padding: 3px 8px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        background: rgba(30, 41, 59, 0.55);
+        color: var(--text-secondary);
+        font-family: var(--ui-font);
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        cursor: pointer;
+        transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+      }
+
+      .hud-seed-btn:hover,
+      .hud-seed-btn:focus-visible {
+        border-color: rgba(56, 189, 248, 0.55);
+        background: rgba(56, 189, 248, 0.14);
+        color: #e0f2fe;
+      }
+
+      .hud-seed-btn.copied {
+        border-color: rgba(74, 222, 128, 0.65);
+        background: rgba(22, 163, 74, 0.22);
+        color: #86efac;
+      }
+
+      .hud-seed-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .hud-seed-value {
+        font-size: 14px;
+        font-weight: 800;
+        color: #f1f5f9;
+        max-width: 160px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .hud-seed-btn.copied .hud-seed-value {
+        color: #bbf7d0;
+      }
+
+      .hud-seed-action {
+        flex-shrink: 0;
+        font-size: 10px;
+        font-weight: 800;
+        text-transform: uppercase;
+        color: var(--accent-sky);
+      }
+
+      .hud-seed-btn.copied .hud-seed-action {
+        color: #4ade80;
+      }
+
+      /* Row 2 of #stats: gold | lives | wave (unchanged look). */
+      .hud-stats-row {
+        display: flex;
         align-items: center;
         gap: 14px;
-        padding: 8px 14px;
-        font-variant-numeric: tabular-nums;
       }
 
       .stat-item {
@@ -166,6 +242,9 @@
       #speedcontrols {
         display: flex;
         align-items: center;
+        justify-content: center;
+        /* same total height as the two-row #stats pill */
+        min-height: 48px;
         padding: 4px;
         gap: 4px;
       }
@@ -565,9 +644,9 @@
       .gameover-card {
         display: flex;
         flex-direction: column;
-        align-items: center;
-        gap: 14px;
-        width: min(92vw, 340px);
+        align-items: stretch;
+        gap: 12px;
+        width: min(92vw, 380px);
         padding: 26px 24px;
         border-radius: 20px;
         background: var(--glass-bg-strong);
@@ -587,6 +666,44 @@
         font-size: 14px;
         color: var(--text-secondary);
         font-weight: 600;
+      }
+
+      /* Run statistics placeholder grid (death screen). */
+      .gameover-stats {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        row-gap: 6px;
+        column-gap: 12px;
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: rgba(30, 41, 59, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        font-size: 12.5px;
+        font-variant-numeric: tabular-nums;
+        text-align: left;
+      }
+
+      .gameover-stats-header {
+        grid-column: 1 / -1;
+        font-size: 10.5px;
+        font-weight: 800;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-secondary);
+        padding-bottom: 4px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      }
+
+      .gameover-stat-label {
+        color: var(--text-secondary);
+        font-weight: 600;
+      }
+
+      .gameover-stat-val {
+        color: #e2e8f0;
+        font-weight: 800;
+        text-align: right;
       }
 
       #restart {
@@ -612,6 +729,44 @@
       }
 
       #restart:active {
+        transform: scale(0.97);
+      }
+
+      /* Death screen: Menu (secondary) + Play Again (primary) side by side. */
+      .gameover-actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 4px;
+      }
+
+      .gameover-actions #restart {
+        flex: 1;
+        width: auto;
+        margin-top: 0;
+      }
+
+      #gameover-menu {
+        flex: 0 0 auto;
+        min-height: 48px;
+        padding: 0 18px;
+        border-radius: 12px;
+        border: 1px solid rgba(148, 163, 184, 0.4);
+        background: rgba(51, 65, 85, 0.72);
+        color: var(--text-primary);
+        font-family: var(--ui-font);
+        font-size: 15px;
+        font-weight: 800;
+        cursor: pointer;
+        pointer-events: auto;
+        transition: transform 0.14s ease, filter 0.15s ease;
+      }
+
+      #gameover-menu:hover {
+        filter: brightness(1.15);
+        transform: translateY(-1px);
+      }
+
+      #gameover-menu:active {
         transform: scale(0.97);
       }
 
@@ -650,8 +805,11 @@
 
       @media (max-width: 600px) {
         #stats {
+          gap: 8px;
+          padding: 6px 10px;
+        }
+        .hud-stats-row {
           gap: 10px;
-          padding: 7px 11px;
         }
         .stat-item {
           font-size: 13px;
@@ -766,6 +924,10 @@
         font-weight: 700;
         outline: none;
         transition: border-color 0.15s ease;
+        /* body sets user-select: none globally — inputs must stay
+           selectable/pasteable, especially in Android WebViews. */
+        -webkit-user-select: text;
+        user-select: text;
       }
 
       .menu-select:focus,
@@ -773,17 +935,192 @@
         border-color: var(--accent-sky);
       }
 
+      /* Seed box: a BUTTON in the menu + death screen — click/tap copies. */
       .menu-seed-box {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
+        width: 100%;
         padding: 9px 12px;
         border-radius: 10px;
         background: rgba(30, 41, 59, 0.55);
         border: 1px solid rgba(148, 163, 184, 0.16);
+        color: var(--text-primary);
+        font-family: var(--ui-font);
         font-size: 13px;
         font-variant-numeric: tabular-nums;
+        text-align: left;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+      }
+
+      .menu-seed-box:hover,
+      .menu-seed-box:focus-visible {
+        border-color: var(--accent-sky);
+        background: rgba(56, 189, 248, 0.12);
+      }
+
+      .menu-seed-box:active {
+        transform: scale(0.985);
+      }
+
+      .menu-seed-box.copied {
+        border-color: rgba(74, 222, 128, 0.7);
+        background: rgba(22, 163, 74, 0.2);
+      }
+
+      /* Merged seed row: editable input (pre-filled with the active seed) +
+         explicit Copy + Load buttons, all in one line. */
+      .menu-seed-row {
+        display: flex;
+        gap: 6px;
+      }
+
+      .menu-seed-row .menu-input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      /* Placeholder must fit the narrow mobile field — slightly smaller. */
+      .menu-seed-input::placeholder {
+        font-size: 11.5px;
+        opacity: 0.7;
+      }
+
+      .menu-seed-copy,
+      .menu-seed-apply {
+        min-height: 42px;
+        padding: 0 12px;
+        border-radius: 10px;
+        font-family: var(--ui-font);
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+      }
+
+      .menu-seed-copy {
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        background: rgba(51, 65, 85, 0.72);
+        color: var(--text-primary);
+      }
+
+      .menu-seed-copy:hover,
+      .menu-seed-copy:focus-visible {
+        border-color: var(--accent-sky);
+        background: rgba(71, 85, 105, 0.85);
+      }
+
+      .menu-seed-copy.copied {
+        border-color: rgba(74, 222, 128, 0.7);
+        background: rgba(22, 163, 74, 0.25);
+        color: #bbf7d0;
+      }
+
+      .menu-seed-apply {
+        min-height: 42px;
+        padding: 0 14px;
+        border-radius: 10px;
+        border: 1px solid rgba(56, 189, 248, 0.5);
+        background: rgba(14, 116, 144, 0.72);
+        color: #e0f2fe;
+        font-family: var(--ui-font);
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+      }
+
+      .menu-seed-apply:hover,
+      .menu-seed-apply:focus-visible {
+        border-color: var(--accent-sky);
+        background: rgba(14, 116, 144, 0.9);
+      }
+
+      .menu-seed-apply:active {
+        transform: scale(0.97);
+      }
+
+      .menu-seed-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .menu-copy-hint {
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--text-secondary);
+        opacity: 0.75;
+        transition: opacity 0.15s ease, color 0.15s ease;
+      }
+
+      .menu-seed-box:hover .menu-copy-hint,
+      .menu-seed-box:focus-visible .menu-copy-hint {
+        opacity: 1;
+        color: var(--accent-sky);
+      }
+
+      .menu-seed-box.copied .menu-copy-hint {
+        opacity: 1;
+        color: #4ade80;
+      }
+
+      /* Damage-popup sliders (main menu): setScale / setPerspectiveCompensation. */
+      .menu-slider-group {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgba(30, 41, 59, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+      }
+
+      .menu-slider-row {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .menu-slider-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        font-weight: 700;
+        color: #cbd5e1;
+      }
+
+      .menu-slider-val {
+        color: var(--accent-sky);
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .menu-range {
+        width: 100%;
+        accent-color: var(--accent-sky);
+        cursor: pointer;
+      }
+
+      .menu-reset-link {
+        align-self: flex-end;
+        border: none;
+        background: transparent;
+        color: var(--text-secondary);
+        font-family: var(--ui-font);
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        padding: 0;
+      }
+
+      .menu-reset-link:hover {
+        color: var(--accent-sky);
+        text-decoration: underline;
       }
 
       /* Controls toggle (Default / Inverted) — reuses .speed-btn styling. */
@@ -806,23 +1143,6 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-      }
-
-      .menu-seed-badge {
-        flex-shrink: 0;
-        font-size: 11px;
-        font-weight: 800;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: rgba(56, 189, 248, 0.18);
-        border: 1px solid rgba(56, 189, 248, 0.45);
-        color: #7dd3fc;
-      }
-
-      .menu-seed-badge.is-default {
-        background: rgba(148, 163, 184, 0.16);
-        border-color: rgba(148, 163, 184, 0.32);
-        color: var(--text-secondary);
       }
 
       /* Save-Menü Container (Platzhalter für src/save/) */
@@ -1012,7 +1332,7 @@
       }
       
     </style>
-    <script type="module" crossorigin src="/assets/index-Zv-hbdes.js"></script>
+    <script type="module" crossorigin src="/assets/index-CT2P0qbM.js"></script>
   </head>
   <body>
     <div id="app"></div>

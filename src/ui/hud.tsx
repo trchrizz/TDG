@@ -112,6 +112,7 @@ export function HUD() {
   const cycleTarget = useStore((s) => s.cycleTarget);
   const upgradeHover = useStore((s) => s.handlers.onUpgradeHover);
   const restart = useStore((s) => s.restart);
+  const openMenu = useStore((s) => s.openMenu);
   // rev9: crit booster item inventory + spend action (tower float panel).
   const critItems = useStore((s) => s.critItems);
   const useCritItem = useStore((s) => s.useCritItem);
@@ -121,6 +122,7 @@ export function HUD() {
     menuOpen: s.menuOpen,
     selectedWorldId: s.selectedWorldId,
     activeSeed: s.activeSeed,
+    seedDraft: s.seedDraft,
     savedRun: s.savedRun,
     controlsInverted: s.controlsInverted,
     popupScale: s.popupScale,
@@ -132,6 +134,8 @@ export function HUD() {
   const setPopupPerspective = useStore((s) => s.setPopupPerspective);
   const setMessage = useStore((s) => s.setMessage);
   const startGame = useStore((s) => s.startGame);
+  const setSeedDraft = useStore((s) => s.setSeedDraft);
+  const applySeed = useStore((s) => s.handlers.onApplySeed);
   const worldList = Object.values(MAPS);
 
   // Seed copy-to-clipboard states: HUD row, menu box, death screen.
@@ -564,21 +568,7 @@ export function HUD() {
               </div>
             </div>
             <div className="menu-body">
-              {/* Save / Continue — Slot für das Save-System in src/save/ */}
-              <div className="menu-section">
-                <span className="menu-label">Saved Run</span>
-                <div className="menu-save-box">
-                  <span>
-                    {menu.savedRun
-                      ? `Wave ${menu.savedRun.waveIndex} · ${menu.savedRun.gold}g · ${
-                          MAPS[menu.savedRun.mapId]?.displayName ?? menu.savedRun.mapId
-                        }`
-                      : "No saved game"}
-                  </span>
-                  {menu.savedRun && <button type="button" disabled>Continue</button>}
-                </div>
-              </div>
-
+              {/* 1. Select World */}
               <div className="menu-section">
                 <label className="menu-label" htmlFor="menu-world">
                   Select World
@@ -595,6 +585,62 @@ export function HUD() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* 2. Seed — merged row: editable field (pre-filled with the
+                  active seed) + Copy + Load. Load / Enter writes ?seed= into
+                  the URL and rebuilds the run in-place (no page reload;
+                  stable in Android + Steam wrappers). */}
+              <div className="menu-section">
+                <span className="menu-label">Seed (Edit / Paste — Copy or Load)</span>
+                <div className="menu-seed-row">
+                  <input
+                    class="menu-input menu-seed-input"
+                    type="text"
+                    inputmode="text"
+                    autocomplete="off"
+                    spellcheck={false}
+                    placeholder="Seed or URL (empty = TDG)"
+                    value={menu.seedDraft}
+                    onInput={(e) => setSeedDraft((e.target as HTMLInputElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        applySeed(menu.seedDraft);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    class={`menu-seed-copy ${menuSeedCopy.copied ? "copied" : ""}`}
+                    title="Copy the active seed to the clipboard"
+                    onClick={() => menuSeedCopy.triggerCopy(menu.activeSeed)}
+                  >
+                    {menuSeedCopy.copied ? "✓" : "Copy"}
+                  </button>
+                  <button
+                    type="button"
+                    class="menu-seed-apply"
+                    onClick={() => applySeed(menu.seedDraft)}
+                  >
+                    Load
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Save / Continue — Slot für das Save-System in src/save/ */}
+              <div className="menu-section">
+                <span className="menu-label">Saved Run</span>
+                <div className="menu-save-box">
+                  <span>
+                    {menu.savedRun
+                      ? `Wave ${menu.savedRun.waveIndex} · ${menu.savedRun.gold}g · ${
+                          MAPS[menu.savedRun.mapId]?.displayName ?? menu.savedRun.mapId
+                        }`
+                      : "No saved game"}
+                  </span>
+                  {menu.savedRun && <button type="button" disabled>Continue</button>}
+                </div>
               </div>
 
               <div className="menu-section">
@@ -666,23 +712,6 @@ export function HUD() {
                     </button>
                   )}
                 </div>
-              </div>
-
-              <div className="menu-section">
-                <span className="menu-label">Current Seed (Tap / Click to Copy)</span>
-                <button
-                  type="button"
-                  className={`menu-seed-box ${menuSeedCopy.copied ? "copied" : ""}`}
-                  title="Click or tap to copy the seed"
-                  onClick={() => menuSeedCopy.triggerCopy(menu.activeSeed)}
-                >
-                  <span className="menu-seed-value">{menu.activeSeed}</span>
-                  <span className="menu-seed-right">
-                    <span className="menu-copy-hint">
-                      {menuSeedCopy.copied ? "✓ Copied!" : "Copy"}
-                    </span>
-                  </span>
-                </button>
               </div>
 
               <button id="menu-start" type="button" onClick={() => startGame()}>
@@ -844,9 +873,14 @@ export function HUD() {
               <span className="gameover-stat-val">—</span>
             </div>
 
-            <button id="restart" type="button" onClick={() => restart()}>
-              Play Again
-            </button>
+            <div className="gameover-actions">
+              <button id="gameover-menu" type="button" onClick={() => openMenu()}>
+                Menu
+              </button>
+              <button id="restart" type="button" onClick={() => restart()}>
+                Play Again
+              </button>
+            </div>
           </div>
         </div>
       )}

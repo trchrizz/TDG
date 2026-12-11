@@ -405,29 +405,24 @@ function frost(): Layers {
 }
 
 // ================================ GUARD POST =================================
-// Defensive garrison: stone footing with a sandstone plinth, a half-circle of
-// wooden palisade stakes (open toward +Z = the street), sandbag corners, a
-// shield rack, a lantern on a post (LIT) and a blue banner. The whole building
-// is yaw-rotated by entitySync so the open side faces the road.
 function guardPost(): Layers {
   const L = mk();
 
-  // footing + plinth
+  // footing + plinth (top at y = 0.21)
   L.base.push(paint(T(cyl(0.5, 0.54, 0.07, 8), 0, 0.035), stone(0.6, 0.9), 0.1));
   L.base.push(paint(T(cyl(0.44, 0.5, 0.09, 8), 0, 0.115), stone(0.6, 0.7), 0.1));
   L.base.push(paint(T(cyl(0.4, 0.42, 0.05, 8), 0, 0.185), 0xcfc4a6, 0.06));
 
-  // palisade: stakes on the rear ~270° arc, open toward +Z (street side)
+  // palisade: all 9 stakes capped at y = 0.70 (no random height spikes into the wind zone)
   for (let i = 0; i < 9; i++) {
-    const a = PI * 0.25 + (i / 8) * PI * 1.5; // from +X-ish around the back to -X-ish
+    const a = PI * 0.25 + (i / 8) * PI * 1.5;
     const x = Math.sin(a) * 0.36;
     const z = Math.cos(a) * 0.36;
-    const h = 0.5 + hash3(i, 2, 7) * 0.1;
+    const h = 0.42;
     L.base.push(paint(T(cyl(0.045, 0.055, h, 5), x, 0.21 + h / 2, z), K.wood, 0.12));
-    L.base.push(paint(T(cone(0.045, 0.09, 5), x, 0.21 + h + 0.045, z), K.wood2, 0.08));
+    L.base.push(paint(T(cone(0.045, 0.07, 5), x, 0.21 + h + 0.035, z), K.wood2, 0.08));
   }
-  // two horizontal rails binding the stakes
-  for (const y of [0.34, 0.52]) {
+  for (const y of [0.33, 0.48]) {
     const rail = new THREE.TorusGeometry(0.36, 0.02, 4, 14, PI * 1.5);
     rail.rotateX(PI / 2);
     rail.rotateY(PI * 0.75);
@@ -443,26 +438,30 @@ function guardPost(): Layers {
     }
   }
 
-  // shield rack on the left, spear rest on the right
+  // shield rack on the left
   L.base.push(paint(T(box(0.05, 0.3, 0.05), -0.2, 0.36, 0.12), K.wood, 0.08));
   const shield = cyl(0.14, 0.14, 0.035, 10);
   shield.rotateX(PI / 2);
   L.base.push(paint(T(shield, -0.2, 0.42, 0.16), K.blue, 0.1));
   L.base.push(paint(T(sph(0.045, 6, 5), -0.2, 0.42, 0.185), K.ironLt, 0.05));
-  for (const dz of [-0.03, 0.03]) {
-    const spear = cyl(0.012, 0.012, 0.62, 4);
-    spear.rotateX(0.12);
-    L.base.push(paint(T(spear, 0.22, 0.5, 0.1 + dz), K.wood2, 0.06));
-    const head = cone(0.025, 0.08, 4);
-    head.rotateX(0.12);
-    L.base.push(paint(T(head, 0.22, 0.82, 0.139 + dz), K.ironLt, 0.05));
+
+  // sturdy spear rack on the right + 2 lower spears (kept below flag height so they stay static)
+  L.base.push(paint(T(box(0.05, 0.28, 0.12), 0.22, 0.35, 0.1), K.wood, 0.08));
+  L.base.push(paint(T(box(0.065, 0.03, 0.15), 0.22, 0.46, 0.1), K.wood2, 0.06));
+  for (const dz of [-0.035, 0.035]) {
+    const spear = cyl(0.011, 0.012, 0.44, 5);
+    spear.rotateX(0.14);
+    L.base.push(paint(T(spear, 0.22, 0.425, 0.1 + dz), K.wood2, 0.06));
+    const head = cone(0.022, 0.07, 4);
+    head.rotateX(0.14);
+    L.base.push(paint(T(head, 0.22, 0.675, 0.135 + dz), K.ironLt, 0.05));
   }
 
-  // banner pole: grounded firmly on the plinth (y = 0.21..1.03) & braced against rear palisade
-  L.base.push(paint(T(cyl(0.013, 0.015, 0.82, 5), 0.05, 0.62, -0.345), K.wood, 0));
-  L.base.push(paint(T(box(0.2, 0.14, 0.012), 0.16, 0.86, -0.345), K.blue, 0.1));
-  L.base.push(paint(T(box(0.2, 0.028, 0.014), 0.16, 0.8, -0.345), 0xf0f4ff, 0));
-  L.base.push(paint(T(cone(0.03, 0.07, 4), 0.05, 1.06, -0.345), K.ironLt, 0));
+  // dedicated sturdy flagpole on the rear-left + blue banner attached directly to it
+  L.base.push(paint(T(cyl(0.02, 0.024, 0.86, 6), -0.2, 0.64, -0.22), K.wood, 0.06));
+  L.base.push(paint(T(sph(0.032, 6, 5), -0.2, 1.08, -0.22), K.brass, 0));
+  L.base.push(paint(T(box(0.2, 0.14, 0.012), -0.1, 0.96, -0.22), K.blue, 0.1));
+  L.base.push(paint(T(box(0.2, 0.028, 0.014), -0.1, 0.9, -0.22), 0xf0f4ff, 0));
 
   // lantern on a post at the gate corner (LIT orb)
   L.base.push(paint(T(cyl(0.014, 0.018, 0.44, 4), -0.3, 0.42, 0.28), K.wood, 0));
@@ -692,15 +691,14 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
         P.push(paint(T(ringY(0.42, 0.03, 18), 0, 0.21), K.gold, 0.08));
         for (let i = 0; i < 9; i++) {
           const a = PI * 0.25 + (i / 8) * PI * 1.5;
-          P.push(paint(T(cone(0.032, 0.07, 4), Math.sin(a) * 0.36, 0.75, Math.cos(a) * 0.36), K.goldLo, 0));
+          P.push(paint(T(cone(0.032, 0.06, 4), Math.sin(a) * 0.36, 0.67, Math.cos(a) * 0.36), K.goldLo, 0));
         }
-        P.push(paint(T(box(0.2, 0.02, 0.014), 0.16, 0.93, -0.345), K.gold, 0));
+        P.push(paint(T(box(0.2, 0.02, 0.014), -0.1, 1.035, -0.22), K.gold, 0));
       } else {
-        // Radiant: Platin-Ring am Sockel, Platin-Spitzen auf der Palisade & Rune am Boden (kein schwebender Turret-Mast)
         P.push(paint(T(ringY(0.42, 0.032, 18), 0, 0.21), K.plat, 0.06));
         for (let i = 0; i < 9; i++) {
           const a = PI * 0.25 + (i / 8) * PI * 1.5;
-          P.push(paint(T(cone(0.034, 0.12, 4), Math.sin(a) * 0.36, 0.77, Math.cos(a) * 0.36), K.plat, 0));
+          P.push(paint(T(cone(0.034, 0.08, 4), Math.sin(a) * 0.36, 0.68, Math.cos(a) * 0.36), K.plat, 0));
         }
         P.push(paint(T(ringY(0.2, 0.014, 12), 0, 0.235), K.core, 0));
       }
