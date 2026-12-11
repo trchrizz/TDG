@@ -531,8 +531,8 @@ export class FX {
   // --- projectiles ----------------------------------------------------------
 
   /** Call every frame for each live projectile (halo + trail). */
-  projectile(visual: string, id: number, x: number, z: number) {
-    const y = PROJ_Y[visual] ?? 0.45;
+  projectile(visual: string, id: number, x: number, z: number, yOverride?: number) {
+    const y = yOverride ?? PROJ_Y[visual] ?? 0.45;
     const g = this.glow;
     const life = this.lastDt * 1.6; // lives exactly one rendered frame
     switch (visual) {
