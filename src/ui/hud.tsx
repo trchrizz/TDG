@@ -120,7 +120,6 @@ export function HUD() {
   const menu = useStore((s) => ({
     menuOpen: s.menuOpen,
     selectedWorldId: s.selectedWorldId,
-    seedInfo: s.seedInfo,
     activeSeed: s.activeSeed,
     savedRun: s.savedRun,
     controlsInverted: s.controlsInverted,
@@ -681,9 +680,6 @@ export function HUD() {
                   <span className="menu-seed-right">
                     <span className="menu-copy-hint">
                       {menuSeedCopy.copied ? "✓ Copied!" : "Copy"}
-                    </span>
-                    <span className={`menu-seed-badge ${menu.seedInfo.source === "default" ? "is-default" : ""}`}>
-                      {menu.seedInfo.source === "url" ? "URL (?seed=)" : "Default"}
                     </span>
                   </span>
                 </button>

@@ -69,29 +69,51 @@ export interface BuildMenuState {
 
 // Seed info for the main menu: parsed from ?seed= (or the #/ hash fallback).
 export interface SeedInfo {
-  // Display string ("default" when nothing was passed in the URL).
+  // Display string — the NORMALIZED seed ("TDG" when nothing usable was
+  // passed in the URL). Also the value the Copy buttons put on the clipboard.
   value: string;
   source: "url" | "default";
-  // Resolved uint32 seed handed to buildContext (undefined = engine default).
+  // Resolved uint32 seed handed to buildContext. Always set now: even the
+  // default "TDG" goes through the same hashing as any text seed.
   seed?: number;
 }
 
-// Testing seed override: ?seed=42 (numeric) or ?seed=abcds / #/abcds (any
-// string, FNV-1a hashed to a uint32). Omit both to keep the fixed default
-// seed. Rerolling a seed = edit the URL and reload.
+// Fixed fallback seed when the URL carries nothing usable.
+export const DEFAULT_SEED_TEXT = "TDG";
+
+// Seed normalization: UPPERCASE LETTERS + NUMBERS + GERMAN UMLAUTS
+// (Ä Ö Ü ß→ẞ). Everything else (accents like é, spaces, dashes, symbols)
+// is excluded — "tdg-2024!" becomes "TDG2024", "mäher" becomes "MÄHER".
+// Length is unbounded: text seeds are hashed (FNV-1a) to a uint32,
+// pure-digit seeds are used directly.
+export function normalizeSeed(raw: string): string {
+  return raw
+    .replace(/ß/g, "ẞ") // ß has no uppercase form in toUpperCase(); fold it explicitly
+    .toUpperCase()
+    .replace(/[^A-Z0-9ÄÖÜẞ]/g, "");
+}
+
+function fnv1a(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+// Testing seed override: ?seed=TDG / ?seed=42 / #/abcds. The raw string is
+// normalized first (A-Z + 0-9 + ÄÖÜẞ only); an empty result falls back to
+// "TDG". Rerolling a seed = edit the URL and reload.
 export function parseSeedInfo(): SeedInfo {
   let raw = new URLSearchParams(window.location.search).get("seed");
   if (raw == null || raw === "") raw = window.location.hash.replace(/^#\/?/, "");
-  if (!raw) return { value: "default", source: "default" };
-  if (/^\d+$/.test(raw)) {
-    return { value: raw, source: "url", seed: Number(raw) >>> 0 };
+  const value = normalizeSeed(raw ?? "");
+  if (!value) {
+    return { value: DEFAULT_SEED_TEXT, source: "default", seed: fnv1a(DEFAULT_SEED_TEXT) };
   }
-  let h = 0x811c9dc5;
-  for (let i = 0; i < raw.length; i++) {
-    h ^= raw.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return { value: raw, source: "url", seed: h >>> 0 };
+  const seed = /^\d+$/.test(value) ? Number(value) >>> 0 : fnv1a(value);
+  return { value, source: "url", seed };
 }
 
 // Placeholder for the save system in src/save/ (active_run_v1). null = no
@@ -219,9 +241,9 @@ function loadNumberSetting(key: string, fallback: number): number {
 export const useUI = createStore<UIState>((set, get) => ({
   menuOpen: true,
   selectedWorldId: Object.keys(MAPS)[0],
-  seedInfo: typeof window !== "undefined" ? parseSeedInfo() : { value: "default", source: "default" },
+  seedInfo: typeof window !== "undefined" ? parseSeedInfo() : { value: DEFAULT_SEED_TEXT, source: "default" },
   savedRun: null,
-  activeSeed: typeof window !== "undefined" ? parseSeedInfo().value : "default",
+  activeSeed: typeof window !== "undefined" ? parseSeedInfo().value : DEFAULT_SEED_TEXT,
   popupScale: loadNumberSetting("tdg_popup_scale", 1),
   popupPerspective: loadNumberSetting("tdg_popup_perspective", 0.6),
   controlsInverted: loadControlsInverted(),

@@ -453,14 +453,16 @@ function guardPost(): Layers {
     const spear = cyl(0.012, 0.012, 0.62, 4);
     spear.rotateX(0.12);
     L.base.push(paint(T(spear, 0.22, 0.5, 0.1 + dz), K.wood2, 0.06));
-    L.base.push(paint(T(cone(0.025, 0.08, 4), 0.22, 0.82, 0.075 + dz), K.ironLt, 0.05));
+    const head = cone(0.025, 0.08, 4);
+    head.rotateX(0.12);
+    L.base.push(paint(T(head, 0.22, 0.82, 0.139 + dz), K.ironLt, 0.05));
   }
 
-  // banner pole with the blue (defensive) banner
-  L.base.push(paint(T(cyl(0.012, 0.012, 0.62, 4), 0.05, 0.72, -0.3), K.wood, 0));
-  L.base.push(paint(T(box(0.2, 0.14, 0.012), 0.16, 0.86, -0.3), K.blue, 0.1));
-  L.base.push(paint(T(box(0.2, 0.028, 0.014), 0.16, 0.8, -0.3), 0xf0f4ff, 0));
-  L.base.push(paint(T(cone(0.03, 0.07, 4), 0.05, 1.06, -0.3), K.ironLt, 0));
+  // banner pole: grounded firmly on the plinth (y = 0.21..1.03) & braced against rear palisade
+  L.base.push(paint(T(cyl(0.013, 0.015, 0.82, 5), 0.05, 0.62, -0.345), K.wood, 0));
+  L.base.push(paint(T(box(0.2, 0.14, 0.012), 0.16, 0.86, -0.345), K.blue, 0.1));
+  L.base.push(paint(T(box(0.2, 0.028, 0.014), 0.16, 0.8, -0.345), 0xf0f4ff, 0));
+  L.base.push(paint(T(cone(0.03, 0.07, 4), 0.05, 1.06, -0.345), K.ironLt, 0));
 
   // lantern on a post at the gate corner (LIT orb)
   L.base.push(paint(T(cyl(0.014, 0.018, 0.44, 4), -0.3, 0.42, 0.28), K.wood, 0));
@@ -495,23 +497,23 @@ function outpost(): Layers {
   for (const s of [-1, 1]) L.base.push(paint(T(box(0.04, 0.21, 0.06), s * 0.1, 0.2, 0.455), 0xe3d4a6, 0.05));
   L.base.push(paint(T(box(0.24, 0.04, 0.06), 0, 0.31, 0.455), 0xe3d4a6, 0.05));
 
-  // cabana: four posts + slanted plank roof, campfire underneath
-  for (const [x, z] of [[-0.62, -0.1], [-0.34, -0.1], [-0.62, 0.22], [-0.34, 0.22]]) {
+  // cabana: placed cleanly outside the fort footprint & merlons (x = -0.84 .. -0.58)
+  for (const [x, z] of [[-0.84, -0.1], [-0.58, -0.1], [-0.84, 0.22], [-0.58, 0.22]]) {
     L.base.push(paint(T(cyl(0.02, 0.025, 0.42, 4), x, 0.21, z), K.wood, 0.08));
   }
-  const roof = box(0.42, 0.035, 0.48);
+  const roof = box(0.36, 0.035, 0.46);
   roof.rotateX(-0.18);
-  L.base.push(paint(T(roof, -0.48, 0.46, 0.06), K.wood2, 0.1));
-  // campfire: log ring + embers (LIT)
+  L.base.push(paint(T(roof, -0.71, 0.44, 0.06), K.wood2, 0.1));
+  // campfire centered under the cabana (x = -0.71)
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * TAU;
     const log = cyl(0.025, 0.025, 0.16, 4);
     log.rotateZ(PI / 2);
     log.rotateY(a);
-    L.base.push(paint(T(log, -0.48 + Math.cos(a) * 0.07, 0.035, 0.06 + Math.sin(a) * 0.07), K.wood, 0.1));
+    L.base.push(paint(T(log, -0.71 + Math.cos(a) * 0.07, 0.035, 0.06 + Math.sin(a) * 0.07), K.wood, 0.1));
   }
-  L.lit.push(glowPaint(T(sph(0.07, 6, 5), -0.48, 0.07, 0.06), 0xff5a1f, 2.4));
-  L.lit.push(glowPaint(T(octa(0.045, 1, 1.6, 1), -0.48, 0.14, 0.06), 0xffb347, 1.8));
+  L.lit.push(glowPaint(T(sph(0.07, 6, 5), -0.71, 0.07, 0.06), 0xff5a1f, 2.4));
+  L.lit.push(glowPaint(T(octa(0.045, 1, 1.6, 1), -0.71, 0.14, 0.06), 0xffb347, 1.8));
 
   // red (aggressive) banner on the fort
   L.base.push(paint(T(cyl(0.01, 0.01, 0.42, 4), 0.3, 0.62, 0.24), K.wood, 0));
@@ -687,23 +689,18 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
       break;
     case "guardPost":
       if (tier === 1) {
-        // Gold-Beschlag: Ring am Sockel + goldne Pfahllspitzen
         P.push(paint(T(ringY(0.42, 0.03, 18), 0, 0.21), K.gold, 0.08));
         for (let i = 0; i < 9; i++) {
           const a = PI * 0.25 + (i / 8) * PI * 1.5;
           P.push(paint(T(cone(0.032, 0.07, 4), Math.sin(a) * 0.36, 0.75, Math.cos(a) * 0.36), K.goldLo, 0));
         }
-        P.push(paint(T(box(0.2, 0.02, 0.014), 0.16, 0.93, -0.3), K.gold, 0));
+        P.push(paint(T(box(0.2, 0.02, 0.014), 0.16, 0.93, -0.345), K.gold, 0));
       } else {
-        // Radiant: Platin-Krone + Zusatz-Fahnen + emissive Rune am Sockel
+        // Radiant: Platin-Ring am Sockel, Platin-Spitzen auf der Palisade & Rune am Boden (kein schwebender Turret-Mast)
         P.push(paint(T(ringY(0.42, 0.032, 18), 0, 0.21), K.plat, 0.06));
-        for (let i = 0; i < 5; i++) {
-          const a = PI * 0.3 + (i / 4) * PI * 1.4;
-          P.push(paint(T(cone(0.03, 0.14, 4), Math.sin(a) * 0.36, 0.78, Math.cos(a) * 0.36), K.plat, 0));
-        }
-        for (const s of [-1, 1]) {
-          P.push(paint(T(cyl(0.008, 0.008, 0.3, 4), s * 0.14, 0.86, 0.05), K.plat, 0));
-          P.push(paint(T(box(0.12, 0.08, 0.01), s * 0.2, 0.94, 0.05), s > 0 ? K.plat : K.blue, 0.08));
+        for (let i = 0; i < 9; i++) {
+          const a = PI * 0.25 + (i / 8) * PI * 1.5;
+          P.push(paint(T(cone(0.034, 0.12, 4), Math.sin(a) * 0.36, 0.77, Math.cos(a) * 0.36), K.plat, 0));
         }
         P.push(paint(T(ringY(0.2, 0.014, 12), 0, 0.235), K.core, 0));
       }
@@ -722,7 +719,7 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
         }
         P.push(paint(T(box(0.18, 0.12, 0.012), 0.4, 0.72, 0.24), K.plat, 0.08));
         P.push(paint(T(ringY(0.46, 0.034, 20), 0, 0.44), K.plat, 0.06));
-        P.push(paint(T(octa(0.05, 1, 1.6, 1), -0.48, 0.2, 0.06), K.core, 0));
+        P.push(paint(T(octa(0.05, 1, 1.6, 1), -0.71, 0.2, 0.06), K.core, 0));
       }
       break;
     default:
