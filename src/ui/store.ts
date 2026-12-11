@@ -10,6 +10,9 @@ export interface HUDHandlers {
   onStartWave: () => void;
   onSelectWorld: (worldId: string) => void;
   onStartGame: () => void;
+  // Apply a pasted seed / seed-URL / "Seed: XYZ" text without a page reload
+  // (URL is updated via history.replaceState; the run restarts in-place).
+  onApplySeed: (rawSeed: string) => void;
   onSelectBuildTower: (defId: string) => void;
   onSelectBuildBuilding: (defId: string) => void;
   onConfirmBuild: () => void;
@@ -105,15 +108,82 @@ function fnv1a(text: string): number {
 // Testing seed override: ?seed=TDG / ?seed=42 / #/abcds. The raw string is
 // normalized first (A-Z + 0-9 + ÄÖÜẞ only); an empty result falls back to
 // "TDG". Rerolling a seed = edit the URL and reload.
-export function parseSeedInfo(): SeedInfo {
-  let raw = new URLSearchParams(window.location.search).get("seed");
-  if (raw == null || raw === "") raw = window.location.hash.replace(/^#\/?/, "");
+export function parseSeedInfo(override?: string): SeedInfo {
+  let raw: string | null;
+  if (override !== undefined) {
+    // Explicit value (e.g. right after applySeedToUrl) — never fall back to
+    // the hash, the caller already normalized the input.
+    raw = override;
+  } else {
+    raw = new URLSearchParams(window.location.search).get("seed");
+    if (raw == null || raw === "") raw = window.location.hash.replace(/^#\/?/, "");
+    // App-restart fallback (APK / Steam wrappers always boot with the bare
+    // index.html): reuse the last seed the player applied via the menu.
+    if (raw == null || raw === "") raw = loadLastSeed();
+  }
   const value = normalizeSeed(raw ?? "");
   if (!value) {
     return { value: DEFAULT_SEED_TEXT, source: "default", seed: fnv1a(DEFAULT_SEED_TEXT) };
   }
   const seed = /^\d+$/.test(value) ? Number(value) >>> 0 : fnv1a(value);
   return { value, source: "url", seed };
+}
+
+// Extracts the pure seed from whatever the user pasted: a plain seed text,
+// "Seed: XYZ", a ?seed= query string, or a full share URL (…/?seed=ABC).
+export function extractSeedInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    if (trimmed.includes("://") || trimmed.startsWith("?")) {
+      const u = new URL(trimmed, window.location.origin);
+      const fromParam = u.searchParams.get("seed");
+      if (fromParam !== null) return fromParam.trim();
+    }
+  } catch {
+    // Not a valid URL shape -> treat the whole string as seed text.
+  }
+  return trimmed.replace(/^seed:\s*/i, "").trim();
+}
+
+// Writes ?seed= cleanly into the current URL WITHOUT reloading the page.
+// history.replaceState can throw on file:// inside some Android/Steam
+// wrappers — that is fine, the caller keeps the cleaned seed in memory and
+// passes it straight to parseSeedInfo(override).
+export function applySeedToUrl(rawInput: string): string {
+  const clean = extractSeedInput(rawInput);
+  try {
+    const url = new URL(window.location.href);
+    if (clean) url.searchParams.set("seed", clean);
+    else url.searchParams.delete("seed");
+    window.history.replaceState(null, "", url.toString());
+  } catch {
+    // file:// restriction in some wrappers — in-memory seed still works.
+  }
+  return clean;
+}
+
+// Seed persistence across app restarts (APK / Steam wrappers boot with the
+// bare index.html, so ?seed= is gone). parseSeedInfo() falls back to this
+// key when the URL carries nothing; main.tsx saves it on every applied seed.
+const LAST_SEED_KEY = "tdg.lastSeed";
+
+function loadLastSeed(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(LAST_SEED_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastSeed(seed: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LAST_SEED_KEY, seed);
+  } catch {
+    // Private mode / wrapper restriction — session still works in memory.
+  }
 }
 
 // Placeholder for the save system in src/save/ (active_run_v1). null = no
@@ -136,6 +206,9 @@ export interface UIState {
   // shown in HUD, menu and death screen (one-click copy). Set by main.tsx
   // from ctx.seed after every buildContext().
   activeSeed: string;
+  // Draft text of the "paste seed / URL" input in the main menu (not applied
+  // until Enter / Load / Start Game).
+  seedDraft: string;
   // Damage-popup settings (menu sliders): uScale + perspective compensation.
   popupScale: number;
   popupPerspective: number;
@@ -168,12 +241,15 @@ export interface UIState {
   setMessage: (m: string) => void;
   setControls: (inverted: boolean) => void;
   setActiveSeed: (seed: string) => void;
+  setSeedDraft: (draft: string) => void;
   setPopupScale: (scale: number) => void;
   setPopupPerspective: (factor: number) => void;
   // Actions.
   startWave: () => void;
   selectWorld: (worldId: string) => void;
   startGame: () => void;
+  // Opens the main menu on top of the running/dead game (death-screen "Menu").
+  openMenu: () => void;
   selectBuildTower: (defId: string) => void;
   selectBuildBuilding: (defId: string) => void;
   confirmBuild: () => void;
@@ -194,6 +270,7 @@ const noopHandlers: HUDHandlers = {
   onStartWave: () => {},
   onSelectWorld: () => {},
   onStartGame: () => {},
+  onApplySeed: (_rawSeed: string) => {},
   onSelectBuildTower: () => {},
   onSelectBuildBuilding: () => {},
   onConfirmBuild: () => {},
@@ -244,6 +321,7 @@ export const useUI = createStore<UIState>((set, get) => ({
   seedInfo: typeof window !== "undefined" ? parseSeedInfo() : { value: DEFAULT_SEED_TEXT, source: "default" },
   savedRun: null,
   activeSeed: typeof window !== "undefined" ? parseSeedInfo().value : DEFAULT_SEED_TEXT,
+  seedDraft: typeof window !== "undefined" ? parseSeedInfo().value : DEFAULT_SEED_TEXT,
   popupScale: loadNumberSetting("tdg_popup_scale", 1),
   popupPerspective: loadNumberSetting("tdg_popup_perspective", 0.6),
   controlsInverted: loadControlsInverted(),
@@ -279,6 +357,7 @@ export const useUI = createStore<UIState>((set, get) => ({
     get().handlers.onControls(inverted);
   },
   setActiveSeed: (seed) => set({ activeSeed: seed }),
+  setSeedDraft: (draft) => set({ seedDraft: draft }),
   setPopupScale: (scale) => {
     set({ popupScale: scale });
     try {
@@ -322,6 +401,7 @@ export const useUI = createStore<UIState>((set, get) => ({
     set({ menuOpen: false });
     get().handlers.onStartGame();
   },
+  openMenu: () => set({ menuOpen: true }),
   selectBuildTower: (defId) => get().handlers.onSelectBuildTower(defId),
   selectBuildBuilding: (defId) => get().handlers.onSelectBuildBuilding(defId),
   confirmBuild: () => get().handlers.onConfirmBuild(),
