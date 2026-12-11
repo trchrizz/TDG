@@ -1,7 +1,7 @@
 // Preact + Zustand HUD overlay.
 import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST, MAPS, CRIT_ITEMS } from "../data/types.ts";
 import { useUI, type Speed } from "./store.ts";
-import { useState, useEffect } from "preact/hooks";
+import { useState, useEffect, useRef } from "preact/hooks";
 
 function shallowEqual<T>(a: T, b: T): boolean {
   if (Object.is(a, b)) return true;
@@ -30,6 +30,56 @@ function useStore<T>(selector: (s: ReturnType<typeof useUI.getState>) => T): T {
 
 function rgbCss(c: [number, number, number]): string {
   return `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
+}
+
+// One-click seed sharing: Clipboard API with an execCommand fallback for
+// older WebViews / non-secure contexts, plus a transient "Copied" state.
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through to the legacy path below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function useCopyState(): {
+  copied: boolean;
+  triggerCopy: (text: string, onOk?: () => void) => void;
+} {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    []
+  );
+  const triggerCopy = (text: string, onOk?: () => void) => {
+    void copyToClipboard(text).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      onOk?.();
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1500);
+    });
+  };
+  return { copied, triggerCopy };
 }
 
 export function HUD() {
@@ -71,13 +121,24 @@ export function HUD() {
     menuOpen: s.menuOpen,
     selectedWorldId: s.selectedWorldId,
     seedInfo: s.seedInfo,
+    activeSeed: s.activeSeed,
     savedRun: s.savedRun,
     controlsInverted: s.controlsInverted,
+    popupScale: s.popupScale,
+    popupPerspective: s.popupPerspective,
   }));
   const selectWorld = useStore((s) => s.selectWorld);
   const setControls = useStore((s) => s.setControls);
+  const setPopupScale = useStore((s) => s.setPopupScale);
+  const setPopupPerspective = useStore((s) => s.setPopupPerspective);
+  const setMessage = useStore((s) => s.setMessage);
   const startGame = useStore((s) => s.startGame);
   const worldList = Object.values(MAPS);
+
+  // Seed copy-to-clipboard states: HUD row, menu box, death screen.
+  const menuSeedCopy = useCopyState();
+  const hudSeedCopy = useCopyState();
+  const overSeedCopy = useCopyState();
 
   const selected = ui.selected;
   const selectedBuilding = ui.selectedBuilding;
@@ -152,31 +213,51 @@ export function HUD() {
         {/* Top Bar: Stats + Speed */}
         <div className="hud-top">
           <div id="stats" className="glass-pill">
-            <div className="stat-item stat-gold" title="Gold">
-              <svg className="stat-icon" viewBox="0 0 24 24" fill="currentColor">
-                <circle cx="12" cy="12" r="9" opacity="0.25" />
-                <circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" strokeWidth="2.2" />
-                <path d="M12 8v8M9.5 10.5c0-1 1.1-1.5 2.5-1.5s2.5.5 2.5 1.5-1.1 1.5-2.5 1.5-2.5.5-2.5 1.5 1.1 1.5 2.5 1.5 2.5-.5 2.5-1.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              </svg>
-              <span>{stats.gold}</span>
-            </div>
+            {/* Row 1: the run seed — click/tap copies it for easy sharing. */}
+            <button
+              type="button"
+              className={`hud-seed-btn ${hudSeedCopy.copied ? "copied" : ""}`}
+              title="Click or tap to copy the seed"
+              onClick={() =>
+                hudSeedCopy.triggerCopy(menu.activeSeed, () =>
+                  setMessage("Seed copied to clipboard.")
+                )
+              }
+            >
+              <span className="hud-seed-label">
+                Seed <strong className="hud-seed-value">{menu.activeSeed}</strong>
+              </span>
+              <span className="hud-seed-action">{hudSeedCopy.copied ? "✓ Copied" : "Copy"}</span>
+            </button>
 
-            <div className="stat-divider" />
+            {/* Row 2: gold | lives | wave. */}
+            <div className="hud-stats-row">
+              <div className="stat-item stat-gold" title="Gold">
+                <svg className="stat-icon" viewBox="0 0 24 24" fill="currentColor">
+                  <circle cx="12" cy="12" r="9" opacity="0.25" />
+                  <circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" strokeWidth="2.2" />
+                  <path d="M12 8v8M9.5 10.5c0-1 1.1-1.5 2.5-1.5s2.5.5 2.5 1.5-1.1 1.5-2.5 1.5-2.5.5-2.5 1.5 1.1 1.5 2.5 1.5 2.5-.5 2.5-1.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+                <span>{stats.gold}</span>
+              </div>
 
-            <div className={`stat-item stat-lives ${stats.lives <= 5 ? "low" : ""}`} title="Lives">
-              <svg className="stat-icon" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-              </svg>
-              <span>{stats.lives}</span>
-            </div>
+              <div className="stat-divider" />
 
-            <div className="stat-divider" />
+              <div className={`stat-item stat-lives ${stats.lives <= 5 ? "low" : ""}`} title="Lives">
+                <svg className="stat-icon" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+                </svg>
+                <span>{stats.lives}</span>
+              </div>
 
-            <div className="stat-item stat-wave" title="Wave">
-              <svg className="stat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              </svg>
-              <span>Wave {stats.waveIndex}</span>
+              <div className="stat-divider" />
+
+              <div className="stat-item stat-wave" title="Wave">
+                <svg className="stat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                </svg>
+                <span>Wave {stats.waveIndex}</span>
+              </div>
             </div>
           </div>
 
@@ -538,13 +619,74 @@ export function HUD() {
               </div>
 
               <div className="menu-section">
-                <span className="menu-label">Current Seed</span>
-                <div className="menu-seed-box">
-                  <span className="menu-seed-value">{menu.seedInfo.value}</span>
-                  <span className={`menu-seed-badge ${menu.seedInfo.source === "default" ? "is-default" : ""}`}>
-                    {menu.seedInfo.source === "url" ? "URL (?seed=)" : "Default"}
-                  </span>
+                <span className="menu-label">Damage Popups</span>
+                <div className="menu-slider-group">
+                  <div className="menu-slider-row">
+                    <div className="menu-slider-head">
+                      <span>Popup Scale</span>
+                      <span className="menu-slider-val">{menu.popupScale.toFixed(1)}×</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="menu-range"
+                      min="0.5"
+                      max="2"
+                      step="0.1"
+                      value={menu.popupScale}
+                      onInput={(e) => setPopupScale(Number((e.target as HTMLInputElement).value))}
+                    />
+                  </div>
+
+                  <div className="menu-slider-row">
+                    <div className="menu-slider-head">
+                      <span>Perspective Compensation</span>
+                      <span className="menu-slider-val">{menu.popupPerspective.toFixed(1)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="menu-range"
+                      min="0"
+                      max="1"
+                      step="0.1"
+                      value={menu.popupPerspective}
+                      onInput={(e) => setPopupPerspective(Number((e.target as HTMLInputElement).value))}
+                    />
+                  </div>
+
+                  {(Math.abs(menu.popupScale - 1) > 0.001 ||
+                    Math.abs(menu.popupPerspective - 0.6) > 0.001) && (
+                    <button
+                      type="button"
+                      className="menu-reset-link"
+                      onClick={() => {
+                        setPopupScale(1);
+                        setPopupPerspective(0.6);
+                      }}
+                    >
+                      Reset Defaults (1.0 / 0.6)
+                    </button>
+                  )}
                 </div>
+              </div>
+
+              <div className="menu-section">
+                <span className="menu-label">Current Seed (Tap / Click to Copy)</span>
+                <button
+                  type="button"
+                  className={`menu-seed-box ${menuSeedCopy.copied ? "copied" : ""}`}
+                  title="Click or tap to copy the seed"
+                  onClick={() => menuSeedCopy.triggerCopy(menu.activeSeed)}
+                >
+                  <span className="menu-seed-value">{menu.activeSeed}</span>
+                  <span className="menu-seed-right">
+                    <span className="menu-copy-hint">
+                      {menuSeedCopy.copied ? "✓ Copied!" : "Copy"}
+                    </span>
+                    <span className={`menu-seed-badge ${menu.seedInfo.source === "default" ? "is-default" : ""}`}>
+                      {menu.seedInfo.source === "url" ? "URL (?seed=)" : "Default"}
+                    </span>
+                  </span>
+                </button>
               </div>
 
               <button id="menu-start" type="button" onClick={() => startGame()}>
@@ -675,6 +817,37 @@ export function HUD() {
             <div className="gameover-sub">
               Your shrine fell on Wave {stats.waveIndex}
             </div>
+
+            {/* Seed of the run just played — one click/tap copies it. */}
+            <button
+              type="button"
+              className={`menu-seed-box ${overSeedCopy.copied ? "copied" : ""}`}
+              title="Click or tap to copy the seed you played"
+              onClick={() => overSeedCopy.triggerCopy(menu.activeSeed)}
+            >
+              <span className="menu-seed-value">Seed: {menu.activeSeed}</span>
+              <span className="menu-seed-right">
+                <span className="menu-copy-hint">
+                  {overSeedCopy.copied ? "✓ Copied!" : "Copy"}
+                </span>
+              </span>
+            </button>
+
+            {/* Run statistics — placeholder values until the sim tracks them. */}
+            <div className="gameover-stats" aria-label="Run Statistics">
+              <div className="gameover-stats-header">Run Statistics</div>
+              <span className="gameover-stat-label">Waves Reached</span>
+              <span className="gameover-stat-val">{stats.waveIndex}</span>
+              <span className="gameover-stat-label">Enemies Defeated</span>
+              <span className="gameover-stat-val">—</span>
+              <span className="gameover-stat-label">Towers Built</span>
+              <span className="gameover-stat-val">—</span>
+              <span className="gameover-stat-label">Total Damage</span>
+              <span className="gameover-stat-val">—</span>
+              <span className="gameover-stat-label">Gold Earned</span>
+              <span className="gameover-stat-val">—</span>
+            </div>
+
             <button id="restart" type="button" onClick={() => restart()}>
               Play Again
             </button>

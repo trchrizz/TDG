@@ -709,6 +709,16 @@ export class EntitySyncController {
     }
   }
 
+  // Damage-popup accessibility settings (main-menu sliders): forwarded from
+  // Game.setPopupScale / Game.setPopupPerspective.
+  setPopupScale(scale: number): void {
+    this.popups.setScale(scale);
+  }
+
+  setPopupPerspective(factor: number): void {
+    this.popups.setPerspectiveCompensation(factor);
+  }
+
   // DEV-only stress test (F9, gated in main.tsx): spawn `count` popups over
   // random live enemies with mixed types — verifies the single-draw-call
   // path under AoE-level fire without needing an actual wave. Falls back to

@@ -1,18 +1,16 @@
 // AllyFleet — rendering for friendly NPCs (guard post sentries, outpost
-// raiders). Structurally the sibling of EnemyFleet (one InstancedMesh per
-// NPC type, baked vertex colors, GLSL injected via onBeforeCompile), but the
-// animation set is different: NPCs stand and fight instead of marching, so
-// the per-instance state drives idle breathing, a one-shot attack lunge, the
-// render-side death fall (the sim purges dead entities instantly — the corpse
-// animation is PURELY visual) and a scale-in on spawn/revive.
+// raiders). Uses per-vertex part IDs (aPart) in the vertex shader so arms,
+// shield, weapons, torso and cloak articulate independently around anatomical
+// pivots in a single InstancedMesh draw call per NPC type.
 //
 // Per-instance attributes:
 //   aState vec4 = (phase, swing, die, spawn)
-//     phase : idle-breath phase, advanced CPU-side by dt
-//     swing : 1 right after an attack trigger, decays to 0 (~0.3s lunge)
-//     die   : 0..1 death-fall progress (0.45s), then the slot is freed
-//     spawn : 0..1 scale-in on first appearance / revive (0.2s)
+//   aBlock float = 1 right after a block/parry trigger, decays to 0 (~0.32s)
+//
+// Per-vertex attributes:
 //   aGlow float = emissive weight (visor slits, eye slits)
+//   aPart float = 0: legs/feet, 1: torso/head, 2: right arm/weapon,
+//                 3: left arm/shield, 4: scarf/cloak tail
 //
 // Local forward is +Z, feet sit at y = 0.
 import * as THREE from "three";
@@ -20,6 +18,12 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import type { NpcDef } from "../data/types.ts";
 
 type V3 = [number, number, number];
+
+const PART_LEGS = 0;
+const PART_TORSO = 1;
+const PART_R_ARM = 2;
+const PART_L_ARM = 3;
+const PART_CLOTH = 4;
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -42,96 +46,205 @@ function xf<T extends THREE.BufferGeometry>(
   return g;
 }
 
-// Bake color (+ optional glow weight) into per-vertex attributes.
-function bake(g: THREE.BufferGeometry, color: THREE.Color, glow = 0): THREE.BufferGeometry {
+function hash3(x: number, y: number, z: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+// Bake shaded vertex colors, emissive weight, and body-part ID into non-indexed geometry.
+function bake(
+  g: THREE.BufferGeometry,
+  color: THREE.Color,
+  part = PART_TORSO,
+  options: { glow?: number; jitter?: number; grad?: number } = {}
+): THREE.BufferGeometry {
+  const { glow = 0, jitter = 0.06, grad = 0.14 } = options;
   const gg = g.index ? g.toNonIndexed() : g;
   if (gg.getAttribute("uv")) gg.deleteAttribute("uv");
   const pos = gg.getAttribute("position");
   const n = pos.count;
   const col = new Float32Array(n * 3);
   const gl = new Float32Array(n);
+  const pt = new Float32Array(n);
+
   for (let i = 0; i < n; i++) {
-    col[i * 3] = color.r;
-    col[i * 3 + 1] = color.g;
-    col[i * 3 + 2] = color.b;
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    // Subtle vertical lighting gradient + organic material grain
+    const heightShade = 1 - grad * 0.5 + Math.min(1, Math.max(0, vy / 0.75)) * grad;
+    const grain = 1 + (hash3(vx * 19, vy * 23, vz * 17) - 0.5) * jitter;
+    const k = glow > 0 ? 1 : heightShade * grain;
+
+    col[i * 3] = Math.min(1, color.r * k);
+    col[i * 3 + 1] = Math.min(1, color.g * k);
+    col[i * 3 + 2] = Math.min(1, color.b * k);
     gl[i] = glow;
+    pt[i] = part;
   }
+
   gg.setAttribute("color", new THREE.BufferAttribute(col, 3));
   gg.setAttribute("aGlow", new THREE.BufferAttribute(gl, 1));
+  gg.setAttribute("aPart", new THREE.BufferAttribute(pt, 1));
   return gg;
 }
 
 const sph = (r: number, w = 8, h = 6) => new THREE.SphereGeometry(r, w, h);
-const cyl = (rt: number, rb: number, h: number, seg = 6) => new THREE.CylinderGeometry(rt, rb, h, seg);
+const cyl = (rt: number, rb: number, h: number, seg = 7) => new THREE.CylinderGeometry(rt, rb, h, seg);
 const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
 const cone = (r: number, h: number, seg = 5) => new THREE.ConeGeometry(r, h, seg);
 const hex = (c: number) => new THREE.Color(c);
 const shade = (c: THREE.Color, k: number) => c.clone().multiplyScalar(k);
 
 const SKIN = hex(0xd9a066);
-const IRON = hex(0x6b7078);
-const IRON_DK = hex(0x3a3f4a);
-const LEATHER = hex(0x5c4327);
+const IRON = hex(0x78808c);
+const IRON_LT = hex(0xa8b0bd);
+const IRON_DK = hex(0x363b45);
+const BRASS = hex(0xd4a24c);
+const LEATHER = hex(0x5c4126);
+const LEATHER_DK = hex(0x3b2816);
+const WOOD = hex(0x6e4b2c);
 
-// GUARD: blue-tunic sentry with a round shield facing +Z (the street), a
-// spear in the right hand, metal shoulders and a glowing visor slit.
+// GUARD: armored city sentry with articulated shield arm, spear arm,
+// nasal helmet, tabard skirt, and riveted round shield.
 function guardNpcGeometry(c: THREE.Color): THREE.BufferGeometry {
   const L: THREE.BufferGeometry[] = [];
   const tunic = shade(c, 0.95);
-  // boots + legs
+  const tunicDk = shade(c, 0.52);
+  const trim = shade(c, 1.2);
+
+  // --- PART_LEGS (0): Boots, greaves, knee guards ---
   for (const sx of [-1, 1]) {
-    L.push(bake(xf(box(0.09, 0.07, 0.14), [sx * 0.07, 0.035, 0.02]), LEATHER));
-    L.push(bake(xf(cyl(0.045, 0.05, 0.16), [sx * 0.07, 0.14, 0]), shade(c, 0.5)));
+    // Staggered combat stance (left foot slightly forward)
+    const fz = sx < 0 ? 0.03 : -0.025;
+    L.push(bake(xf(box(0.088, 0.065, 0.145), [sx * 0.072, 0.032, fz + 0.02]), LEATHER_DK, PART_LEGS));
+    L.push(bake(xf(box(0.092, 0.022, 0.15), [sx * 0.072, 0.011, fz + 0.02]), IRON_DK, PART_LEGS));
+    L.push(bake(xf(cyl(0.044, 0.048, 0.17), [sx * 0.072, 0.14, fz]), tunicDk, PART_LEGS));
+    // Knee cop
+    L.push(bake(xf(sph(0.036, 6, 5), [sx * 0.072, 0.18, fz + 0.036], [1, 1.1, 0.7]), IRON, PART_LEGS));
   }
-  // torso + belt + tabard stripe
-  L.push(bake(xf(cyl(0.13, 0.16, 0.3, 7), [0, 0.36, 0]), tunic));
-  L.push(bake(xf(cyl(0.165, 0.165, 0.045, 7), [0, 0.24, 0]), LEATHER));
-  L.push(bake(xf(box(0.07, 0.24, 0.02), [0, 0.36, 0.15]), shade(c, 0.6)));
-  // metal shoulders
+
+  // --- PART_TORSO (1): Tunic, tabard skirt, belt, chest trim, pauldrons, helmet ---
+  L.push(bake(xf(cyl(0.132, 0.158, 0.29, 8), [0, 0.365, 0]), tunic, PART_TORSO));
+  // Lower tabard skirt hanging over hips
+  L.push(bake(xf(cyl(0.156, 0.175, 0.11, 8), [0, 0.21, 0]), tunicDk, PART_TORSO));
+  // Front & back tabard center stripe
+  L.push(bake(xf(box(0.072, 0.31, 0.018), [0, 0.33, 0.148]), trim, PART_TORSO));
+  L.push(bake(xf(box(0.072, 0.28, 0.018), [0, 0.33, -0.148]), tunicDk, PART_TORSO));
+  // Belt + brass buckle
+  L.push(bake(xf(cyl(0.163, 0.165, 0.042, 8), [0, 0.255, 0]), LEATHER, PART_TORSO));
+  L.push(bake(xf(box(0.055, 0.048, 0.024), [0, 0.255, 0.162]), BRASS, PART_TORSO, { jitter: 0.02 }));
+  // Collar gorget
+  L.push(bake(xf(cyl(0.095, 0.125, 0.045, 8), [0, 0.515, 0]), IRON, PART_TORSO));
+
+  // Layered metal pauldrons (shoulders)
   for (const sx of [-1, 1]) {
-    L.push(bake(xf(sph(0.07, 6, 5), [sx * 0.16, 0.5, 0], [1.2, 0.8, 1]), IRON));
+    L.push(bake(xf(sph(0.074, 7, 5), [sx * 0.162, 0.495, 0], [1.18, 0.82, 1.05], [0, 0, -sx * 0.22]), IRON, PART_TORSO));
+    L.push(bake(xf(sph(0.064, 7, 5), [sx * 0.172, 0.455, 0], [1.12, 0.72, 1.0], [0, 0, -sx * 0.3]), IRON_DK, PART_TORSO));
   }
-  // head + helmet + glowing visor slit
-  L.push(bake(xf(sph(0.095, 8, 6), [0, 0.6, 0]), SKIN));
-  L.push(bake(xf(sph(0.105, 8, 6, ), [0, 0.63, 0], [1, 0.75, 1]), IRON));
-  L.push(bake(xf(box(0.11, 0.025, 0.03), [0, 0.6, 0.085]), hex(0x7ec8ff), 1.4));
-  // round shield on the left arm, facing +Z (toward the enemies)
-  const shield = cyl(0.16, 0.16, 0.03, 10);
-  shield.rotateX(Math.PI / 2);
-  L.push(bake(xf(shield, [-0.19, 0.38, 0.1]), shade(c, 0.75)));
-  L.push(bake(xf(sph(0.045, 6, 5), [-0.19, 0.38, 0.125]), IRON));
-  L.push(bake(xf(new THREE.TorusGeometry(0.16, 0.016, 4, 12), [-0.19, 0.38, 0.1]), IRON_DK));
-  // spear in the right hand, held vertical, slight forward tilt
-  L.push(bake(xf(cyl(0.013, 0.013, 0.72, 4), [0.19, 0.42, 0.04], 1, [0.12, 0, 0]), LEATHER));
-  L.push(bake(xf(cone(0.03, 0.1, 4), [0.19, 0.8, 0.085]), IRON));
+
+  // Head + kettle/spangenhelm + nasal guard + crest + glowing visor
+  L.push(bake(xf(sph(0.09, 8, 6), [0, 0.605, 0]), SKIN, PART_TORSO, { jitter: 0.03 }));
+  L.push(bake(xf(sph(0.106, 9, 7), [0, 0.635, -0.005], [1.02, 0.82, 1.06]), IRON, PART_TORSO));
+  // Helmet brim & neck guard
+  L.push(bake(xf(cyl(0.114, 0.118, 0.022, 9), [0, 0.615, -0.005]), IRON_DK, PART_TORSO));
+  L.push(bake(xf(cyl(0.108, 0.116, 0.055, 7), [0, 0.585, -0.025], [1, 1, 0.85]), IRON_DK, PART_TORSO));
+  // Nasal guard & crest
+  L.push(bake(xf(box(0.018, 0.065, 0.022), [0, 0.59, 0.104]), IRON_LT, PART_TORSO));
+  L.push(bake(xf(box(0.022, 0.045, 0.15), [0, 0.715, -0.01]), c, PART_TORSO));
+  // Glowing visor slit
+  L.push(bake(xf(box(0.112, 0.022, 0.028), [0, 0.605, 0.088]), hex(0x7ec8ff), PART_TORSO, { glow: 1.45 }));
+
+  // --- PART_R_ARM (2): Right arm + braced spear (pivot ~ [0.18, 0.47, 0]) ---
+  // Upper arm + forearm/gauntlet
+  L.push(bake(xf(cyl(0.034, 0.038, 0.13, 6), [0.185, 0.42, 0.015], 1, [0.22, 0, -0.14]), tunicDk, PART_R_ARM));
+  L.push(bake(xf(cyl(0.032, 0.036, 0.13, 6), [0.195, 0.365, 0.075], 1, [1.05, 0, -0.08]), IRON, PART_R_ARM));
+  // Spear shaft (angled slightly forward in guard pose)
+  L.push(bake(xf(cyl(0.013, 0.014, 0.78, 6), [0.2, 0.43, 0.11], 1, [0.24, 0, 0]), WOOD, PART_R_ARM));
+  // Brass shaft collars
+  L.push(bake(xf(cyl(0.018, 0.018, 0.025, 6), [0.2, 0.72, 0.182], 1, [0.24, 0, 0]), BRASS, PART_R_ARM));
+  L.push(bake(xf(cyl(0.017, 0.017, 0.025, 6), [0.2, 0.22, 0.058], 1, [0.24, 0, 0]), BRASS, PART_R_ARM));
+  // Butt spike
+  L.push(bake(xf(cone(0.018, 0.06, 4), [0.2, 0.045, 0.014], 1, [Math.PI + 0.24, 0, 0]), IRON_DK, PART_R_ARM));
+  // Leaf-bladed spearhead
+  L.push(bake(xf(cone(0.032, 0.12, 4), [0.2, 0.835, 0.21], [1.2, 1, 0.55], [0.24, 0, 0]), IRON_LT, PART_R_ARM));
+
+  // --- PART_L_ARM (3): Left arm + detailed round shield (pivot ~ [-0.18, 0.47, 0]) ---
+  L.push(bake(xf(cyl(0.034, 0.038, 0.13, 6), [-0.18, 0.42, 0.03], 1, [0.35, 0, 0.16]), tunicDk, PART_L_ARM));
+  L.push(bake(xf(cyl(0.032, 0.035, 0.12, 6), [-0.185, 0.37, 0.085], 1, [1.1, 0, 0.1]), IRON, PART_L_ARM));
+  // Round shield facing +Z
+  const shieldBody = cyl(0.168, 0.168, 0.026, 12);
+  shieldBody.rotateX(Math.PI / 2);
+  L.push(bake(xf(shieldBody, [-0.185, 0.375, 0.135], 1, [0, 0.18, 0]), shade(c, 0.82), PART_L_ARM));
+  // Shield inner cross-stripe + iron rim + central boss
+  L.push(bake(xf(box(0.31, 0.035, 0.03), [-0.185, 0.375, 0.136], 1, [0, 0.18, 0.4]), trim, PART_L_ARM));
+  L.push(bake(xf(new THREE.TorusGeometry(0.168, 0.017, 5, 14), [-0.185, 0.375, 0.135], 1, [0, 0.18, 0]), IRON_DK, PART_L_ARM));
+  L.push(bake(xf(sph(0.048, 7, 5), [-0.18, 0.375, 0.155], [1, 1, 0.75]), IRON_LT, PART_L_ARM));
+
   return mergeGeometries(L, false)!;
 }
 
-// RAIDER: lean mercenary in dark leathers with a red scarf, twin short blades
-// and a glowing red eye slit.
+// RAIDER: agile mercenary in dark leathers, hooded cowl, red scarf with
+// fluttering tail, chest bandolier, and twin curved short blades.
 function raiderNpcGeometry(c: THREE.Color): THREE.BufferGeometry {
   const L: THREE.BufferGeometry[] = [];
-  const cloth = shade(c, 0.4);
+  const cloth = shade(c, 0.34);
+  const leather = shade(c, 0.24);
+  const scarfCol = shade(c, 1.05);
+
+  // --- PART_LEGS (0): Athletic wide stance ---
   for (const sx of [-1, 1]) {
-    L.push(bake(xf(box(0.08, 0.06, 0.13), [sx * 0.06, 0.03, 0.02]), IRON_DK));
-    L.push(bake(xf(cyl(0.04, 0.045, 0.18), [sx * 0.06, 0.14, 0]), cloth));
+    const fz = sx > 0 ? 0.035 : -0.035;
+    L.push(bake(xf(box(0.078, 0.058, 0.135), [sx * 0.072, 0.029, fz + 0.018]), IRON_DK, PART_LEGS));
+    L.push(bake(xf(cyl(0.042, 0.046, 0.185), [sx * 0.068, 0.145, fz], 1, [0, 0, -sx * 0.05]), cloth, PART_LEGS));
+    // Shin wrap
+    L.push(bake(xf(cyl(0.046, 0.048, 0.06, 6), [sx * 0.07, 0.095, fz]), LEATHER, PART_LEGS));
   }
-  // slim torso + wrap band
-  L.push(bake(xf(cyl(0.1, 0.13, 0.32, 7), [0, 0.38, 0], [0.9, 1, 0.75]), cloth));
-  L.push(bake(xf(cyl(0.125, 0.13, 0.035, 7), [0, 0.3, 0]), shade(c, 0.65)));
-  // red scarf
-  L.push(bake(xf(new THREE.TorusGeometry(0.095, 0.032, 5, 10), [0, 0.55, 0], [1, 0.7, 1], [Math.PI / 2, 0, 0]), c));
-  L.push(bake(xf(box(0.05, 0.14, 0.02), [0.05, 0.47, -0.09], 1, [0.25, 0, 0.1]), c));
-  // head + red eye slit
-  L.push(bake(xf(sph(0.085, 8, 6), [0, 0.64, 0]), hex(0x2a2530)));
-  L.push(bake(xf(box(0.1, 0.02, 0.025), [0, 0.645, 0.075]), hex(0xff3b2e), 1.5));
-  // arms + twin short blades, angled outward
+
+  // --- PART_TORSO (1): Slim jerkin, bandolier, belt pouches, hooded head ---
+  L.push(bake(xf(cyl(0.105, 0.132, 0.31, 8), [0, 0.385, 0], [0.95, 1, 0.78]), cloth, PART_TORSO));
+  // Tunic hem
+  L.push(bake(xf(cyl(0.13, 0.145, 0.08, 8), [0, 0.225, 0], [0.96, 1, 0.8]), leather, PART_TORSO));
+  // Diagonal leather bandolier + brass buckle
+  L.push(bake(xf(box(0.035, 0.3, 0.19), [0, 0.39, 0], 1, [0, 0, 0.48]), LEATHER, PART_TORSO));
+  L.push(bake(xf(box(0.032, 0.032, 0.018), [-0.02, 0.41, 0.098]), BRASS, PART_TORSO));
+  // Waist belt + side pouches
+  L.push(bake(xf(cyl(0.134, 0.136, 0.038, 8), [0, 0.285, 0], [0.96, 1, 0.8]), LEATHER_DK, PART_TORSO));
   for (const sx of [-1, 1]) {
-    L.push(bake(xf(cyl(0.03, 0.035, 0.16), [sx * 0.15, 0.42, 0.03], 1, [0.3, 0, -sx * 0.5]), cloth));
-    const blade = box(0.02, 0.24, 0.008);
-    L.push(bake(xf(blade, [sx * 0.21, 0.42, 0.14], 1, [-0.9, 0, -sx * 0.35]), IRON));
-    L.push(bake(xf(cone(0.018, 0.05, 4), [sx * 0.235, 0.5, 0.185], 1, [-0.9, 0, -sx * 0.35]), IRON));
+    L.push(bake(xf(box(0.045, 0.065, 0.055), [sx * 0.13, 0.265, 0.02]), LEATHER, PART_TORSO));
   }
+
+  // Red scarf wrap around neck
+  L.push(bake(xf(new THREE.TorusGeometry(0.098, 0.034, 6, 12), [0, 0.548, 0], [1.05, 0.75, 1.02], [Math.PI / 2, 0, 0.08]), scarfCol, PART_TORSO));
+
+  // Hooded head + glowing red eye slit
+  L.push(bake(xf(sph(0.084, 8, 6), [0, 0.635, 0.005]), hex(0x231f29), PART_TORSO));
+  // Hood cowl
+  L.push(bake(xf(sph(0.098, 8, 6), [0, 0.648, -0.012], [1.02, 1.05, 1.12]), leather, PART_TORSO));
+  L.push(bake(xf(cone(0.065, 0.12, 5), [0, 0.66, -0.095], 1, [-1.15, 0, 0]), leather, PART_TORSO));
+  // Glowing red eye slit
+  L.push(bake(xf(box(0.098, 0.019, 0.024), [0, 0.642, 0.078]), hex(0xff3b2e), PART_TORSO, { glow: 1.55 }));
+
+  // --- PART_CLOTH (4): Fluttering scarf tails at the back ---
+  L.push(bake(xf(box(0.055, 0.18, 0.016), [0.045, 0.455, -0.095], 1, [0.28, -0.15, 0.12]), scarfCol, PART_CLOTH));
+  L.push(bake(xf(box(0.042, 0.14, 0.014), [-0.015, 0.47, -0.098], 1, [0.22, 0.1, -0.08]), shade(scarfCol, 0.82), PART_CLOTH));
+
+  // --- PART_R_ARM (2) & PART_L_ARM (3): Arms, bracers, crossguards & twin blades ---
+  for (const sx of [-1, 1]) {
+    const part = sx > 0 ? PART_R_ARM : PART_L_ARM;
+    // Shoulder pad + upper arm
+    L.push(bake(xf(sph(0.048, 6, 5), [sx * 0.135, 0.495, 0]), leather, part));
+    L.push(bake(xf(cyl(0.03, 0.034, 0.14, 6), [sx * 0.155, 0.43, 0.025], 1, [0.32, 0, -sx * 0.35]), cloth, part));
+    // Leather bracer
+    L.push(bake(xf(cyl(0.032, 0.03, 0.09, 6), [sx * 0.185, 0.37, 0.075], 1, [0.95, 0, -sx * 0.25]), LEATHER, part));
+    // Hilt + brass crossguard
+    L.push(bake(xf(cyl(0.014, 0.014, 0.075, 5), [sx * 0.195, 0.365, 0.105], 1, [-0.85, 0, -sx * 0.28]), LEATHER_DK, part));
+    L.push(bake(xf(box(0.055, 0.016, 0.022), [sx * 0.205, 0.39, 0.13], 1, [-0.85, 0, -sx * 0.28]), BRASS, part));
+    // Curved short blade + tapered tip
+    L.push(bake(xf(box(0.016, 0.22, 0.034), [sx * 0.228, 0.465, 0.205], 1, [-0.85, 0, -sx * 0.28]), IRON, part));
+    L.push(bake(xf(cone(0.022, 0.065, 4), [sx * 0.246, 0.545, 0.285], [0.5, 1, 1], [-0.85, 0, -sx * 0.28]), IRON_LT, part));
+  }
+
   return mergeGeometries(L, false)!;
 }
 
@@ -142,23 +255,48 @@ interface AllyRecipe {
   swing: number; // attack lunge distance
   idle: number; // phase radians per second
   glow: number; // emissive multiplier
+  style: number; // 0 = spear & shield (guard), 1 = dual-blade slash (raider)
 }
 
 export const NPC_RECIPES: Record<string, AllyRecipe> = {
-  guardNpc: { build: guardNpcGeometry, height: 0.82, bob: 0.02, swing: 0.16, idle: 2.2, glow: 1.1 },
-  raiderNpc: { build: raiderNpcGeometry, height: 0.76, bob: 0.025, swing: 0.2, idle: 2.6, glow: 1.1 },
+  guardNpc: { build: guardNpcGeometry, height: 0.85, bob: 0.018, swing: 0.14, idle: 2.3, glow: 1.1, style: 0 },
+  raiderNpc: { build: raiderNpcGeometry, height: 0.78, bob: 0.024, swing: 0.18, idle: 2.8, glow: 1.15, style: 1 },
 };
 
 // ---------------------------------------------------------------------------
-// Shader: idle bob + attack lunge + death fall + spawn scale-in + emissive.
+// Shader: articulated limb attack & block + idle bob + death fall + spawn.
 // ---------------------------------------------------------------------------
 
 const VERT_DECL = /* glsl */ `
 attribute vec4 aState;
+attribute float aBlock;
 attribute float aGlow;
+attribute float aPart;
 uniform float uBob;
 uniform float uSwing;
+uniform float uStyle;
 varying float vGlow;
+
+vec3 rotX(vec3 p, vec3 piv, float a) {
+  p -= piv;
+  float c = cos(a), s = sin(a);
+  p.yz = mat2(c, s, -s, c) * p.yz;
+  return p + piv;
+}
+
+vec3 rotY(vec3 p, vec3 piv, float a) {
+  p -= piv;
+  float c = cos(a), s = sin(a);
+  p.xz = mat2(c, -s, s, c) * p.xz;
+  return p + piv;
+}
+
+vec3 rotZ(vec3 p, vec3 piv, float a) {
+  p -= piv;
+  float c = cos(a), s = sin(a);
+  p.xy = mat2(c, s, -s, c) * p.xy;
+  return p + piv;
+}
 `;
 
 const VERT_POS = /* glsl */ `
@@ -167,21 +305,99 @@ float ph = aState.x;
 float swing = aState.y;
 float die = aState.z;
 float spawn = aState.w;
-// idle breathing bob (upper body only)
-float ramp = clamp(position.y * 1.6, 0.0, 1.0);
-transformed.y += sin(ph) * uBob * ramp;
-// attack lunge: one-shot forward thrust
-float s = sin(swing * 3.14159265);
-transformed.z += s * uSwing;
-transformed.y -= s * 0.03;
-// death: fall backward around the feet + sink into the ground
+float blk = aBlock;
+
+// Combat attack timeline: t = 0 (start) -> 1 (end)
+float t = 1.0 - swing;
+float activeAtk = step(0.001, swing);
+float windup = smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.22, 0.34, t)) * activeAtk;
+float strike = smoothstep(0.20, 0.42, t) * (1.0 - smoothstep(0.52, 1.0, t)) * activeAtk;
+
+// Block / parry timeline: fast snap in, brief brace, smooth release
+float bt = 1.0 - blk;
+float activeBlk = step(0.001, blk);
+float brace = smoothstep(0.0, 0.22, bt) * (1.0 - smoothstep(0.55, 1.0, bt)) * activeBlk;
+
+// 1. Subtle idle breathing & alert weapon sway
+float breath = sin(ph);
+float upperMask = step(0.5, aPart); // parts 1..4
+transformed.y += breath * uBob * upperMask;
+
+if (abs(aPart - 2.0) < 0.1) {
+  transformed = rotX(transformed, vec3(0.18, 0.47, 0.0), breath * 0.04);
+} else if (abs(aPart - 3.0) < 0.1) {
+  transformed = rotX(transformed, vec3(-0.18, 0.47, 0.0), -breath * 0.035);
+} else if (abs(aPart - 4.0) < 0.1) {
+  // Scarf / cloak flutter
+  transformed = rotX(transformed, vec3(0.0, 0.54, -0.09), sin(ph * 1.7) * 0.12 + strike * 0.35);
+}
+
+// 2. Articulated Attack & Block per fighting style
+vec3 waistPiv = vec3(0.0, 0.26, 0.0);
+vec3 rShoulder = vec3(0.18, 0.47, 0.0);
+vec3 lShoulder = vec3(-0.18, 0.47, 0.0);
+
+if (uStyle < 0.5) {
+  // === GUARD: Spear thrust + shield cover & active shield bash/block ===
+  float torsoYaw = -windup * 0.26 + strike * 0.34 - brace * 0.18;
+
+  if (aPart > 0.5) {
+    // Upper body twists into thrust or turns behind shield
+    transformed = rotY(transformed, waistPiv, torsoYaw);
+    transformed.y -= brace * 0.045 + strike * 0.02;
+  }
+
+  if (abs(aPart - 2.0) < 0.1) {
+    // Right arm + spear: pull back on windup, level & thrust forward on strike
+    float spearPitch = -windup * 0.24 + strike * 0.92 - brace * 0.28;
+    transformed = rotX(transformed, rShoulder, spearPitch);
+    transformed.z += -windup * 0.08 + strike * 0.24 - brace * 0.06;
+  } else if (abs(aPart - 3.0) < 0.1) {
+    // Left arm + shield: swing across chest during thrust, slam center-front on block
+    float shieldCover = strike * 0.45 + brace * 1.0;
+    transformed = rotY(transformed, lShoulder, -shieldCover * 0.42);
+    transformed = rotX(transformed, lShoulder, -brace * 0.22);
+    transformed.x += shieldCover * 0.13;
+    transformed.z += shieldCover * 0.10;
+  }
+} else {
+  // === RAIDER: Twin-blade scissor slash & X-parry ===
+  float torsoYaw = -windup * 0.35 + strike * 0.45;
+  float torsoPitch = -windup * 0.14 + strike * 0.28 - brace * 0.18;
+
+  if (aPart > 0.5) {
+    transformed = rotY(transformed, waistPiv, torsoYaw);
+    transformed = rotX(transformed, waistPiv, torsoPitch);
+    transformed.y -= brace * 0.055 + strike * 0.025;
+  }
+
+  if (abs(aPart - 2.0) < 0.1) {
+    // Right blade: high inward slash on attack, crossed X-guard on block
+    transformed = rotX(transformed, rShoulder, -windup * 0.55 + strike * 0.95 - brace * 0.45);
+    transformed = rotZ(transformed, rShoulder, -windup * 0.25 + strike * 0.45 + brace * 0.55);
+    transformed.x -= brace * 0.09;
+    transformed.z += strike * 0.12 + brace * 0.06;
+  } else if (abs(aPart - 3.0) < 0.1) {
+    // Left blade: follow-up cross slash on attack, crossed X-guard on block
+    transformed = rotX(transformed, lShoulder, -windup * 0.35 + strike * 0.85 - brace * 0.45);
+    transformed = rotZ(transformed, lShoulder, windup * 0.25 - strike * 0.45 - brace * 0.55);
+    transformed.x += brace * 0.09;
+    transformed.z += strike * 0.14 + brace * 0.06;
+  }
+}
+
+// Root step-in on strike & knockback absorb on block
+transformed.z += (-windup * 0.03 + strike * uSwing) - brace * 0.045;
+
+// 3. Death: fall backward around the feet + sink into the ground
 float ang = die * 1.45;
 float ca = cos(ang), sa = sin(ang);
 float py = transformed.y, pz = transformed.z;
 transformed.y = py * ca + pz * sa;
 transformed.z = -py * sa + pz * ca;
 transformed.y -= die * 0.18;
-// spawn / revive: scale in from the feet
+
+// 4. Spawn / revive: scale in from the feet
 transformed *= spawn;
 vGlow = aGlow;
 `;
@@ -197,14 +413,16 @@ totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlow;
 `;
 
 function createAllyMaterial(recipe: AllyRecipe): THREE.Material {
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.08 });
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.52, metalness: 0.12 });
   const bobU = { value: recipe.bob };
   const swingU = { value: recipe.swing };
   const glowU = { value: recipe.glow };
+  const styleU = { value: recipe.style };
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBob = bobU;
     shader.uniforms.uSwing = swingU;
     shader.uniforms.uGlow = glowU;
+    shader.uniforms.uStyle = styleU;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\n" + VERT_DECL)
       .replace("#include <begin_vertex>", VERT_POS);
@@ -212,13 +430,14 @@ function createAllyMaterial(recipe: AllyRecipe): THREE.Material {
       .replace("#include <common>", "#include <common>\n" + FRAG_DECL)
       .replace("#include <emissivemap_fragment>", FRAG_EMISSIVE);
   };
-  mat.customProgramCacheKey = () => "allyfleet-v1";
+  mat.customProgramCacheKey = () => "allyfleet-v2";
   return mat;
 }
 
 const DEATH_TIME = 0.45;
 const SPAWN_TIME = 0.2;
-const SWING_TIME = 0.3;
+const SWING_TIME = 0.34;
+const BLOCK_TIME = 0.32;
 
 class AllyBatch {
   readonly mesh: THREE.InstancedMesh;
@@ -226,10 +445,12 @@ class AllyBatch {
   private indexById = new Map<number, number>();
   private freeList: number[] = [];
   private stateAttr: THREE.InstancedBufferAttribute;
+  private blockAttr: THREE.InstancedBufferAttribute;
   private phase: Float32Array;
   private swing: Float32Array;
   private die: Float32Array;
   private spawn: Float32Array;
+  private blockVal: Float32Array;
   private dyingById = new Map<number, number>();
   private dyingSlots: number[] = [];
   private yaw: Float32Array;
@@ -244,6 +465,11 @@ class AllyBatch {
     this.stateAttr = new THREE.InstancedBufferAttribute(new Float32Array(requested * 4), 4);
     this.stateAttr.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute("aState", this.stateAttr);
+
+    this.blockAttr = new THREE.InstancedBufferAttribute(new Float32Array(requested), 1);
+    this.blockAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("aBlock", this.blockAttr);
+
     const mat = createAllyMaterial(recipe);
     this.mesh = new THREE.InstancedMesh(geo, mat, requested);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -257,6 +483,7 @@ class AllyBatch {
     this.swing = new Float32Array(requested);
     this.die = new Float32Array(requested);
     this.spawn = new Float32Array(requested);
+    this.blockVal = new Float32Array(requested);
     this.yaw = new Float32Array(requested);
     this.lastX = new Float32Array(requested);
     this.lastZ = new Float32Array(requested);
@@ -287,6 +514,10 @@ class AllyBatch {
     a[slot * 4 + 2] = this.die[slot];
     a[slot * 4 + 3] = this.spawn[slot];
     this.stateAttr.needsUpdate = true;
+
+    const b = this.blockAttr.array as Float32Array;
+    b[slot] = this.blockVal[slot];
+    this.blockAttr.needsUpdate = true;
   }
 
   private writeColor(slot: number, r: number, g: number, b: number) {
@@ -301,7 +532,6 @@ class AllyBatch {
   upsert(id: number, x: number, z: number, facingX: number, facingZ: number, dt: number, tint: THREE.Color) {
     let slot = this.indexById.get(id);
     if (slot === undefined) {
-      // Revive of a slot that is mid-death-fall: cancel the fall, scale back in.
       const dyingSlot = this.dyingById.get(id);
       if (dyingSlot !== undefined) {
         slot = dyingSlot;
@@ -316,34 +546,46 @@ class AllyBatch {
         this.phase[slot] = ((id * 0.6180339887) % 1) * Math.PI * 2;
       }
       this.spawn[slot] = 0.001;
+      this.blockVal[slot] = 0;
       this.yaw[slot] = Math.atan2(facingX, facingZ);
       this.lastX[slot] = x;
       this.lastZ[slot] = z;
     }
-    // Smooth the position (raiders walk; guards are static).
+
     const px = this.lastX[slot] + (x - this.lastX[slot]) * Math.min(1, dt * 14);
     const pz = this.lastZ[slot] + (z - this.lastZ[slot]) * Math.min(1, dt * 14);
     this.lastX[slot] = x;
     this.lastZ[slot] = z;
-    // Yaw smoothing toward the facing vector.
+
     const want = Math.atan2(facingX, facingZ);
     let d = want - this.yaw[slot];
     d = Math.atan2(Math.sin(d), Math.cos(d));
     this.yaw[slot] += d * Math.min(1, dt * 10);
-    // Advance animation state.
+
     this.phase[slot] += dt * this.recipe.idle;
     this.swing[slot] = Math.max(0, this.swing[slot] - dt / SWING_TIME);
+    this.blockVal[slot] = Math.max(0, this.blockVal[slot] - dt / BLOCK_TIME);
     this.spawn[slot] = Math.min(1, this.spawn[slot] + dt / SPAWN_TIME);
+
     this.writeMatrix(slot, px, pz);
     this.writeState(slot);
     this.writeColor(slot, tint.r, tint.g, tint.b);
   }
 
-  /** One-shot attack lunge trigger (rising edge of the snapshot attacking flag). */
+  /** One-shot attack trigger (rising edge of the snapshot attacking flag). */
   attack(id: number) {
     const slot = this.indexById.get(id);
     if (slot !== undefined) {
       this.swing[slot] = 1;
+      this.writeState(slot);
+    }
+  }
+
+  /** One-shot block / parry trigger (e.g. when taking a hit or engaging melee). */
+  block(id: number) {
+    const slot = this.indexById.get(id);
+    if (slot !== undefined) {
+      this.blockVal[slot] = 1;
       this.writeState(slot);
     }
   }
@@ -369,11 +611,9 @@ class AllyBatch {
       this.writeColor(slot, gray, gray, gray * 1.05);
       if (this.die[slot] >= 1) {
         this.dyingSlots.splice(i, 1);
-        // Remove any dyingById entry pointing at this slot.
         for (const [did, dslot] of this.dyingById) {
           if (dslot === slot) this.dyingById.delete(did);
         }
-        // Collapse the instance so it vanishes immediately.
         const m = this.mesh.instanceMatrix.array as Float32Array;
         const o = slot * 16;
         m[o] = 0; m[o + 1] = 0; m[o + 2] = 0;
@@ -427,7 +667,7 @@ export class AllyFleet {
 
   hpBarY(defId: string): number {
     const b = this.batches.get(defId);
-    return b ? b.hpBarY() : 0.8;
+    return b ? b.hpBarY() : 0.85;
   }
 
   upsert(id: number, defId: string, x: number, z: number, facingX: number, facingZ: number, dt: number, tint: THREE.Color) {
@@ -440,6 +680,11 @@ export class AllyFleet {
   attack(id: number) {
     const b = this.idToBatch.get(id);
     b?.attack(id);
+  }
+
+  block(id: number) {
+    const b = this.idToBatch.get(id);
+    b?.block(id);
   }
 
   markDead(id: number) {
@@ -458,7 +703,6 @@ export class AllyFleet {
     for (const [id, b] of this.idToBatch) {
       if (!active.has(id)) b.syncActive(active);
     }
-    // Drop batch bookkeeping for ids no longer active anywhere.
     for (const [id] of this.idToBatch) {
       if (!active.has(id)) this.idToBatch.delete(id);
     }

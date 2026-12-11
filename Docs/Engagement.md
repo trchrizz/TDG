@@ -1,18 +1,24 @@
+> **Status-Legende (Code-Audit):** ✅ vorhanden = bereits im Code · 🟡 partial = Grundlage/Ansätze stehen · 🔴 todo = noch offen
+>
+> **Überblick:** Die Determinismus-Kern-Engine aus Abschnitt 2 (seedbarer PRNG, Fixed Timestep, getrennte Visuals-RNG, deterministische Map-Gen) steht und ist getestet. Offen: Wrapper-Setup (Abschnitt 1), Save-Layer, Input-Kapselung, `Math.pow`/`Math.hypot`-Härtung sowie die gesamte Chat-Integration (Abschnitt 3).
+
 ## 1. Tech-Stack, Wrapper & Plattform-Architektur
 
 Ein HTML/Three.js-Singleplayer-Spiel lässt sich problemlos über Web-Wrapper auf Steam (Desktop) und Android (Mobile) veröffentlichen.
 
-| Zielplattform | Empfohlene Wrapper | Vorteile | Wichtige Hinweise / Risiken |
-| --- | --- | --- | --- |
-| **Steam (Desktop)** | Electron (Empfehlung) oder Tauri | Voller Zugriff auf die Steamworks-API (Achievements, Cloud Saves, Controller-Support) über Bibliotheken wie `steamworks.js`. | Electron bündelt Chromium (~100–150 MB Basisgröße). Tauri ist deutlich leichter (~10 MB), nutzt aber die OS-WebView, was zu kleinen WebGL-Unterschieden zwischen Windows, macOS und Linux führen kann. |
-| **Android (Mobile)** | Capacitor (Empfehlung) oder Cordova | Einfacher Zugriff auf native Plugins (Google Play Games, Haptik, In-App-Käufe, Dateisystem). | Mobile WebViews sind anfällig für Thermal Throttling und Garbage-Collection-Ruckler, wenn Three.js pro Frame zu viele neue Objekte erzeugt. |
+| Zielplattform | Empfohlene Wrapper | Vorteile | Wichtige Hinweise / Risiken | Status |
+| --- | --- | --- | --- | --- |
+| **Steam (Desktop)** | Electron (Empfehlung) oder Tauri | Voller Zugriff auf die Steamworks-API (Achievements, Cloud Saves, Controller-Support) über Bibliotheken wie `steamworks.js`. | Electron bündelt Chromium (~100–150 MB Basisgröße). Tauri ist deutlich leichter (~10 MB), nutzt aber die OS-WebView, was zu kleinen WebGL-Unterschieden zwischen Windows, macOS und Linux führen kann. | 🔴 todo |
+| **Android (Mobile)** | Capacitor (Empfehlung) oder Cordova | Einfacher Zugriff auf native Plugins (Google Play Games, Haptik, In-App-Käufe, Dateisystem). | Mobile WebViews sind anfällig für Thermal Throttling und Garbage-Collection-Ruckler, wenn Three.js pro Frame zu viele neue Objekte erzeugt. | 🔴 todo |
+
+> **Status:** 🔴 todo — Das Repo ist ein reiner Vite-Web-Build; in `package.json` ist weder ein Desktop-Wrapper (Electron/Tauri) noch ein Mobile-Wrapper (Capacitor/Cordova) konfiguriert.
 
 ### Vier technische Grundregeln während der Entwicklung:
 
-1. **Save-System früh abstrahieren:** Nicht hart an `localStorage` binden, sondern eine eigene Speicher-/Lade-Abstraktionsschicht bauen, um später problemlos auf Steam Cloud Saves und das native Android-Dateisystem umzustellen.
-2. **Speicher & Draw-Calls im Blick behalten:** `Vector3`- und `Matrix4`-Instanzen im `requestAnimationFrame`-Loop wiederverwenden (kein `new` pro Frame) und ungenutzte Geometrien sowie Texturen konsequent mit `.dispose()` freigeben.
-3. **Input-Manager trennen:** Spielaktionen (z. B. Platzieren, Interagieren) sauber von der Hardware-Eingabe trennen, um Maus/Tastatur, Gamepad und Touch-Steuerung parallel abzudecken.
-4. **Build schützen:** Den Produktions-Build vor dem Verpacken über einen Bundler wie Vite laufen lassen (Minifizierung & Obfuskation aktivieren), damit der Quellcode nicht trivial auslesbar ist.
+1. **Save-System früh abstrahieren:** Nicht hart an `localStorage` binden, sondern eine eigene Speicher-/Lade-Abstraktionsschicht bauen, um später problemlos auf Steam Cloud Saves und das native Android-Dateisystem umzustellen. — **🟡 partial**: Die Anschlussstellen stehen (`rng.state`-Serialisierung, `buildContext({ rngState })`, Resume-Test in `sim.test.ts`), aber die eigentliche Schicht fehlt — `src/save/` ist leer und `SavedRun` (`store.ts`) ist nur ein Placeholder.
+2. **Speicher & Draw-Calls im Blick behalten:** `Vector3`- und `Matrix4`-Instanzen im `requestAnimationFrame`-Loop wiederverwenden (kein `new` pro Frame) und ungenutzte Geometrien sowie Texturen konsequent mit `.dispose()` freigeben. — **✅ vorhanden**: `entitySync.ts` arbeitet mit vorallocierten tmp-Objekten (`tmpVec`, `tmpMat4`, …), Geometrie-Builder laufen one-shot (kein `new` pro Frame), und `.dispose()` ist in allen Render-Modulen konsequent belegt.
+3. **Input-Manager trennen:** Spielaktionen (z. B. Platzieren, Interagieren) sauber von der Hardware-Eingabe trennen, um Maus/Tastatur, Gamepad und Touch-Steuerung parallel abzudecken. — **🟡 partial**: `HUDHandlers`-Injektion sowie Kamera-Touch/Pointer (`camera.ts`) existieren; aber Keyboard sitzt als rohe Listener in `hud.tsx`/`main.tsx`, ein Gamepad fehlt komplett, und eine gekapselte Aktions-Schicht (Spielaktion ⇄ Hardware) steht noch nicht.
+4. **Build schützen:** Den Produktions-Build vor dem Verpacken über einen Bundler wie Vite laufen lassen (Minifizierung & Obfuskation aktivieren), damit der Quellcode nicht trivial auslesbar ist. — **🟡 partial**: Minifizierung läuft über den Vite-Default (esbuild), Obfuskation ist aber nicht konfiguriert. Kritisch: `main.tsx:419` setzt `window.tdg` (ctx/sim/useUI) **nicht** DEV-gegate — in Production über die Console zugreifbar; auf `import.meta.env.DEV` umstellen.
 
 ---
 
@@ -22,17 +28,17 @@ Da JavaScript auf Desktop-Chromium (Steam) und mobilen WebViews (Android) identi
 
 ### Vier Regeln für 100 % Determinismus zwischen PC und Mobile:
 
-1. **Kein `Math.random()`:** Jede Zufallsberechnung in der Spiellogik muss über einen seedbaren PRNG wie mulberry32 oder das npm-Paket `seedrandom` laufen.
-2. **Spiellogik von der Framerate entkoppeln:** Ein Steam-PC mit 144 Hz und ein Smartphone mit 60 Hz rufen `requestAnimationFrame` unterschiedlich oft auf. Spiellogik und RNG-Aufrufe müssen auf einem festen Zeitschritt (Fixed Timestep, z. B. 60 Ticks/Sekunde) laufen, damit Framerate-Unterschiede oder Lags die RNG-Sequenz nicht verschieben.
-3. **Visuelle Effekte vom Gameplay-RNG trennen:** Partikel, Camera-Shake oder Umgebungsanimationen dürfen niemals den Gameplay-RNG anzapfen, sondern brauchen einen eigenen ungeseedeten Zufallsgenerator. Sonst verändern unterschiedliche Grafik-Settings auf PC und Handy den Spielverlauf.
-4. **Floating-Point-Unterschiede vermeiden:** Da x86-CPUs (PC) und ARM-CPUs (Android) bei komplexen Gleitkommazahlen minimal abweichen können, sollten Kern-Seed-Berechnungen, Grid-Generierung und Loot-Tabellen möglichst auf Ganzzahlen (Integers) basieren.
+1. **Kein `Math.random()`:** Jede Zufallsberechnung in der Spiellogik muss über einen seedbaren PRNG wie mulberry32 oder das npm-Paket `seedrandom` laufen. — **✅ vorhanden**: `src/sim/rng.ts` (mulberry32, serialisierbarer State + Resume); `Math.random()` kommt ausschließlich in `src/render/*` vor; abgesichert durch die Tests „seeded rng“ & „rng resume“ (`sim.test.ts`).
+2. **Spiellogik von der Framerate entkoppeln:** Ein Steam-PC mit 144 Hz und ein Smartphone mit 60 Hz rufen `requestAnimationFrame` unterschiedlich oft auf. Spiellogik und RNG-Aufrufe müssen auf einem festen Zeitschritt (Fixed Timestep, z. B. 60 Ticks/Sekunde) laufen, damit Framerate-Unterschiede oder Lags die RNG-Sequenz nicht verschieben. — **✅ vorhanden**: `src/sim/runner.ts` — `DT = 1/60`, Akkumulator, `MAX_STEPS = 8` mit Spiral-of-Death-Schutz; Spiel-Geschwindigkeit (1x/2x/3x) = Mehrfach-Steps pro Renderframe; `performance.now()` fließt nie in die Sim.
+3. **Visuelle Effekte vom Gameplay-RNG trennen:** Partikel, Camera-Shake oder Umgebungsanimationen dürfen niemals den Gameplay-RNG anzapfen, sondern brauchen einen eigenen ungeseedeten Zufallsgenerator. Sonst verändern unterschiedliche Grafik-Settings auf PC und Handy den Spielverlauf. — **✅ vorhanden**: Alle `Math.random()`-Aufrufe liegen in `src/render/*` (VFX, Partikel, Popups, Ambient); Gameplay-Zufall läuft nur über `ctx.rng` (`waveSpawner.ts:49`, `attack.ts:106,115`, `buildings.ts:151,196`).
+4. **Floating-Point-Unterschiede vermeiden:** Da x86-CPUs (PC) und ARM-CPUs (Android) bei komplexen Gleitkommazahlen minimal abweichen können, sollten Kern-Seed-Berechnungen, Grid-Generierung und Loot-Tabellen möglichst auf Ganzzahlen (Integers) basieren. — **🔴 todo**: Die Grid-Generierung ist bereits integer-sicher (`scatterFlora`-Entscheidungen deterministisch), aber zwei implementation-defined Funktionen stecken in gameplay-kritischen Pfaden: `Math.pow` in der Wave-Skalierung (`context.ts:175`, `waveSpawner.ts:62`) und `Math.hypot` in ~15 Stellen (Targeting, Movement, Projectile, Attack, NPC-Garrison). Nicht plattformgarantiert bit-identisch — schon eine 1-ulp-Abweichung lässt einen Run auf ARM vs. x86 divergieren. Fix: Wave-HP als Integer-Tabelle (Basispunkte) und Reichweiten-Checks als `dx² + dy² ≤ range²` (nur exakte IEEE-754-Operationen).
 
 ### Features für Streamer, Freunde & Community:
 
-1. **Kurze, lesbare Seed-Codes:** Statt langer Zahlenkolonnen (wie 8492019482) kurze alphanumerische Codes mit 6–8 Zeichen (z. B. `DRAGON7` oder `K9X2P`) verwenden und intern in einen numerischen Seed hashen – so können Zuschauer den Code mühelos aus dem Stream-Chat abtippen.
-2. **Automatischer „Daily Run"-Seed:** Täglich ein fester Seed basierend auf dem aktuellen UTC-Datum (z. B. 2026-12-10), damit alle Spieler auf Steam und Android ohne Code-Eingabe dieselbe Tages-Challenge spielen können.
-3. **In-Game-Anzeige & Copy-Button:** Aktiven Seed dezent in einer Bildschirmecke anzeigen (gut sichtbar für Stream-Overlays) und einen 1-Klick-„Copy Seed"-Button auf dem Game-Over-Screen einbauen.
-4. **Identisches Balancing:** Spawn-Raten, Schaden und Physik müssen auf Android und Steam exakt gleich sein, damit Highscore-Vergleiche fair bleiben.
+1. **Kurze, lesbare Seed-Codes:** Statt langer Zahlenkolonnen (wie 8492019482) kurze alphanumerische Codes mit 6–8 Zeichen (z. B. `DRAGON7` oder `K9X2P`) verwenden und intern in einen numerischen Seed hashen – so können Zuschauer den Code mühelos aus dem Stream-Chat abtippen. — **🟡 partial**: Der Hash-Weg steht bereits — jeder String (`?seed=DRAGON7` bzw. `#/DRAGON7`) wird per FNV-1a auf uint32 gehasht (`store.ts`, `parseSeedInfo`). Es fehlt aber jede Seed-Ausgabe im Spiel, sodass Zuschauer aktuell keine Codes weitergeben können.
+2. **Automatischer „Daily Run"-Seed:** Täglich ein fester Seed basierend auf dem aktuellen UTC-Datum (z. B. 2026-12-10), damit alle Spieler auf Steam und Android ohne Code-Eingabe dieselbe Tages-Challenge spielen können. — **🔴 todo**: Im Code bisher nicht vorhanden (kein datumsbasierter Seed).
+3. **In-Game-Anzeige & Copy-Button:** Aktiven Seed dezent in einer Bildschirmecke anzeigen (gut sichtbar für Stream-Overlays) und einen 1-Klick-„Copy Seed"-Button auf dem Game-Over-Screen einbauen. — **🔴 todo**: Existiert nur als transienter Toast, wenn der Seed aus der URL kommt (`main.tsx:279`); dauerhafte Ecken-Anzeige, Copy-Button und Game-Over-Integration fehlen.
+4. **Identisches Balancing:** Spawn-Raten, Schaden und Physik müssen auf Android und Steam exakt gleich sein, damit Highscore-Vergleiche fair bleiben. — **🟡 partial**: Alle Systeme laufen plattformunabhängig über dieselben Code-Pfade, aber solange die `Math.pow`/`Math.hypot`-Punkte aus Regel 4 offen sind, ist „exakt gleich auf PC & Mobile“ nicht garantiert.
 
 ---
 
@@ -40,22 +46,24 @@ Da JavaScript auf Desktop-Chromium (Steam) und mobilen WebViews (Android) identi
 
 Für Community-Interaktion im Livestream wird kein eigener Backend-Server benötigt. Da das Steam-Spiel in einem Chromium-Wrapper (Electron/Tauri) läuft, hat der Client direkten Zugriff auf WebSockets und Node.js-Bibliotheken und liest den Chat lokal auf dem PC des Streamers aus.
 
+> **Status:** 🔴 todo — komplette Sektion offen: kein Chat-/Streaming-Code im Repo, keine WebSocket- oder `tmi.js`-Dependencies in `package.json`.
+
 ### Anbindung nach Streaming-Plattform:
 
-- **Twitch (am einfachsten, ohne Login):** Läuft über IRC via WebSockets (`wss://irc-ws.chat.twitch.tv:443`). Mit der Bibliothek `tmi.js` gibt der Streamer im Spiel nur seinen Kanalnamen ein; der Client verbindet sich anonym (als `justinfan12345`) ohne OAuth-Token oder API-Keys.
-- **YouTube Live (ohne Server, etwas mehr Setup):** Erlaubt kein anonymes Mitlesen. Entweder über die offizielle `liveChatMessages` REST API (Streamer hinterlegt einen kostenlosen Google Cloud API-Key oder nutzt ein lokales OAuth-Popup) oder über eine Node.js-Scraper-Library in Electron.
-- **TikTok / Kick:** Über inoffizielle Open-Source-Node.js-Bibliotheken (z. B. `tiktok-live-connector`) im Electron Main-Process, die Nachrichten per IPC an Three.js weiterleiten.
+- **Twitch (am einfachsten, ohne Login):** Läuft über IRC via WebSockets (`wss://irc-ws.chat.twitch.tv:443`). Mit der Bibliothek `tmi.js` gibt der Streamer im Spiel nur seinen Kanalnamen ein; der Client verbindet sich anonym (als `justinfan12345`) ohne OAuth-Token oder API-Keys. — **🔴 todo**
+- **YouTube Live (ohne Server, etwas mehr Setup):** Erlaubt kein anonymes Mitlesen. Entweder über die offizielle `liveChatMessages` REST API (Streamer hinterlegt einen kostenlosen Google Cloud API-Key oder nutzt ein lokales OAuth-Popup) oder über eine Node.js-Scraper-Library in Electron. — **🔴 todo**
+- **TikTok / Kick:** Über inoffizielle Open-Source-Node.js-Bibliotheken (z. B. `tiktok-live-connector`) im Electron Main-Process, die Nachrichten per IPC an Three.js weiterleiten. — **🔴 todo**
 
 ### Design & UX der Abstimmung zwischen den Wellen:
 
-1. **Kontraststarke Grid-Koordinaten:** In der Bauphase klare Koordinaten (z. B. A1, B4, C2) auf den Spielfeldern einblenden, die auch bei komprimierten 720p-Mobile-Streams gut lesbar bleiben.
-2. **Simples Chat-Kommando & Spam-Schutz:** Zuschauer tippen nur die Koordinate (z. B. B4 oder `!B4`). Auswertung über case-insensitive Regex; maximal eine Stimme pro eindeutigem Username und Welle, um Spam zu verhindern.
-3. **Live-Fortschritt im 3D-Terrain:** Die Top-3-Felder während des Countdowns direkt auf der 3D-Karte hervorheben – inklusive schwebender Stimmenanzahl oder Prozentbalken, damit Chat und Streamer das Kopf-an-Kopf-Rennen live sehen.
-4. **Stream-Delay ausgleichen:** Livestreams haben typischerweise 3–10 Sekunden Verzögerung. Der Abstimmungs-Timer sollte mindestens 20–30 Sekunden laufen und idealerweise einen Latenz-Schieberegler in den Streamer-Einstellungen bieten.
+1. **Kontraststarke Grid-Koordinaten:** In der Bauphase klare Koordinaten (z. B. A1, B4, C2) auf den Spielfeldern einblenden, die auch bei komprimierten 720p-Mobile-Streams gut lesbar bleiben. — **🔴 todo**
+2. **Simples Chat-Kommando & Spam-Schutz:** Zuschauer tippen nur die Koordinate (z. B. B4 oder `!B4`). Auswertung über case-insensitive Regex; maximal eine Stimme pro eindeutigem Username und Welle, um Spam zu verhindern. — **🔴 todo**
+3. **Live-Fortschritt im 3D-Terrain:** Die Top-3-Felder während des Countdowns direkt auf der 3D-Karte hervorheben – inklusive schwebender Stimmenanzahl oder Prozentbalken, damit Chat und Streamer das Kopf-an-Kopf-Rennen live sehen. — **🔴 todo**
+4. **Stream-Delay ausgleichen:** Livestreams haben typischerweise 3–10 Sekunden Verzögerung. Der Abstimmungs-Timer sollte mindestens 20–30 Sekunden laufen und idealerweise einen Latenz-Schieberegler in den Streamer-Einstellungen bieten. — **🔴 todo**
 
 ### Saubere Architektur & Streamer-Kontrolle:
 
-Den Chat-Listener als isoliertes „Streamer Mode"-Modul nur im Steam-Build aktivieren (nicht auf Android). Das Gewinner-Feld als leuchtende Empfehlung auf der Karte markieren und dem Streamer einen Toggle zwischen „Auto-Build Chat's Choice" und „Streamer bestätigt selbst" geben, um Trolling zu verhindern.
+Den Chat-Listener als isoliertes „Streamer Mode"-Modul nur im Steam-Build aktivieren (nicht auf Android). Das Gewinner-Feld als leuchtende Empfehlung auf der Karte markieren und dem Streamer einen Toggle zwischen „Auto-Build Chat's Choice" und „Streamer bestätigt selbst“ geben, um Trolling zu verhindern. — **🔴 todo**
 
 ---
 
