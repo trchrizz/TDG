@@ -32,9 +32,9 @@ async function init() {
     lives: 20,
     seed: runSeed.seed,
   });
-  // The RESOLVED run seed (uint32, also without ?seed=) is the shareable
-  // value for HUD / menu / death-screen copy — keep the store in sync.
-  useUI.getState().setActiveSeed(String(ctx.seed));
+  // The shareable value is the NORMALIZED seed string ("TDG" without a
+  // usable ?seed=), not the resolved uint32 — ?seed=TDG reproduces the run.
+  useUI.getState().setActiveSeed(runSeed.value);
 
   const game = new Game(canvas);
   await game.start(ctx.map.id, sim, ctx);
@@ -74,7 +74,6 @@ async function init() {
     stopSim();
     sim.world.clear();
     ctx = buildContext(worldId, { gold: 200, lives: 20, seed: runSeed.seed });
-    useUI.getState().setActiveSeed(String(ctx.seed));
     if (ctx.map.id !== game.getMapId()) game.loadMap(ctx.map.id, ctx);
     else game.setContext(ctx);
     bindRunCallbacks(ctx);
