@@ -216,6 +216,61 @@ export class ShotFX {
     fx.ring(s.bx, 0.09, s.bz, 0.7 * k, 0.3, 0.5, 0.9, 1);
     this.accent(s, 2);
   }
+
+  // --- Enemy hit sparks ---------------------------------------------------------
+  /** `frac` = damage as a fraction of the enemy's max hp; `status` tints the sparks. */
+  hit(x: number, y: number, z: number, frac: number, status: "slow" | "burn" | null) {
+    const fx = this.fx;
+    const n = Math.max(3, Math.min(9, Math.round(3 + frac * 40)));
+    const c0: Col = status === "slow" ? ICE0 : status === "burn" ? FIRE0 : SPARK0;
+    const c1: Col = status === "slow" ? ICE1 : status === "burn" ? FIRE1 : SPARK1;
+    fx.emitGlow({ x, y, z, life: 0.07, size: 0.18 + frac * 0.8, size1: 0.3 + frac * 1.2, c0: HOT, c1, fadePow: 1.4 });
+    for (let i = 0; i < n; i++) {
+      const a = rnd(0, TAU);
+      const sp = rnd(2, 4.5);
+      fx.emitGlow({
+        x, y, z, vx: Math.cos(a) * sp, vy: rnd(0.8, 2.6), vz: Math.sin(a) * sp,
+        life: rnd(0.14, 0.3), size: 0.08, size1: 0.02, c0, c1, drag: 1.2, gravity: -8, stretch: 0.6, fadePow: 1,
+      });
+    }
+  }
+
+  // --- Tower upgrade ------------------------------------------------------------
+  /** `tier` = the NEW tier (1 = gold, 2 = radiant platinum). */
+  levelUp(x: number, z: number, tier: number) {
+    const fx = this.fx;
+    const col: Col = tier >= 2 ? PLAT : GOLD;
+    const deep: Col = tier >= 2 ? [0.4, 0.75, 1] : [0.95, 0.55, 0.1];
+    // pillar of light: glow puffs rising from the foundation
+    for (let i = 0; i < 9; i++) {
+      fx.emitGlow({
+        x: x + rnd(-0.08, 0.08), y: 0.15 + i * 0.16, z: z + rnd(-0.08, 0.08), vy: rnd(0.6, 1.3),
+        life: rnd(0.45, 0.7), size: 0.42, size1: 0.14, c0: col, c1: deep, drag: 1.2, gain: 0.9, fadeIn: 0.04, fadePow: 1.3,
+      });
+    }
+    fx.emitGlow({ x, y: 0.7, z, life: 0.2, size: 0.9, size1: 1.7, c0: HOT, c1: col, fadePow: 1.6 });
+    // spiral of sparkles
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * TAU * 2;
+      const r = 0.38;
+      const w = 1.6; // tangential speed gives the swirl
+      fx.emitGlow({
+        x: x + Math.cos(a) * r, y: 0.1 + (i / 18) * 0.5, z: z + Math.sin(a) * r,
+        vx: -Math.sin(a) * w, vy: rnd(1.2, 2.2), vz: Math.cos(a) * w,
+        life: rnd(0.7, 1.1), size: 0.09, size1: 0.01, c0: col, c1: deep, drag: 0.5, fadeIn: 0.03, fadePow: 1,
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      const a = rnd(0, TAU);
+      const sp = rnd(2.5, 5);
+      fx.emitGlow({
+        x, y: 0.5, z, vx: Math.cos(a) * sp, vy: rnd(1, 3), vz: Math.sin(a) * sp,
+        life: rnd(0.3, 0.55), size: 0.1, size1: 0.03, c0: col, c1: deep, drag: 1.1, gravity: -6, stretch: 0.7, fadePow: 1,
+      });
+    }
+    fx.ring(x, 0.09, z, 1.15, 0.5, col[0], col[1], col[2]);
+    fx.ring(x, 0.1, z, 0.7, 0.32, 1, 1, 0.9);
+  }
 }
 
 function mixCol(c: Col, k: number): Col {

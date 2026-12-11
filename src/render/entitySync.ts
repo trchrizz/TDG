@@ -3,7 +3,7 @@
 // instanced render state:
 // the enemy fleet (+ HP-bar billboards + death-burst diffs), projectile
 // visuals (+ impact diffs), and towers (base mesh, tier attachments, turret
-// yaw smoothing, muzzle glow, active-ID pruning). Pure code movement from
+// yaw smoothing, active-ID pruning). Pure code movement from
 // game.ts — behavior is byte-for-byte identical.
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
@@ -66,7 +66,6 @@ export class EntitySyncController {
   private frostMaterial!: THREE.MeshPhysicalMaterial;
   private tierGoldMaterial!: THREE.MeshStandardMaterial;
   private tierRadiantMaterial!: THREE.MeshStandardMaterial;
-  private glowMaterial!: THREE.MeshBasicMaterial;
   // Metal parts (barrels) get a shinier material; "lit" parts are unlit with HDR vertex
   // colors (gems, orbs, fuses) and pulse through their instance color.
   private towerMetalMaterial!: THREE.MeshStandardMaterial;
@@ -111,6 +110,17 @@ export class EntitySyncController {
   private towerHoldYaw = new Map<number, number>();
   private towerIdleT = new Map<number, number>();
   private prevRecoil = new Map<number, number>();
+  private prevTier = new Map<number, number>();
+  private levelPop = new Map<number, number>();
+  private hitBudget = 0;
+  // Muzzle bookkeeping: where each tower's barrel tip is RIGHT NOW (with the turret's smoothed yaw),
+  // so projectiles that spawn this frame visibly leave the barrel instead of the tower centre.
+  private towerMuzzle = new Map<number, { x: number; y: number; z: number; wx: number; wz: number; recoil: number; recipe: string }>();
+  // Per projectile: offset from the sim position to the muzzle at spawn; it shrinks to 0 as the
+  // shot travels, so it blends onto its real trajectory.
+  private projOrigin = new Map<number, { sx: number; sz: number; ox: number; oy: number; oz: number; L: number }>();
+  private static readonly VISUAL_RECIPE: Record<string, string> = { bullet: "sniper", bomb: "bomber", frost: "frost" };
+  private static readonly PROJ_BASE_Y: Record<string, number> = { bomb: 0.5, bullet: 0.55, frost: 0.55 };
   private shotFx: ShotFX;
   private activeTowerEnts = new Set<number>();
   // Seconds a turret keeps its last firing direction before idling.
@@ -224,7 +234,7 @@ export class EntitySyncController {
     this.frostBolts.mesh.frustumCulled = false;
     this.frostBolts.mesh.castShadow = false;
     // Tower stone/turret layers: vertex colors bake the stone/metal/trim detail
-    // (def.color no longer tints the tower — only the glow orb picks it up).
+    // (def.color no longer tints the tower).
     // Flat shading + a bump map keep the faceted look crisp.
     this.sharedTowerMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -301,22 +311,6 @@ export class EntitySyncController {
         );
       }
     }
-    // Pulsing muzzle/core glow: additive unlit orbs, tinted per tower def
-    // color, flaring on recoil. Single draw call for all towers.
-    this.glowMaterial = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.towers.set(
-      "glow",
-      new InstancedManager(new THREE.IcosahedronGeometry(0.085, 1), this.glowMaterial, 256)
-    );
-    const glowManager = this.towers.get("glow")!;
-    glowManager.mesh.castShadow = false;
-    glowManager.mesh.receiveShadow = false;
 
     // --- Buildings (rev8): guardPost + outpost, base/lit/tier layers only ---
     for (const def of Object.values(BUILDING_DEFS)) {
@@ -507,6 +501,10 @@ export class EntitySyncController {
     this.towerHoldYaw.clear();
     this.towerIdleT.clear();
     this.prevRecoil.clear();
+    this.prevTier.clear();
+    this.levelPop.clear();
+    this.towerMuzzle.clear();
+    this.projOrigin.clear();
     this.activeTowerEnts.clear();
     this.prevNpcAttacking.clear();
     this.prevNpcHealth.clear();
@@ -534,6 +532,8 @@ export class EntitySyncController {
       this.resetBookkeeping();
     }
 
+    this.hitBudget = 0; // cap hit sparks per frame so a swarm cannot flood the FX pools
+
     // Decay active hit flashes.
     for (const [id, remaining] of this.enemyFlash) {
       const next = remaining - dt;
@@ -556,11 +556,12 @@ export class EntitySyncController {
       this.popups.spawn(d.x, this.fleet.hpBarY(d.defId) + 0.35, d.z, d.damage, type);
     }
     this.flushDotPopups();
-    this.syncProjectiles(snap);
 
     // 4. Towers. Layers: static stone BASE, aiming TURRET (+ tier attachments and unlit LIT
-    // parts), BARREL that slides back on recoil, and the pulsing muzzle glow orb.
+    // parts), BARREL that slides back on recoil. Runs BEFORE the projectile sync: new shots
+    // start at this frame's muzzle position.
     this.syncTowers(snap, dt);
+    this.syncProjectiles(snap);
 
     // 4a. Buildings (rev8): guard posts + outposts, rotated toward the street.
     this.waveTime.value = this.simTime;
@@ -622,6 +623,18 @@ export class EntitySyncController {
             drop,
             type
           );
+          // Hit sparks at the enemy mid-body: only on direct hits (hitSeq
+          // change), never on bundled DoT ticks, and budget-capped per frame.
+          if (this.hitBudget < 10) {
+            this.hitBudget++;
+            this.shotFx.hit(
+              e.x,
+              this.fleet.hpBarY(e.defId) * 0.55,
+              e.z,
+              drop / Math.max(1, e.hpMax),
+              e.status?.kind ?? null
+            );
+          }
         } else if (e.status?.kind === "burn" && e.status.damagePerSecond > 0) {
           const acc = this.dotAcc.get(e.id);
           if (acc) acc.amount += drop;
@@ -752,6 +765,44 @@ export class EntitySyncController {
       this.activeProjIds.add(p.id);
       const z = p.z;
 
+      // Where does this shot start visually? The sim spawns it at the tower centre; we pin the
+      // first frame to the barrel tip of the tower that just fired (nearest tower of the matching
+      // type, preferring one with fresh recoil) and let the offset fade out over the first
+      // stretch of flight. Also fixes the start height (the sniper's barrel is far above 0.55).
+      const baseY = EntitySyncController.PROJ_BASE_Y[p.visual] ?? 0.45;
+      let origin = this.projOrigin.get(p.id);
+      if (!origin) {
+        const recipe = EntitySyncController.VISUAL_RECIPE[p.visual] ?? "cannon";
+        let best: { x: number; y: number; z: number } | null = null;
+        let bestScore = Infinity;
+        for (const m of this.towerMuzzle.values()) {
+          if (m.recipe !== recipe) continue;
+          const d = Math.hypot(m.wx - p.x, m.wz - z);
+          if (d > 3.2) continue; // the sim may already have advanced the shot a tick or two
+          const score = d - (m.recoil > 0.5 ? 1.5 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            best = m;
+          }
+        }
+        origin = best
+          ? {
+              sx: p.x,
+              sz: z,
+              ox: best.x - p.x,
+              oy: best.y - baseY,
+              oz: best.z - z,
+              L: 0.8 + 0.8 * Math.hypot(best.x - p.x, best.z - z),
+            }
+          : { sx: p.x, sz: z, ox: 0, oy: 0, oz: 0, L: 1 };
+        this.projOrigin.set(p.id, origin);
+      }
+      const u = Math.min(1, Math.hypot(p.x - origin.sx, z - origin.sz) / origin.L);
+      const k = 1 - u * u * (3 - 2 * u); // 1 at the muzzle -> 0 on the real path
+      const px = p.x + origin.ox * k;
+      const pz = z + origin.oz * k;
+      const py = baseY + origin.oy * k;
+
       this.prevProjMeta.set(p.id, {
         x: p.x,
         z,
@@ -770,24 +821,24 @@ export class EntitySyncController {
           );
           this.tmpQuat.premultiply(qz);
           this.tmpScale.set(1, 1, 1);
-          this.tmpVec.set(p.x, 0.5, z);
+          this.tmpVec.set(px, py, pz);
           this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
           this.bombs.place(p.id, this.tmpVec, this.tmpMat4, this.WHITE);
           break;
         }
         case "bullet":
           // Fiery crimson-gold bolt for the red-gold sniper beam.
-          this.renderBolt(this.tracers, p.id, { x: p.x, z }, { dx: p.dx, dy: p.dy }, 0.55, 1.8, 0.38, 0.14);
+          this.renderBolt(this.tracers, p.id, { x: px, z: pz }, { dx: p.dx, dy: p.dy }, py, 1.8, 0.38, 0.14);
           break;
         case "frost":
-          this.renderBolt(this.frostBolts, p.id, { x: p.x, z }, { dx: p.dx, dy: p.dy }, 0.55, 0.55, 0.85, 1, true);
+          this.renderBolt(this.frostBolts, p.id, { x: px, z: pz }, { dx: p.dx, dy: p.dy }, py, 0.55, 0.85, 1, true);
           break;
         default:
           // Cannon shell: dark iron ball on a flat arc height.
-          this.projectiles.upsert(p.id, { x: p.x, y: 0.45, z }, this.WHITE);
+          this.projectiles.upsert(p.id, { x: px, y: py, z: pz }, this.WHITE);
           break;
       }
-      this.particles.projectile(p.visual, p.id, p.x, z);
+      this.particles.projectile(p.visual, p.id, px, pz, py);
     }
     this.projectiles.syncActive(this.activeProjIds);
     this.bombs.syncActive(this.activeProjIds);
@@ -801,6 +852,7 @@ export class EntitySyncController {
       if (!this.activeProjIds.has(id)) {
         this.particles.impact(meta.visual, meta.x, meta.z, meta.radius);
         this.prevProjMeta.delete(id);
+        this.projOrigin.delete(id);
       }
     }
   }
@@ -827,7 +879,23 @@ export class EntitySyncController {
 
       const wx = t.x;
       const wz = t.z;
-      const tierScale = 1 + t.tier * 0.06;
+
+      // Upgrade: burst of light + a springy size pop that settles into the new tier size
+      const prevT = this.prevTier.get(t.id);
+      this.prevTier.set(t.id, t.tier);
+      if (prevT !== undefined && t.tier > prevT) {
+        this.levelPop.set(t.id, 0);
+        this.shotFx.levelUp(wx, wz, t.tier);
+      }
+      let pop = 1;
+      const popT = this.levelPop.get(t.id);
+      if (popT !== undefined) {
+        const nt = popT + dt;
+        if (nt > 0.9) this.levelPop.delete(t.id);
+        else this.levelPop.set(t.id, nt);
+        pop = 1 + 0.2 * Math.exp(-5 * nt) * Math.sin(16 * nt);
+      }
+      const tierScale = (1 + t.tier * 0.06) * pop;
       const bright = 1 + t.tier * 0.1; // colors are baked; tiers only brighten a little
       this.activeTowerEnts.add(t.id);
 
@@ -918,6 +986,24 @@ export class EntitySyncController {
       // Muzzle glow orb removed (anchor kept for shot effects below)
       const anchor = TOWER_GLOW_ANCHORS[recipe];
 
+      // Remember where the barrel tip is right now (turret yaw as displayed, scaled by tier/pop),
+      // so projectiles spawning this frame can start at the muzzle instead of the tower centre.
+      if (anchor) {
+        this.tmpVec3.set(anchor[0], anchor[1], anchor[2]).applyQuaternion(this.tmpQuat).multiplyScalar(tierScale);
+        let mu = this.towerMuzzle.get(t.id);
+        if (!mu) {
+          mu = { x: 0, y: 0, z: 0, wx, wz, recoil: 0, recipe };
+          this.towerMuzzle.set(t.id, mu);
+        }
+        mu.x = tx + this.tmpVec3.x;
+        mu.y = ty + this.tmpVec3.y;
+        mu.z = tz + this.tmpVec3.z;
+        mu.wx = wx;
+        mu.wz = wz;
+        mu.recoil = t.recoil;
+        mu.recipe = recipe;
+      }
+
       // Shot effects: a fresh shot is a sharp rise of the recoil value. The muzzle is the glow
       // anchor (turret-local); frost has no barrel, so it fires toward its target instead.
       const prev = this.prevRecoil.get(t.id) ?? 0;
@@ -961,6 +1047,9 @@ export class EntitySyncController {
         this.towerHoldYaw.delete(id);
         this.towerIdleT.delete(id);
         this.prevRecoil.delete(id);
+        this.prevTier.delete(id);
+        this.levelPop.delete(id);
+        this.towerMuzzle.delete(id);
       }
     }
   }
