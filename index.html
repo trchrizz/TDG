@@ -414,6 +414,12 @@
         grid-template-columns: 1fr auto;
       }
 
+      /* Garrison row spans the arrow/next columns so the Range/Damage/Crit
+         rows below start at column 1 (4-column upgrade grid only). */
+      #floatpanel .fp-stat-wide {
+        grid-column: 2 / -1;
+      }
+
       .fp-stat-label {
         color: var(--text-secondary);
         font-weight: 600;

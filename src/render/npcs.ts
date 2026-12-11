@@ -229,20 +229,30 @@ function raiderNpcGeometry(c: THREE.Color): THREE.BufferGeometry {
   L.push(bake(xf(box(0.055, 0.18, 0.016), [0.045, 0.455, -0.095], 1, [0.28, -0.15, 0.12]), scarfCol, PART_CLOTH));
   L.push(bake(xf(box(0.042, 0.14, 0.014), [-0.015, 0.47, -0.098], 1, [0.22, 0.1, -0.08]), shade(scarfCol, 0.82), PART_CLOTH));
 
-  // --- PART_R_ARM (2) & PART_L_ARM (3): Arms, bracers, crossguards & twin blades ---
+  // --- PART_R_ARM (2) & PART_L_ARM (3): Arms, bracers, gloved hands & twin short swords ---
   for (const sx of [-1, 1]) {
     const part = sx > 0 ? PART_R_ARM : PART_L_ARM;
-    // Shoulder pad + upper arm
+
+    // Shoulder pad + upper arm (shoulder [sx*0.135, 0.495, 0] -> elbow [sx*0.163, 0.372, -0.031])
     L.push(bake(xf(sph(0.048, 6, 5), [sx * 0.135, 0.495, 0]), leather, part));
-    L.push(bake(xf(cyl(0.03, 0.034, 0.14, 6), [sx * 0.155, 0.43, 0.025], 1, [0.32, 0, -sx * 0.35]), cloth, part));
-    // Leather bracer
-    L.push(bake(xf(cyl(0.032, 0.03, 0.09, 6), [sx * 0.185, 0.37, 0.075], 1, [0.95, 0, -sx * 0.25]), LEATHER, part));
-    // Hilt + brass crossguard
-    L.push(bake(xf(cyl(0.014, 0.014, 0.075, 5), [sx * 0.195, 0.365, 0.105], 1, [-0.85, 0, -sx * 0.28]), LEATHER_DK, part));
-    L.push(bake(xf(box(0.055, 0.016, 0.022), [sx * 0.205, 0.39, 0.13], 1, [-0.85, 0, -sx * 0.28]), BRASS, part));
-    // Curved short blade + tapered tip
-    L.push(bake(xf(box(0.016, 0.22, 0.034), [sx * 0.228, 0.465, 0.205], 1, [-0.85, 0, -sx * 0.28]), IRON, part));
-    L.push(bake(xf(cone(0.022, 0.065, 4), [sx * 0.246, 0.545, 0.285], [0.5, 1, 1], [-0.85, 0, -sx * 0.28]), IRON_LT, part));
+    L.push(bake(xf(cyl(0.03, 0.034, 0.13, 6), [sx * 0.149, 0.434, -0.016], 1, [0.25, 0, sx * 0.22]), cloth, part));
+    L.push(bake(xf(sph(0.032, 6, 5), [sx * 0.163, 0.372, -0.031]), cloth, part));
+
+    // Forearm + leather bracer (elbow -> hand [sx*0.179, 0.425, 0.087])
+    L.push(bake(xf(cyl(0.032, 0.03, 0.13, 6), [sx * 0.171, 0.398, 0.028], 1, [1.15, 0, -sx * 0.12]), LEATHER, part));
+
+    // Gloved fist gripping the hilt
+    L.push(bake(xf(sph(0.033, 6, 5), [sx * 0.179, 0.425, 0.087], [1, 1, 1.15]), LEATHER_DK, part));
+
+    // Twin short swords: all parts collinear along rot [0.78, 0, -sx * 0.18], anchored inside the fist
+    const swRot: V3 = [0.78, 0, -sx * 0.18];
+    // Pommel + grip (centered in hand) + brass crossguard
+    L.push(bake(xf(sph(0.018, 5, 4), [sx * 0.171, 0.396, 0.058]), BRASS, part));
+    L.push(bake(xf(cyl(0.013, 0.013, 0.076, 5), [sx * 0.179, 0.425, 0.087], 1, swRot), LEATHER_DK, part));
+    L.push(bake(xf(box(0.056, 0.016, 0.022), [sx * 0.187, 0.454, 0.116], 1, swRot), BRASS, part));
+    // Solid blade + flush tapered tip
+    L.push(bake(xf(box(0.014, 0.215, 0.034), [sx * 0.207, 0.533, 0.194], 1, swRot), IRON, part));
+    L.push(bake(xf(cone(0.018, 0.065, 4), [sx * 0.231, 0.629, 0.289], [0.42, 1, 0.96], swRot), IRON_LT, part));
   }
 
   return mergeGeometries(L, false)!;

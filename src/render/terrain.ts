@@ -398,40 +398,123 @@ export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
     }
   }
 
-  // 4. stones + reeds along the stream banks
+  // 4. stones + wind-swaying reeds along the stream banks
   {
-    const parts: THREE.BufferGeometry[] = [];
+    const stoneParts: THREE.BufferGeometry[] = [];
     const stone = new THREE.Color(0x707a8a);
     const moss = new THREE.Color(0x56784a);
-    const reed = new THREE.Color(0x7a9a3c);
-    for (let z = h + 1.2; z < h + 26; z += 0.9 + rand() * 0.6) {
+    const cBark = new THREE.Color(0x694a30);
+    const cWoodEnd = new THREE.Color(0xb89668);
+    const cLogMoss = new THREE.Color(0x4e823c);
+    const reedPts: Array<[number, number, number]> = [];
+
+    for (let z = h + 1.0; z < h + 26; z += 0.75 + rand() * 0.5) {
       for (const side of [-1, 1]) {
         const half = 0.5 + 0.8 * sstep(h, h + 8, z);
-        const x = river.extX(z) + side * (half + 0.15 + rand() * 0.7);
+        const x = river.extX(z) + side * (half + 0.12 + rand() * 0.75);
         const y = heightAt(x, z);
-        if (rand() < 0.6) {
-          const s = new THREE.IcosahedronGeometry(0.1 + rand() * 0.14, 0);
-          s.scale(1.2, 0.7, 1.1);
+        if (rand() < 0.55) {
+          const s = new THREE.IcosahedronGeometry(0.1 + rand() * 0.15, 0);
+          s.scale(1.25, 0.68, 1.1);
           s.rotateY(rand() * TAU);
           s.translate(x, Math.max(y, EXT_WATER_Y - 0.03) + 0.03, z);
-          parts.push(colorizeGeometry(s, () => (rand() > 0.4 ? stone : moss), 0.1));
-        } else {
-          for (let k = 0; k < 4; k++) {
-            const hh = 0.3 + rand() * 0.25;
-            const r = new THREE.ConeGeometry(0.014, hh, 4);
-            r.translate(x + (rand() - 0.5) * 0.1, Math.max(y, EXT_WATER_Y) + hh / 2 - 0.02, z + (rand() - 0.5) * 0.1);
-            parts.push(colorizeGeometry(r, () => reed));
+          stoneParts.push(colorizeGeometry(s, () => (rand() > 0.4 ? stone : moss), 0.1));
+        } else if (rand() < 0.35) {
+          // Driftwood log resting across the water's edge or a weathered bank stump
+          const baseY = Math.max(y, EXT_WATER_Y - 0.02);
+          if (rand() < 0.72) {
+            const len = 0.55 + rand() * 0.35;
+            const rad = 0.05 + rand() * 0.022;
+            const yaw = (rand() - 0.5) * 1.1;
+            const trunk = new THREE.CylinderGeometry(rad * 0.85, rad, len, 6);
+            trunk.rotateZ(Math.PI / 2);
+            trunk.rotateY(yaw);
+            trunk.translate(x, baseY + rad * 0.65, z);
+            stoneParts.push(colorizeGeometry(trunk, () => cBark, 0.1));
+
+            for (const dir of [-1, 1]) {
+              const end = new THREE.CircleGeometry(rad * (dir > 0 ? 0.84 : 0.99), 6);
+              end.rotateY((dir * Math.PI) / 2 + yaw);
+              end.translate(
+                x + Math.cos(yaw) * dir * (len / 2 + 0.001),
+                baseY + rad * 0.65,
+                z - Math.sin(yaw) * dir * (len / 2 + 0.001)
+              );
+              stoneParts.push(colorizeGeometry(end, () => cWoodEnd, 0.06));
+            }
+
+            const patch = new THREE.IcosahedronGeometry(rad * 1.05, 0);
+            patch.scale((len * 0.28) / rad, 0.42, 0.92);
+            patch.rotateY(yaw);
+            patch.translate(x, baseY + rad * 1.25, z);
+            stoneParts.push(colorizeGeometry(patch, () => cLogMoss, 0.1));
+          } else {
+            const sh = 0.16 + rand() * 0.12;
+            const sr = 0.075 + rand() * 0.03;
+            const stump = new THREE.CylinderGeometry(sr * 0.88, sr * 1.15, sh, 6);
+            stump.translate(x, baseY + sh / 2 - 0.02, z);
+            stoneParts.push(colorizeGeometry(stump, () => cBark, 0.1));
+            const top = new THREE.CircleGeometry(sr * 0.87, 6);
+            top.rotateX(-Math.PI / 2);
+            top.translate(x, baseY + sh - 0.019, z);
+            stoneParts.push(colorizeGeometry(top, () => cWoodEnd, 0.06));
           }
+        } else {
+          reedPts.push([x, Math.max(y, EXT_WATER_Y - 0.02), z]);
         }
       }
     }
-    if (parts.length) {
+
+    if (stoneParts.length) {
       const m = new THREE.Mesh(
-        mergeGeometries(parts, false),
-        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide })
+        mergeGeometries(stoneParts, false),
+        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })
       );
       m.castShadow = false;
       group.add(m);
+    }
+
+    if (reedPts.length) {
+      const reedParts: THREE.BufferGeometry[] = [];
+      const reedCol = new THREE.Color(0x6d9138);
+      const reedTip = new THREE.Color(0x9ab856);
+      const cattailCol = new THREE.Color(0x5a3a22);
+      for (let k = 0; k < 6; k++) {
+        const ang = (k / 6) * TAU + k * 0.5;
+        const hh = 0.34 + (k % 3) * 0.11;
+        const ox = Math.cos(ang) * 0.04;
+        const oz = Math.sin(ang) * 0.04;
+        const blade = new THREE.ConeGeometry(0.016, hh, 4);
+        blade.translate(0, hh / 2, 0);
+        blade.rotateZ(0.12 + (k % 2) * 0.08);
+        blade.rotateY(ang);
+        blade.translate(ox, 0, oz);
+        reedParts.push(
+          colorizeGeometry(blade, (_x, vy) => reedCol.clone().lerp(reedTip, Math.min(1, vy / hh)), 0.06)
+        );
+        if (k % 3 === 0) {
+          const head = new THREE.CylinderGeometry(0.017, 0.017, 0.08, 5);
+          head.translate(ox + Math.cos(ang) * 0.04, hh * 0.82, oz + Math.sin(ang) * 0.04);
+          reedParts.push(colorizeGeometry(head, () => cattailCol, 0.05));
+        }
+      }
+      const reedSw = new SwayInstances(
+        mergeGeometries(reedParts, false)!,
+        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }),
+        reedPts.length,
+        0.16,
+        2
+      );
+      const rTint = new THREE.Color();
+      for (const [rx, ry, rz] of reedPts) {
+        const k = 0.9 + rand() * 0.25;
+        rTint.setRGB(k, k, k * 0.95);
+        reedSw.add(rx, ry, rz, rand() * TAU, 0.85 + rand() * 0.45, rTint);
+      }
+      reedSw.finalize();
+      reedSw.mesh.castShadow = false;
+      group.add(reedSw.mesh);
+      sways.push(reedSw);
     }
   }
 
@@ -451,46 +534,161 @@ export function buildBackdrop(map: MapDef, river: RiverBuildResult): Backdrop {
 }
 
 // ---------------------------------------------------------------------------
-// Ground detail: grass tufts + wild flowers (board and a ring around it)
+// Ground detail: lush grass clumps, bushes, ferns & wild flowers
 // ---------------------------------------------------------------------------
 
 function tuftGeometry(): THREE.BufferGeometry {
   const pos: number[] = [];
   const nor: number[] = [];
   const col: number[] = [];
-  const blades = 5;
-  const push = (x: number, y: number, z: number, shade: number) => {
+  const blades = 9;
+
+  const push = (
+    x: number, y: number, z: number,
+    nx: number, ny: number, nz: number,
+    shade: number
+  ) => {
     pos.push(x, y, z);
-    nor.push(0, 1, 0);
+    nor.push(nx, ny, nz);
     col.push(shade, shade, shade);
   };
+
   for (let b = 0; b < blades; b++) {
-    const ang = (b / blades) * TAU + b * 0.7;
+    const ang = (b / blades) * TAU + (b % 3) * 0.42;
     const ca = Math.cos(ang), sa = Math.sin(ang);
-    const r = 0.015 + (b % 2) * 0.012;
-    const ox = Math.cos(ang * 2.1) * r, oz = Math.sin(ang * 2.1) * r;
-    const hgt = 0.1 + (b % 3) * 0.04;
-    const wd = 0.02;
-    const lean = 0.035;
-    // blade profile in its own plane (x along width, y up), rotated by `ang`
+    const ring = b < 4 ? 0.012 : 0.032;
+    const ox = ca * ring, oz = sa * ring;
+
+    // Mix shorter full blades with a few taller seed-grass blades
+    const tall = b === 1 || b === 5;
+    const hgt = tall ? 0.23 + (b % 2) * 0.05 : 0.13 + (b % 3) * 0.035;
+    const wd = tall ? 0.022 : 0.028;
+    const lean = tall ? 0.055 : 0.042;
+
+    // Outward-tilted normal so directional sunlight models each blade distinctly
+    const nx = ca * 0.45, ny = 0.89, nz = -sa * 0.45;
+
     const v = (lx: number, ly: number, shade: number) => {
-      const lz = ly * ly * lean * 6;
-      push(ox + lx * ca + lz * sa, ly, oz - lx * sa + lz * ca, shade);
+      const t = ly / hgt;
+      const lz = t * t * lean;
+      push(ox + lx * ca + lz * sa, ly, oz - lx * sa + lz * ca, nx, ny, nz, shade);
     };
-    const bl: [number, number, number] = [-wd, 0, 0.5];
-    const br: [number, number, number] = [wd, 0, 0.5];
-    const ml: [number, number, number] = [-wd * 0.6, hgt * 0.55, 0.8];
-    const mr: [number, number, number] = [wd * 0.6, hgt * 0.55, 0.8];
-    const tip: [number, number, number] = [0, hgt, 1];
+
+    const bl: [number, number, number] = [-wd, 0, 0.38];
+    const br: [number, number, number] = [wd, 0, 0.38];
+    const ml: [number, number, number] = [-wd * 0.62, hgt * 0.55, 0.82];
+    const mr: [number, number, number] = [wd * 0.62, hgt * 0.55, 0.82];
+    const tip: [number, number, number] = [0, hgt, 1.12];
+
     for (const tri of [[bl, br, ml], [br, mr, ml], [ml, mr, tip]]) {
       for (const p of tri) v(p[0], p[1], p[2]);
     }
   }
+
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
   g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
   return g;
+}
+
+// Multi-lobe low-poly leafy shrub with dark interior AO, sunlit crown & optional berries
+function bushGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const leafDark = new THREE.Color(0x2d5e32);
+  const leafMid = new THREE.Color(0x46853c);
+  const leafTop = new THREE.Color(0x74b349);
+  const wood = new THREE.Color(0x543a24);
+  const berry = new THREE.Color(0xe84855);
+  const tmp = new THREE.Color();
+
+  // Short woody base stems
+  for (let s = 0; s < 3; s++) {
+    const a = (s / 3) * TAU + 0.4;
+    const stem = new THREE.CylinderGeometry(0.016, 0.024, 0.14, 5);
+    stem.rotateZ(0.22);
+    stem.rotateY(a);
+    stem.translate(Math.cos(a) * 0.03, 0.06, Math.sin(a) * 0.03);
+    parts.push(colorizeGeometry(stem, () => wood, 0.08));
+  }
+
+  // Overlapping sculpted foliage puffs
+  const lobes: Array<[number, number, number, number, number]> = [
+    [0, 0.21, 0, 0.22, 0.88],
+    [-0.14, 0.15, 0.08, 0.16, 0.82],
+    [0.15, 0.16, 0.06, 0.165, 0.84],
+    [0.02, 0.15, -0.14, 0.155, 0.8],
+    [-0.08, 0.24, -0.06, 0.14, 0.9],
+    [0.09, 0.23, 0.09, 0.135, 0.9],
+  ];
+
+  for (let i = 0; i < lobes.length; i++) {
+    const [lx, ly, lz, r, sy] = lobes[i];
+    const puff = new THREE.IcosahedronGeometry(r, 1);
+    puff.scale(1.08, sy, 1.04);
+    puff.rotateY(i * 1.1);
+    puff.translate(lx, ly, lz);
+    parts.push(
+      colorizeGeometry(
+        puff,
+        (vx, vy, vz) => {
+          const hNorm = Math.min(1, Math.max(0, (vy - 0.04) / 0.34));
+          const radial = Math.min(1, Math.hypot(vx, vz) / 0.3);
+          tmp.copy(leafDark).lerp(leafMid, sstep(0.05, 0.55, hNorm));
+          tmp.lerp(leafTop, sstep(0.5, 0.95, hNorm) * 0.85);
+          tmp.multiplyScalar(0.82 + radial * 0.24);
+          return tmp;
+        },
+        0.09
+      )
+    );
+  }
+
+  // Tiny wild berry clusters peeking out of outer leaves
+  const berrySpots: Array<[number, number, number]> = [
+    [-0.19, 0.21, 0.14],
+    [0.18, 0.22, 0.12],
+    [0.04, 0.31, 0.14],
+    [-0.06, 0.23, -0.19],
+  ];
+  for (const [bx, by, bz] of berrySpots) {
+    const b = new THREE.IcosahedronGeometry(0.022, 0);
+    b.translate(bx, by, bz);
+    parts.push(colorizeGeometry(b, () => berry, 0.06));
+  }
+
+  return mergeGeometries(parts, false)!;
+}
+
+// Low fanning fern rosette for road edges, damp hollows & bush undergrowth
+function fernGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const baseCol = new THREE.Color(0x2f6938);
+  const tipCol = new THREE.Color(0x6eb049);
+  const fronds = 7;
+
+  for (let i = 0; i < fronds; i++) {
+    const ang = (i / fronds) * TAU + (i % 2) * 0.25;
+    const len = 0.2 + (i % 3) * 0.035;
+    const frond = new THREE.ConeGeometry(0.045, len, 4);
+    frond.scale(1.3, 1, 0.22);
+    frond.translate(0, len * 0.5, 0);
+    frond.rotateX(0.95 + (i % 2) * 0.18);
+    frond.rotateY(ang);
+    frond.translate(Math.sin(ang) * 0.02, 0.01, Math.cos(ang) * 0.02);
+    parts.push(
+      colorizeGeometry(
+        frond,
+        (vx, _vy, vz) => {
+          const t = Math.min(1, Math.hypot(vx, vz) / (len * 0.9));
+          return baseCol.clone().lerp(tipCol, t);
+        },
+        0.06
+      )
+    );
+  }
+
+  return mergeGeometries(parts, false)!;
 }
 
 export function buildGroundDetail(
@@ -505,108 +703,245 @@ export function buildGroundDetail(
     let s = 7777;
     return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
   })();
-  const inRiverCorridor = (x: number, z: number) => z > h - 1.2 && Math.abs(x - river.extX(z)) < 2.2;
 
-  // ---- tufts
+  const inRiverCorridor = (x: number, z: number) => z > h - 1.2 && Math.abs(x - river.extX(z)) < 2.3;
+  const onRuin = (x: number, z: number, pad = 0.65) =>
+    sites.some((st) => Math.hypot(x - st.x, z - st.z) < st.r * pad);
+  const boardDist = (x: number, z: number) => {
+    const dx = x < 0 ? -x : x > w ? x - w : 0;
+    const dz = z < 0 ? -z : z > h ? z - h : 0;
+    return Math.hypot(dx, dz);
+  };
+
+  // ---- 1. Grass tufts (clumped organically via fbm noise)
   const pts: Array<[number, number]> = [];
   for (let row = 0; row < h; row++) {
     for (let col = 0; col < w; col++) {
       const t = map.tiles[row * w + col];
       if (t === 0) {
-        const n = 6 + Math.floor(rand() * 4);
-        for (let i = 0; i < n; i++) pts.push([col + 0.08 + rand() * 0.84, row + 0.08 + rand() * 0.84]);
+        // Organic patchiness: lush dense patches + lighter trimmed patches
+        const lush = fbm(col * 0.45, row * 0.45, 31, 2);
+        const n = 7 + Math.floor(lush * 7);
+        for (let i = 0; i < n; i++) {
+          pts.push([col + 0.06 + rand() * 0.88, row + 0.06 + rand() * 0.88]);
+        }
       } else if (t === 1) {
-        // grass fringe leaning into the road from the neighbouring meadow
+        // Grass fringe leaning into the road from neighbouring meadow tiles
         const nb: Array<[number, number, number, number]> = [
-          [-1, 0, 0.02, 0.5], [1, 0, 0.98, 0.5], [0, -1, 0.5, 0.02], [0, 1, 0.5, 0.98],
+          [-1, 0, 0.03, 0.5], [1, 0, 0.97, 0.5], [0, -1, 0.5, 0.03], [0, 1, 0.5, 0.97],
         ];
         for (const [dc, dr, ex, ez] of nb) {
           const nc = col + dc, nr = row + dr;
           if (nc < 0 || nr < 0 || nc >= w || nr >= h) continue;
           if (map.tiles[nr * w + nc] !== 0) continue;
-          for (let i = 0; i < 2; i++) {
-            pts.push([col + ex + (dc === 0 ? (rand() - 0.5) * 0.8 : 0), row + ez + (dr === 0 ? (rand() - 0.5) * 0.8 : 0)]);
+          for (let i = 0; i < 3; i++) {
+            pts.push([
+              col + ex + (dc === 0 ? (rand() - 0.5) * 0.85 : 0),
+              row + ez + (dr === 0 ? (rand() - 0.5) * 0.85 : 0),
+            ]);
           }
         }
       }
     }
   }
-  for (let a = 0; a < 2600; a++) {
-    const x = -9 + rand() * (w + 18);
-    const z = -9 + rand() * (h + 18);
+
+  for (let a = 0; a < 3600; a++) {
+    const x = -11 + rand() * (w + 22);
+    const z = -11 + rand() * (h + 22);
     if (x >= 0 && x <= w && z >= 0 && z <= h) continue;
-    const dx = x < 0 ? -x : x > w ? x - w : 0;
-    const dz = z < 0 ? -z : z > h ? z - h : 0;
-    const d = Math.hypot(dx, dz);
-    if ((x < 0 || z < 0) && d < 6.5) continue; // inside the massifs
-    if (inRiverCorridor(x, z)) continue;
-    if (sites.some((st) => Math.hypot(x - st.x, z - st.z) < st.r * 0.6)) continue; // keep the paving clear
-    if (rand() > 1 - d / 12) pts.push([x, z]);
+    const d = boardDist(x, z);
+    if ((x < 0 || z < 0) && d < 6.5) continue;
+    if (inRiverCorridor(x, z) || onRuin(x, z, 0.6)) continue;
+    const patch = fbm(x * 0.35, z * 0.35, 41, 2);
+    if (rand() < (1 - d / 14) * (0.45 + patch * 0.75)) pts.push([x, z]);
   }
-  const maxTufts = 4200;
+
+  const maxTufts = 6400;
   const count = Math.min(maxTufts, pts.length);
   const tuft = new SwayInstances(
     tuftGeometry(),
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide }),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, side: THREE.DoubleSide }),
     Math.max(1, count),
-    0.3, // lean amount in the wind
-    3 // update every 3rd tuft per frame: grass moves slowly, this is plenty
+    0.26,
+    3
   );
   const tint = new THREE.Color();
   for (let i = 0; i < count; i++) {
     const [x, z] = pts[i];
-    grassColorAt(x, z, tint).multiplyScalar(1.1 + rand() * 0.35);
-    tuft.add(x, heightAt(x, z) - 0.005, z, rand() * TAU, 0.8 + rand() * 0.7, tint);
+    grassColorAt(x, z, tint).multiplyScalar(1.05 + rand() * 0.35);
+    const onBoard = x >= 0 && x <= w && z >= 0 && z <= h;
+    const sc = onBoard ? 0.78 + rand() * 0.52 : 0.9 + rand() * 0.75;
+    tuft.add(x, heightAt(x, z) - 0.006, z, rand() * TAU, sc, tint);
   }
   tuft.finalize();
   tuft.mesh.castShadow = false;
   tuft.mesh.receiveShadow = true;
   group.add(tuft.mesh);
 
-  // ---- wild flowers (one merged mesh)
-  const petals = [0xf8f4ea, 0xffd84a, 0xf0709a, 0xa77be6, 0xff9a3c].map((c) => new THREE.Color(c));
-  const stemCol = new THREE.Color(0x4f8a3c);
-  const flowers: THREE.BufferGeometry[] = [];
-  const addCluster = (cx: number, cz: number) => {
-    const petal = petals[Math.floor(rand() * petals.length)];
-    const n = 3 + Math.floor(rand() * 4);
-    for (let i = 0; i < n; i++) {
-      const x = cx + (rand() - 0.5) * 0.5;
-      const z = cz + (rand() - 0.5) * 0.5;
-      const y = heightAt(x, z);
-      const stemH = 0.06 + rand() * 0.05;
-      const stem = new THREE.BoxGeometry(0.008, stemH, 0.008);
-      stem.translate(x, y + stemH / 2, z);
-      flowers.push(colorizeGeometry(stem, () => stemCol));
-      const head = new THREE.IcosahedronGeometry(0.026 + rand() * 0.01, 0);
-      head.scale(1, 0.55, 1);
-      head.translate(x, y + stemH + 0.008, z);
-      flowers.push(colorizeGeometry(head, () => petal, 0.08));
-    }
+  // ---- 2. Lush bushes & shrubs (framing board borders, meadow & riverbanks)
+  const bushPts: Array<[number, number, number]> = [];
+  const bushCells = new Set<number>();
+  const tryAddBush = (x: number, z: number, scale: number) => {
+    if (inRiverCorridor(x, z) || onRuin(x, z, 0.9)) return;
+    const y = heightAt(x, z);
+    if (y < -0.02 || y > 3.2) return;
+    const key = Math.floor(x * 1.4) * 10007 + Math.floor(z * 1.4);
+    if (bushCells.has(key)) return;
+    bushCells.add(key);
+    bushPts.push([x, z, scale]);
   };
-  let boardClusters = 0;
-  for (let a = 0; a < 400 && boardClusters < 42; a++) {
+
+  // Ring framing the outer edge of the board (keeps all playable tiles 100% clear)
+  for (let a = 0; a < 220; a++) {
+    const side = Math.floor(rand() * 4);
+    const pad = 0.45 + rand() * 1.1;
+    let x = 0, z = 0;
+    if (side === 0) { x = -pad + rand() * (w + pad * 2); z = -pad; }
+    else if (side === 1) { x = -pad + rand() * (w + pad * 2); z = h + pad; }
+    else if (side === 2) { x = -pad; z = rand() * h; }
+    else { x = w + pad; z = rand() * h; }
+    if ((x < 0 || z < 0) && boardDist(x, z) > 5.5) continue;
+    const clump = fbm(x * 0.28, z * 0.28, 53, 2);
+    if (rand() < 0.35 + clump * 0.65) {
+      tryAddBush(x, z, 0.72 + rand() * 0.55);
+    }
+  }
+
+  // Wider meadow & hillside shrub clusters
+  for (let a = 0; a < 650 && bushPts.length < 180; a++) {
+    const x = -14 + rand() * (w + 28);
+    const z = -14 + rand() * (h + 28);
+    if (x >= -0.35 && x <= w + 0.35 && z >= -0.35 && z <= h + 0.35) continue;
+    const d = boardDist(x, z);
+    if ((x < 0 || z < 0) && d > 7.5) continue;
+    const clump = fbm(x * 0.22, z * 0.22, 61, 3);
+    if (clump < 0.48) continue;
+    tryAddBush(x, z, 0.8 + rand() * 0.75);
+  }
+
+  const bushes = new SwayInstances(
+    bushGeometry(),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, flatShading: true }),
+    Math.max(1, bushPts.length),
+    0.055,
+    4
+  );
+  for (const [bx, bz, sc] of bushPts) {
+    grassColorAt(bx, bz, tint);
+    // Blend natural grass hue with rich shrub green so bushes match the terrain
+    tint.lerp(new THREE.Color(0xffffff), 0.55).multiplyScalar(0.95 + rand() * 0.22);
+    bushes.add(bx, heightAt(bx, bz) - 0.02, bz, rand() * TAU, sc, tint);
+  }
+  bushes.finalize();
+  bushes.mesh.castShadow = true;
+  bushes.mesh.receiveShadow = true;
+  group.add(bushes.mesh);
+
+  // ---- 3. Low ferns along road edges, corners & around bushes
+  const fernPts: Array<[number, number, number]> = [];
+  for (const [bx, bz, sc] of bushPts) {
+    if (rand() < 0.65) {
+      const ang = rand() * TAU;
+      const dist = 0.28 * sc + rand() * 0.22;
+      const fx = bx + Math.cos(ang) * dist;
+      const fz = bz + Math.sin(ang) * dist;
+      if (fx < 0 || fx > w || fz < 0 || fz > h) {
+        fernPts.push([fx, fz, 0.75 + rand() * 0.45]);
+      }
+    }
+  }
+  for (let a = 0; a < 160 && fernPts.length < 190; a++) {
     const col = Math.floor(rand() * w), row = Math.floor(rand() * h);
     if (map.tiles[row * w + col] !== 0) continue;
-    addCluster(col + 0.15 + rand() * 0.7, row + 0.15 + rand() * 0.7);
+    // Only tuck small ferns into tile corners so tower placement stays uncluttered
+    const cx = col + (rand() < 0.5 ? 0.12 : 0.88);
+    const cz = row + (rand() < 0.5 ? 0.12 : 0.88);
+    fernPts.push([cx, cz, 0.52 + rand() * 0.24]);
+  }
+
+  const ferns = new SwayInstances(
+    fernGeometry(),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, side: THREE.DoubleSide }),
+    Math.max(1, fernPts.length),
+    0.12,
+    3
+  );
+  for (const [fx, fz, sc] of fernPts) {
+    grassColorAt(fx, fz, tint).lerp(new THREE.Color(0xffffff), 0.5);
+    ferns.add(fx, heightAt(fx, fz) - 0.005, fz, rand() * TAU, sc, tint);
+  }
+  ferns.finalize();
+  ferns.mesh.castShadow = false;
+  ferns.mesh.receiveShadow = true;
+  group.add(ferns.mesh);
+
+  // ---- 4. Multi-petal wild flowers (one merged mesh)
+  const petals = [0xf8f4ea, 0xffd84a, 0xf0709a, 0xa77be6, 0xff9a3c].map((c) => new THREE.Color(c));
+  const stemCol = new THREE.Color(0x478236);
+  const centerCol = new THREE.Color(0xffb82e);
+  const flowers: THREE.BufferGeometry[] = [];
+
+  const addCluster = (cx: number, cz: number) => {
+    const petal = petals[Math.floor(rand() * petals.length)];
+    const n = 4 + Math.floor(rand() * 4);
+    for (let i = 0; i < n; i++) {
+      const x = cx + (rand() - 0.5) * 0.55;
+      const z = cz + (rand() - 0.5) * 0.55;
+      const y = heightAt(x, z);
+      const stemH = 0.08 + rand() * 0.07;
+
+      const stem = new THREE.BoxGeometry(0.009, stemH, 0.009);
+      stem.translate(x, y + stemH / 2, z);
+      flowers.push(colorizeGeometry(stem, () => stemCol));
+
+      // 5 small petals around a golden flower center
+      const yaw = rand() * TAU;
+      for (let p = 0; p < 5; p++) {
+        const pa = yaw + (p / 5) * TAU;
+        const pet = new THREE.BoxGeometry(0.018, 0.006, 0.026);
+        pet.rotateX(0.25);
+        pet.rotateY(pa);
+        pet.translate(x + Math.sin(pa) * 0.018, y + stemH + 0.004, z + Math.cos(pa) * 0.018);
+        flowers.push(colorizeGeometry(pet, () => petal, 0.07));
+      }
+      const core = new THREE.IcosahedronGeometry(0.012, 0);
+      core.translate(x, y + stemH + 0.008, z);
+      flowers.push(colorizeGeometry(core, () => centerCol));
+    }
+  };
+
+  let boardClusters = 0;
+  for (let a = 0; a < 450 && boardClusters < 55; a++) {
+    const col = Math.floor(rand() * w), row = Math.floor(rand() * h);
+    if (map.tiles[row * w + col] !== 0) continue;
+    addCluster(col + 0.14 + rand() * 0.72, row + 0.14 + rand() * 0.72);
     boardClusters++;
   }
   let outClusters = 0;
-  for (let a = 0; a < 400 && outClusters < 30; a++) {
+  for (let a = 0; a < 450 && outClusters < 45; a++) {
     const east = rand() < 0.5;
-    const px = east ? w + 0.8 + rand() * 8 : rand() * w;
-    const pz = east ? rand() * (h + 8) : h + 0.8 + rand() * 8;
-    if (inRiverCorridor(px, pz)) continue;
+    const px = east ? w + 0.6 + rand() * 9 : rand() * w;
+    const pz = east ? rand() * (h + 9) : h + 0.6 + rand() * 9;
+    if (inRiverCorridor(px, pz) || onRuin(px, pz, 0.7)) continue;
     addCluster(px, pz);
     outClusters++;
   }
+
   if (flowers.length) {
     const fm = new THREE.Mesh(
       mergeGeometries(flowers, false),
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 })
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78 })
     );
     fm.castShadow = false;
     group.add(fm);
   }
-  return { group, update: () => tuft.update() };
+
+  return {
+    group,
+    update: () => {
+      tuft.update();
+      bushes.update();
+      ferns.update();
+    },
+  };
 }

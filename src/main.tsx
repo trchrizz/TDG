@@ -295,6 +295,11 @@ async function init() {
     }
     const up = def.upgradeTiers[b.tier];
     const refund = Math.floor(b.totalInvested * (ctx.betweenWaves ? 1.0 : 0.7));
+    // Garrison stats for the float panel — same rows as the tower panel.
+    // Range + crit are def-based (next = current); damage scales with the
+    // building's tier damageMultiplier, so nextDamage comes from tier+1.
+    const stats = npcStats(b.defId, b.tier);
+    const nextStats = up ? npcStats(b.defId, b.tier + 1) : null;
     useUI.getState().setSelectedBuilding({
       defId: b.defId,
       tier: b.tier,
@@ -302,11 +307,16 @@ async function init() {
       npcMax: buildingStats(b.defId, b.tier).garrisonSize,
       nextCost: up ? up.cost : null,
       refund,
+      range: stats.attackRange,
+      damage: stats.damage,
+      nextDamage: nextStats ? nextStats.damage : null,
+      critChance: stats.critChance,
+      critBoost: stats.critBoost,
     });
     // Keep the float panel pinned to the building tile (leash ring for
     // outposts, no ring for guard posts).
     if (selectedBuildingTile) {
-      const leash = npcStats(b.defId, b.tier).leashRange;
+      const leash = stats.leashRange;
       game.setSelectedTile(selectedBuildingTile.col, selectedBuildingTile.row, leash, leash <= 0);
     }
   }

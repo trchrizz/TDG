@@ -1,0 +1,71 @@
+Viel spannender wird ein Element-System, wenn nicht die Monster das Element sind, sondern die Welt selbst: Jede Map verändert die Physik, das Terrain und die Interaktion mit deinen bestehenden Türmen, NPCs und dem Fluss. Alle Türme und Monster funktionieren überall – aber jede Map belohnt völlig andere Positionierungen und Kombos.1. Gameplay: Die Welt spielt mit (statt Schere-Stein-Papier)Statt Element-Immunitäten bekommt jede der 8 Maps eine Umwelt-Mechanik und nutzt Element-Reaktionen mit deinen bestehenden Systemen (river.ts, Brücken, guardPost, outpost, cannon, sniper, bomber, frost):ElementVisuelle Welt (nicht nur Farbe!)Spannende Spielmechanik (interagiert mit deinen Türmen & NPCs)Default (Wiese)Sanfte Hügel, Kiefern/Eichen, Büsche, klarer Bach, HolzbrückenKlassisches TD ohne Umwelt-Modifikator (Referenz-Map).Feuer (Vulkan)Zerklüftete Basalt-Klippen, verkohlte Baumstümpfe, glühende Lava statt Fluss, FunkenflugÜberhitzung & Thermik: Türme direkt an der Lava bekommen +Brand-Schaden (HitElement.BURN), überhitzen aber bei Dauerfeuer kurz. Bomben (bomber) lösen auf Lava-Brücken kleine Eruptionen aus.Wasser (Gezeiten)Tiefes Flusstal, Schilf, Seerosen, Nebelschwaden, SteinbrückenEbbe & Flut: Zwischen den Wellen steigt der Wasserpegel. Überflutete Straßen-Abschnitte verlangsamen Gegner stark, aber deine guardNpc-Soldaten können dort nicht blocken.Erde (Canyon)Steile Tafelberge, Kristalladern, Geröll, massive SteinbögenZerstörbare Felsen & Engpässe: Auf der Map liegen abbaubare Kristall-/Felsbrocken. Schießen Türme sie frei, entstehen neue High-Ground-Bauplätze – oder ein Einsturz blockiert kurz den Weg.Wind (Sturmklippen)Schwebende Felsbrocken am Horizont, schief gewachsene Birken, starker Gras-/WolkenzugWechselnde Windrichtung: Ein Windpfeil dreht sich jede Welle. Rückenwind gibt sniper & cannon +40 % Reichweite & Tempo; Gegenwind bremst Projektile ab, drückt aber leichte Gegner zurück.Blitz (Gewitter)Dunkle Schieferfelsen, verbrannte Heide, Kupfer-Monolithen, WetterleuchtenKetten-Induktion: Metallische Türme (cannon, sniper) und gepanzerte guardNpcs laden sich durch Schüsse/Treffer auf. Stehen zwei Türme nah beieinander, springt regelmäßig ein Kettenblitz dazwischen über.Eis (Gletscher)Schneebedeckte Nadelwälder, Eiszapfen, zugefrorener Fluss, PolarlichtRutsch-Physik & Eisbrücken: Getroffene Gegner schlittern bei Explosionen (bomber) weiter zurück. Der Fluss ist teils zugefroren und bildet Abkürzungen für Gegner, bis ein bomber das Eis aufsprengt.Licht (Sonnenzitadelle)Weiße Marmor-Ruinen, goldene Wiesen, strahlender Himmel, klare KristallbächeWandernde Sonnenstrahlen: Lichtkegel ziehen langsam über die Map. Türme im Licht haben erhöhte Krit-Chance (DamageType.CRIT), NPCs regenerieren HP; im Schatten sind Gegner schneller.Dunkelheit (Nachtmoor)Mondnacht, violett-schwarzes Moor, leuchtende Pilze, Geister-NebelSichtweite & Laternen: Dunkelheit begrenzt die Turm-Reichweite außerhalb von Lichtquellen. Dein Shrine und die Laternen deiner Guard Posts/Outposts leuchten Bereiche aus – Späher-Platzierung wird entscheidend.Bonus-System: Element-Reaktionen (funktioniert auf allen Maps)Frost + Bomber (Eis + Explosion): Shatter – sprengt Rüstung ab (Bonusschaden).Frost + Feuer/Lava: Dampf-Wolke – erzeugt kurzzeitig Nebel, der alle Gegner im Radius verlangsamt.Blitz + Wasser (Flussnähe): Stromschlag – elektrifiziert das gesamte Flusssegment inklusive Brücke.2. Architektur: 8 komplett unterschiedliche Visuals ohne Code-DuplikateIn deinem Projekt baut buildScene(map) in game.ts die komplette 3D-Welt aus map (MapDef) auf – und loadMap() räumt sie beim Map-Wechsel bereits sauber ab. Du musst terrain.ts und river.ts also nicht 8-mal kopieren, sondern steuerst sie über ein zentrales BiomeTheme-Objekt pro Element.   Schritt 1: MapDef um element erweitern (src/data/types.ts)TypeScriptexport type ElementId =
+  | "default"
+  | "fire"
+  | "water"
+  | "earth"
+  | "wind"
+  | "lightning"
+  | "ice"
+  | "light"
+  | "darkness";
+
+export interface MapDef {
+  // ... bestehende Felder (id, width, height, tiles, river, ...)
+  element?: ElementId;
+}
+Schritt 2: Zentrales BIOME_THEMES (src/render/biomes.ts)Damit sich die Maps wirklich komplett unterschiedlich anfühlen (nicht nur „grün“ vs. „rot“), steuert das Theme vier Ebenen gleichzeitig:TypeScriptexport interface BiomeTheme {
+  id: ElementId;
+  // 1. Himmel, Nebel & Beleuchtung
+  skyHorizon: number;
+  skyZenith: number;
+  sunColor: number;
+  sunIntensity: number;
+  ambientIntensity: number;
+  cloudTint: number;
+
+  // 2. Terrain-Form & Boden-Palette (für terrain.ts)
+  terrain: {
+    groundDark: number;
+    groundMid: number;
+    groundLight: number;
+    groundDry: number;
+    rock: number;
+    peakCap: number;       // Schnee, Asche, Kristall oder Goldspitzen
+    hillScale: number;     // z. B. 0.4 für flache Eis-/Salzebene, 1.8 für schroffe Vulkane
+    ridgeSharpness: number;// 0 = sanfte Hügel, 1 = scharfe Grate/Canyons
+  };
+
+  // 3. Fluss-Shader & Brücken-Stil (für river.ts)
+  river: {
+    deep: number;
+    shallow: number;
+    foam: number;
+    flowSpeed: number;
+    emissive: number;      // 0 für Wasser, > 0 für glühende Lava / Licht- / Schattenstrom
+    emissiveIntensity: number;
+    roughness: number;     // 0.12 für Wasser, 0.35 für Eis, 0.75 für zähe Lava
+    bridgeStyle: "wood" | "stone" | "basalt" | "ice";
+  };
+
+  // 4. Vegetation & Props (steuert, WAS in terrain.ts spawnt!)
+  flora: {
+    treeStyle: "mixed" | "charred" | "snowPine" | "crystal" | "deadWillow" | "cypress";
+    treeDensity: number;   // 0..1 (Vulkan/Eis hat weniger Bäume, Wald/Wasser mehr)
+    grassDensity: number;  // 0 auf Vulkan/Eis, 1 auf Wiese/Wind
+    hasFlowers: boolean;
+    propStyle: "bushes" | "lavaRocks" | "iceSpikes" | "crystals" | "mushrooms" | "ruinPillars";
+  };
+}
+3. So greifen deine bestehenden Dateien auf das Theme zuA. game.ts (Himmel, Nebel & Licht pro Map anpassen)In game.ts sind SKY_HORIZON und makeLights() aktuell fest verdrahtet. In start() und loadMap() liest du das Theme aus ctx.map.element:   TypeScriptconst theme = BIOME_THEMES[map.element ?? "default"];
+this.bg.setHex(theme.skyHorizon);
+this.threeScene.background = this.bg;
+this.threeScene.fog = makeFog(this.bg);
+// makeLights(map.width / 2, map.height / 2, theme) setzt Sonnenfarbe & -intensität
+B. river.ts (Lava, Eis, Sumpf oder Kristallwasser)In buildRiverAndBridges(map) ersetzt du die festen Farben (cWaterDeep, cWaterShallow, cFoam) und die Flussgeschwindigkeit durch theme.river:   Feuer-Map: deep: 0x991b1b, shallow: 0xf97316, foam: 0xfef08a, emissive: 0xff4500, emissiveIntensity: 1.4, flowSpeed: 0.35 – im Fragment-Shader von createWaterMaterial() nutzt du foam als glühende Lavakruste.   Eis-Map: deep: 0x38bdf8, shallow: 0xbae6fd, foam: 0xffffff, flowSpeed: 0.0 (gefrorenes Eis mit Rissen statt Wellen).Dunkelheit-Map: deep: 0x1e1b4b, shallow: 0x4c1d95, foam: 0xc084fc, emissive: 0x6b21a8, emissiveIntensity: 0.6.Brücken (makeBridgeGeometry): Je nach theme.river.bridgeStyle färbst du die Planken entweder als Holz (0x8b5a2b), dunklen Basalt (0x27272a), weißen Marmor (0xe2e8f0) oder Eisblöcke (0x7dd3fc).   C. terrain.ts (Komplett andere Silhouetten & Props statt nur anderer Farben)Damit die 8 Maps sofort auf den ersten Blick erkennbar sind, variierst du in terrain.ts drei Dinge anhand von theme:   Höhenprofil (makeHeightFn): Multipliziere hills und ridged mit theme.terrain.hillScale und theme.terrain.ridgeSharpness. Dadurch hat Feuer spitze Vulkankegel, Erde schroffe Canyons, Wasser ein tiefes Flusstal und Eis/Wind weite, offene Ebenen.   Vegetation austauschen (buildGroundDetail):Bei grassDensity === 0 (Feuer, Eis, Erde) überspringst du Grasbüschel und Blumen komplett.   Statt bushGeometry() instanzierst du je nach theme.flora.propStyle eine andere Prozedural-Geometrie in SwayInstances (oder statisch für Steine/Kristalle):"lavaRocks" -> dunkle Basaltbrocken mit glühenden Rissen"iceSpikes" -> schräge, leicht transparente Eiskristalle"crystals" -> leuchtende Sechskant-Kristallcluster (Erde / Blitz)"mushrooms" -> biolumineszente Pilzgruppen (Dunkelheit / Wasser)"ruinPillars" -> gebrochene weiße Marmorsäulen (Licht)Bäume (mountains.ts / terrain.ts): Bei treeStyle === "charred" (Feuer) baust du nur dunkle, blattlose Stämme mit glühender Glut-Spitze; bei "snowPine" (Eis) Fichten mit weißen Schneehauben; bei "crystal" (Licht/Blitz) schwebende Kristall-Monolithen.Empfohlene Reihenfolge beim Einbaubiomes.ts anlegen mit default + 2 kontraststarken Test-Biomen (Feuer und Eis).terrain.ts, river.ts, scene.ts, game.ts auf BIOME_THEMES[map.element ?? "default"] umstellen, sodass default optisch 1:1 bleibt.Die übrigen 6 Biome in biomes.ts eintragen und danach die Map-Modifikatoren (z. B. Windrichtung, Gezeiten, Überhitzung) in der Simulation (sim.ts) ergänzen.Soll ich dir direkt das fertige biomes.ts mit allen 9 Themes und den angepassten Hooks für terrain.ts und river.ts schreiben, oder wollen wir zuerst eine der Spielmechaniken (z. B. Gezeiten, Wind oder Element-Reaktionen) für deine Simulation ausarbeiten?
+
+
+
+
+
+##############################################
+Alle acht Elementar-Welten behalten die 16×12-Grid-Struktur, den zentralen Graben mit zwei Brücken, den Beacon-Turm sowie die beiden Rand-Landmarks (Camp links, Ruinen rechts) deiner Basis-Map bei, übersetzen aber Terrain-Palette, Flüssigkeits-Shader, Weg-Chevrons und Umgebungs-Props konsequent in das jeweilige Element:1. Wasser — Küsten-Archipel & LaguneArena & Wege: Helle Sandstein-Tiles (#E8DEC8) mit leuchtenden Aqua-Chevrons (#38BDF8) auf einer befestigten Inselplattform mit Treibholz-Docks und Ufermauern.Graben & Brücken: Türkisfarbene Lagunenkanäle und Gezeitentümpel, überspannt von Holzstegen.Landmarks: Leuchtturm als Beacon, Meeresgrotte als Spawn, Fischerpier mit Ruderboot links sowie versunkene Marmorsäulen mit Aquamarin-Kristallen rechts.2. Feuer — Vulkan-Caldera & MagmastromArena & Wege: Dunkle Asche- und Riss-Obsidian-Tiles (#2D292E) mit glühenden Bernstein-Chevrons (#FB923C), eingefasst von Eisen-Stein-Barrikaden.Graben & Brücken: Hell glühender Lavafluss mit massiven schwarzen Basaltbrücken vor rauchigen Vulkankegeln.Landmarks: Flammenschalen-Turm als Beacon, Magma-Kaverne als Spawn, Waffenschmiede mit Glutbecken links sowie verkohlte Ruinen und Feuerkristalle rechts.3. Erde — Terrassen-Canyon & MegalithenArena & Wege: Moosbewachsene Lehm- und Kopfstein-Tiles (#7C8456 / #C9B99A) mit smaragdgrünen Chevrons (#4ADE80) hinter wuchtigen Megalith-Steinmauern.Graben & Brücken: Tiefe trockene Felsschlucht mit Holz-Stein-Brücken vor gestuften Ocker- und Terrakotta-Tafelbergen.Landmarks: Runen-Monolith als Beacon, schweres Steintor als Spawn, Steinbruch-Camp mit Loren links sowie bemooste Steinkreise mit Smaragdkristallen rechts.4. Wind — Schwebendes Wolken-ArchipelArena & Wege: Sonnenbeschienene Hochland-Wiese auf einer schwebenden Felsinsel, weiße Kalkstein-Pfade (#F1F5F9) mit himmelblauen Chevrons (#7DD3FC) und Windfahnen-Zäunen.Graben & Brücken: Offene Himmelsschlucht mit wirbelnden Luftströmungen, überbrückt von Hängebrücken aus Seil und Holz.Landmarks: Windrad-Leuchtturm als Beacon, wolkenumkränzter Felsbogen als Spawn sowie zwei kleine Satelliteninseln für Luftschiff-Dock (links) und Windspiel-Ruinen (rechts).5. Eis — Gletschertal & FrostklippenArena & Wege: Festgetretener Schnee (#DCEEF8) mit dunkelblaugrauen Schiefer-Pfaden (#5B7083) und eisblauen Chevrons (#67E8F9).Graben & Brücken: Zugefrorener Gletscherfluss mit hellen Eisrissen und vereisten Holzbrücken vor spitzen, transluzenten Eisbergen.Landmarks: Eiskristall-Turm als Beacon, Eishöhle als Spawn, Arktis-Expeditionszelt links sowie eingeschneite Frost-Obelisken rechts.6. Blitz — Sturmhochland & Tesla-SpulenArena & Wege: Dunkler Sturmschiefer (#334155) mit kupferbeschlagenen Leiterzäunen, Kohle-Pfaden und elektrisch blauen Chevrons (#38BDF8) im Dämmerlicht.Graben & Brücken: Knisternder Cyan-Energieriss mit Metallfachwerk-Brücken und magnetisierten Fulgurit-Kristallen.Landmarks: Tesla-Spulen-Turm als Beacon, stromgeladene Felskaverne als Spawn, Wetterforschungs-Camp mit Blitzableitern links sowie unter Spannung stehende Monolithen rechts.7. Licht — Himmlisches Marmor-SanktuariumArena & Wege: Elfenbein-Marmor und sonniges Goldgras (#D6C87A) mit weiß-goldenen Balustraden, Creme-Sandstein-Pfaden und leuchtenden Gold-Chevrons (#FACC15).Graben & Brücken: Schimmernder gold-türkiser Quellfluss mit geschwungenen weißen Marmorbögen vor Alabaster-Terrassen.Landmarks: Sonnenprismen-Turm als Beacon, goldenes Tempelportal als Spawn, Pilger-Pavillon links sowie weiße Kolonnaden mit schwebenden Lichtkristallen rechts.8. Dunkelheit — Schattenkluft & LeerenkristalleArena & Wege: Dunkler Violett-Schiefer (#272235) mit schmiedeeisernen Spitzenzäunen, aschgrauen Pfaden (#94A3B8) und neon-violetten Chevrons (#C084FC).Graben & Brücken: Tiefviolett leuchtender Leerenriss (#9333EA) mit dunklen Steinbrücken vor zerklüfteten Obsidiangipfeln und violettem Bodennebel.Landmarks: Schattenflammen-Turm als Beacon, dunkle Abgrundkaverne als Spawn, okkultes Laternenlager links sowie zerbrochene Schattenrunen-Monolithen rechts.Für die technische Umsetzung im Spiel reicht ein Theme-Config-Objekt pro Welt (groundColor, pathColor, chevronEmissive, riverColor, fogColor, ambientLight, propSet), da Layout, Grid-Koordinaten und Wegfindung auf allen acht Maps identisch bleiben

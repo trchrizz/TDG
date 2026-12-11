@@ -36,6 +36,11 @@ export function npcStats(buildingDefId: string, tier: number) {
     damage: npc.damage * stats.damageMultiplier,
     attackCooldown: npc.attackCooldown,
     attackRange: npc.attackRange,
+    // Crit stats are def-based (no tier multipliers), like the towers' —
+    // resolved here so the building float panel can show the same
+    // Range/Damage/Crit rows the tower panel has.
+    critChance: npc.critChance,
+    critBoost: npc.critBoost,
     leashRange: npc.leashRange ?? 0,
     moveSpeed: npc.moveSpeed ?? 0,
   };

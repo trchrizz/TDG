@@ -59,8 +59,9 @@ export class EntitySyncController {
 
   private towers = new Map<string, InstancedManager>();
   private sharedTowerMaterial!: THREE.MeshStandardMaterial;
-  // rev8 Phase E: building base materials get a subtle banner-sway vertex
-  // shader (per-recipe banner anchor uniform) + a shared uTime uniform.
+  // rev8: banner-sway is driven by an explicit per-vertex aWind attribute
+  // (meshes.ts) instead of a distance-to-anchor mask — one shared material
+  // for all building bases + a shared uTime uniform.
   private buildingBaseMats = new Map<string, THREE.MeshStandardMaterial>();
   private waveTime = { value: 0 };
   private frostMaterial!: THREE.MeshPhysicalMaterial;
@@ -112,6 +113,10 @@ export class EntitySyncController {
   private prevRecoil = new Map<number, number>();
   private prevTier = new Map<number, number>();
   private levelPop = new Map<number, number>();
+  // Building-side mirror of the two above: tier rising-edge detection drives
+  // the same light-pillar burst + springy size pop on upgrades (rev8 parity).
+  private prevBuildingTier = new Map<number, number>();
+  private buildingLevelPop = new Map<number, number>();
   private hitBudget = 0;
   // Muzzle bookkeeping: where each tower's barrel tip is RIGHT NOW (with the turret's smoothed yaw),
   // so projectiles that spawn this frame visibly leave the barrel instead of the tower centre.
@@ -312,43 +317,49 @@ export class EntitySyncController {
       }
     }
 
-    // --- Buildings (rev8): guardPost + outpost, base/lit/tier layers only ---
-    for (const def of Object.values(BUILDING_DEFS)) {
-      const recipe = def.meshRecipe;
-      // Phase E polish: clone the shared stone material and inject a tiny
-      // banner-sway vertex displacement masked by distance to the banner
-      // anchor (local space). Phase varies per instance so neighbours don't
-      // sway in lockstep. Amplitude ~3cm — reads as wind, nothing more.
-      const banner =
-        def.id === "guard"
-          ? new THREE.Vector3(0.16, 0.86, -0.3)
-          : new THREE.Vector3(0.4, 0.72, 0.24);
-      const waveMat = this.sharedTowerMaterial.clone();
-      waveMat.onBeforeCompile = (shader) => {
+    // Explicit per-vertex aWind attribute drives the banner flutter: only
+    // vertices tagged with aWind > 0 (the flag cloth) move, so merlons,
+    // palisades and poles stay absolutely rigid. The same hook rides the
+    // gold/radiant tier materials so the banner trim flutters in sync with
+    // the cloth beneath it (base and tier share one instance transform).
+    const applyBannerWind = (mat: THREE.MeshStandardMaterial, cacheKey: string) => {
+      mat.onBeforeCompile = (shader) => {
         shader.uniforms.uTime = this.waveTime;
-        shader.uniforms.uBanner = { value: banner };
         shader.vertexShader = shader.vertexShader
           .replace(
             "#include <common>",
-            `#include <common>\nuniform float uTime;\nuniform vec3 uBanner;`
+            `#include <common>\nattribute float aWind;\nuniform float uTime;`
           )
           .replace(
             "#include <begin_vertex>",
             `#include <begin_vertex>
-            float bw = 1.0 - smoothstep(0.05, 0.3, distance(transformed, uBanner));
-            float bph = uTime * 2.6 + transformed.y * 7.0 + instanceMatrix[3][0] * 1.7 + instanceMatrix[3][2] * 2.3;
-            transformed.x += sin(bph) * 0.028 * bw;
-            transformed.z += cos(bph * 0.83) * 0.02 * bw;`
+            if (aWind > 0.0) {
+              float bph = uTime * 3.2 - aWind * 3.5 + transformed.y * 5.0 + instanceMatrix[3][0] * 1.7 + instanceMatrix[3][2] * 2.3;
+              transformed.z += sin(bph) * 0.028 * aWind;
+              transformed.x += cos(bph * 0.85) * 0.014 * aWind;
+              transformed.y += sin(bph * 1.3) * 0.006 * aWind;
+            }`
           );
       };
-      waveMat.customProgramCacheKey = () => `tdg-building-wave-${recipe}`;
-      this.buildingBaseMats.set(recipe, waveMat);
+      mat.customProgramCacheKey = () => cacheKey;
+    };
+
+    applyBannerWind(this.tierGoldMaterial, "tdg-tier-gold-wind");
+    applyBannerWind(this.tierRadiantMaterial, "tdg-tier-radiant-wind");
+
+    const buildingWaveMat = this.sharedTowerMaterial.clone();
+    applyBannerWind(buildingWaveMat, "tdg-building-wind");
+
+    // --- Buildings (rev8): guardPost + outpost, base/lit/tier layers only ---
+    for (const def of Object.values(BUILDING_DEFS)) {
+      const recipe = def.meshRecipe;
+      this.buildingBaseMats.set(recipe, buildingWaveMat);
 
       const baseGeo = buildTowerLayer(recipe, "base");
       if (baseGeo) {
         this.buildings.set(
           `${recipe}|base`,
-          new InstancedManager(baseGeo, waveMat, 64)
+          new InstancedManager(baseGeo, buildingWaveMat, 64)
         );
       }
       const litGeo = buildTowerLayer(recipe, "lit");
@@ -503,6 +514,8 @@ export class EntitySyncController {
     this.prevRecoil.clear();
     this.prevTier.clear();
     this.levelPop.clear();
+    this.prevBuildingTier.clear();
+    this.buildingLevelPop.clear();
     this.towerMuzzle.clear();
     this.projOrigin.clear();
     this.activeTowerEnts.clear();
@@ -565,7 +578,7 @@ export class EntitySyncController {
 
     // 4a. Buildings (rev8): guard posts + outposts, rotated toward the street.
     this.waveTime.value = this.simTime;
-    this.syncBuildings(snap);
+    this.syncBuildings(snap, dt);
 
     // 4b. Friendly NPCs (rev8): sentries + raiders with shared HP bars.
     this.syncNpcs(snap, dt);
@@ -1069,14 +1082,33 @@ export class EntitySyncController {
   // snapshot facing vector, rasterized to 90° steps so the gate arch (outpost)
   // and the open palisade (guard post) always face the road. No aim logic, no
   // recoil — just a tier brightening and a pulsing lit layer (lantern/embers).
-  private syncBuildings(snap: SimSnapshot) {
+  private syncBuildings(snap: SimSnapshot, dt: number) {
     for (const set of this.activeBuildingIds.values()) set.clear();
     this.activeDecalIds.clear();
+    const seenBuildingIds = new Set<number>();
 
     for (const b of snap.buildings) {
       const def = BUILDING_DEFS[b.defId];
       const recipe = def.meshRecipe;
-      const tierScale = 1 + b.tier * 0.06;
+      seenBuildingIds.add(b.id);
+
+      // Upgrade: same burst of light + springy size pop that settles into the
+      // new tier size as the towers get (tier rising edge on the snapshot).
+      const prevB = this.prevBuildingTier.get(b.id);
+      this.prevBuildingTier.set(b.id, b.tier);
+      if (prevB !== undefined && b.tier > prevB) {
+        this.buildingLevelPop.set(b.id, 0);
+        this.shotFx.levelUp(b.x, b.z, b.tier);
+      }
+      let pop = 1;
+      const popT = this.buildingLevelPop.get(b.id);
+      if (popT !== undefined) {
+        const nt = popT + dt;
+        if (nt > 0.9) this.buildingLevelPop.delete(b.id);
+        else this.buildingLevelPop.set(b.id, nt);
+        pop = 1 + 0.2 * Math.exp(-5 * nt) * Math.sin(16 * nt);
+      }
+      const tierScale = (1 + b.tier * 0.06) * pop;
       const bright = 1 + b.tier * 0.1;
 
       const track = (key: string) => {
@@ -1149,6 +1181,14 @@ export class EntitySyncController {
       mgr.syncActive(this.activeBuildingIds.get(key) ?? this.EMPTY_IDS);
     }
     this.blockerDecals.syncActive(this.activeDecalIds);
+
+    // Prune upgrade-fx state for buildings that no longer exist (sold, etc.).
+    for (const id of [...this.prevBuildingTier.keys()]) {
+      if (!seenBuildingIds.has(id)) {
+        this.prevBuildingTier.delete(id);
+        this.buildingLevelPop.delete(id);
+      }
+    }
   }
 
   // --- Friendly NPCs (rev8) ---------------------------------------------------
