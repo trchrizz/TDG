@@ -154,6 +154,15 @@ export class Game {
     this.selection.spawnLevelPop(col, row);
   }
 
+  // Damage-popup settings (main-menu sliders) — forwarded to EntitySyncController.
+  setPopupScale(scale: number) {
+    this.entitySync.setPopupScale(scale);
+  }
+
+  setPopupPerspective(factor: number) {
+    this.entitySync.setPopupPerspective(factor);
+  }
+
   // DEV-only damage-popup stress test — only reachable from the F9 handler
   // in main.tsx, which is gated behind import.meta.env.DEV and dead-code
   // eliminated in production builds.

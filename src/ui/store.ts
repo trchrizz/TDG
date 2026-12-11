@@ -25,6 +25,9 @@ export interface HUDHandlers {
   onControls: (inverted: boolean) => void;
   // Crit booster items (rev9): spend one item of `itemId` on the selected tower.
   onUseCritItem: (itemId: string) => void;
+  // Damage-popup accessibility settings (main-menu sliders → DamagePopupSystem).
+  onPopupScale: (scale: number) => void;
+  onPopupPerspective: (factor: number) => void;
 }
 
 export interface SelectedTower {
@@ -107,6 +110,13 @@ export interface UIState {
   selectedWorldId: string;
   seedInfo: SeedInfo;
   savedRun: SavedRun | null;
+  // Resolved seed of the ACTIVE run (uint32 as string) — the shareable value
+  // shown in HUD, menu and death screen (one-click copy). Set by main.tsx
+  // from ctx.seed after every buildContext().
+  activeSeed: string;
+  // Damage-popup settings (menu sliders): uScale + perspective compensation.
+  popupScale: number;
+  popupPerspective: number;
   // Main-menu control scheme: true = Inverted (legacy), false = Default.
   controlsInverted: boolean;
   // Run stats.
@@ -135,6 +145,9 @@ export interface UIState {
   setSelectedBuilding: (s: SelectedBuilding | null) => void;
   setMessage: (m: string) => void;
   setControls: (inverted: boolean) => void;
+  setActiveSeed: (seed: string) => void;
+  setPopupScale: (scale: number) => void;
+  setPopupPerspective: (factor: number) => void;
   // Actions.
   startWave: () => void;
   selectWorld: (worldId: string) => void;
@@ -173,6 +186,8 @@ const noopHandlers: HUDHandlers = {
   onRestart: () => {},
   onControls: () => {},
   onUseCritItem: () => {},
+  onPopupScale: () => {},
+  onPopupPerspective: () => {},
 };
 
 // Control scheme persistence (main-menu "Controls": Default vs. Inverted).
@@ -187,11 +202,28 @@ function loadControlsInverted(): boolean {
   }
 }
 
+// Numeric setting persistence (popup scale / perspective compensation):
+// missing or non-finite values fall back to the engine defaults (1 / 0.6).
+function loadNumberSetting(key: string, fallback: number): number {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw == null) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export const useUI = createStore<UIState>((set, get) => ({
   menuOpen: true,
   selectedWorldId: Object.keys(MAPS)[0],
   seedInfo: typeof window !== "undefined" ? parseSeedInfo() : { value: "default", source: "default" },
   savedRun: null,
+  activeSeed: typeof window !== "undefined" ? parseSeedInfo().value : "default",
+  popupScale: loadNumberSetting("tdg_popup_scale", 1),
+  popupPerspective: loadNumberSetting("tdg_popup_perspective", 0.6),
   controlsInverted: loadControlsInverted(),
   gold: 200,
   critItems: {},
@@ -223,6 +255,25 @@ export const useUI = createStore<UIState>((set, get) => ({
       // Private mode etc. — the run still works, the choice just isn't kept.
     }
     get().handlers.onControls(inverted);
+  },
+  setActiveSeed: (seed) => set({ activeSeed: seed }),
+  setPopupScale: (scale) => {
+    set({ popupScale: scale });
+    try {
+      window.localStorage.setItem("tdg_popup_scale", String(scale));
+    } catch {
+      // Private mode etc. — the run still works, the choice just isn't kept.
+    }
+    get().handlers.onPopupScale(scale);
+  },
+  setPopupPerspective: (factor) => {
+    set({ popupPerspective: factor });
+    try {
+      window.localStorage.setItem("tdg_popup_perspective", String(factor));
+    } catch {
+      // Private mode etc.
+    }
+    get().handlers.onPopupPerspective(factor);
   },
   setBuildMenu: (b) => set({ buildMenu: b }),
   setSelected: (s) => set({ selected: s }),

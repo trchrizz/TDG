@@ -32,6 +32,9 @@ async function init() {
     lives: 20,
     seed: runSeed.seed,
   });
+  // The RESOLVED run seed (uint32, also without ?seed=) is the shareable
+  // value for HUD / menu / death-screen copy — keep the store in sync.
+  useUI.getState().setActiveSeed(String(ctx.seed));
 
   const game = new Game(canvas);
   await game.start(ctx.map.id, sim, ctx);
@@ -71,6 +74,7 @@ async function init() {
     stopSim();
     sim.world.clear();
     ctx = buildContext(worldId, { gold: 200, lives: 20, seed: runSeed.seed });
+    useUI.getState().setActiveSeed(String(ctx.seed));
     if (ctx.map.id !== game.getMapId()) game.loadMap(ctx.map.id, ctx);
     else game.setContext(ctx);
     bindRunCallbacks(ctx);
@@ -195,6 +199,12 @@ async function init() {
       const def = TOWER_DEFS[selected.get(Tower).defId];
       useUI.getState().setMessage(`${CRIT_ITEMS[itemId].displayName} applied to ${def.displayName}.`);
     },
+    onPopupScale: (scale) => {
+      game.setPopupScale(scale);
+    },
+    onPopupPerspective: (factor) => {
+      game.setPopupPerspective(factor);
+    },
     onUpgradeHover: (hovering) => {
       if (selectedTile && selected) {
         const t = selected.get(Tower);
@@ -274,6 +284,9 @@ async function init() {
   useUI.getState().bindHandlers(handlers);
   // Apply the persisted control scheme (main-menu "Controls") to the camera.
   game.camera.setControls(useUI.getState().controlsInverted);
+  // Apply the persisted damage-popup settings (menu sliders) to the renderer.
+  game.setPopupScale(useUI.getState().popupScale);
+  game.setPopupPerspective(useUI.getState().popupPerspective);
 
   render(<HUD />, document.getElementById("hud")!);
   if (runSeed.source === "url") {
