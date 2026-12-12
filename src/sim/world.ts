@@ -194,7 +194,8 @@ export function defineComponents(world: ECSWorld): SimComponents {
     Npc: world.defineComponent<{
       defId: string;
       buildingId: number;
-      mode: "blocker" | "attacker";
+      // Plan v2: "ranged" = Campfire-Werfer (Windup + Projektil + Burn).
+      mode: "blocker" | "attacker" | "ranged";
       // Startet bei 0 (sofort schlagbereit), wird nach jedem Treffer auf
       // attackCooldown gesetzt und zählt per attackTimer -= dt herunter.
       attackTimer: number;

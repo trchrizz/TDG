@@ -127,7 +127,7 @@ export interface BuildingDef {
   npcDefId: string;
   // Pro Tier explizit: [Lv1, Lv2, Lv3].
   garrisonSizes: number[];
-  // guard: true (benötigt benachbarten Wegtile als Blocker), outpost: false.
+  // guard: true (benötigt benachbarten Wegtile als Blocker), outpost/campfire: false.
   needsAdjacentPath: boolean;
   // Nur Guard: Engage-Limit pro Tier (Feinde, die gleichzeitig gebunden
   // werden). Array wie garrisonSizes (Lv3 z.B. [1, 1, 2]).
@@ -138,6 +138,17 @@ export interface BuildingDef {
     healthMultiplier: number;
     damageMultiplier: number;
   }[];
+  // Wärme-Aura (Campfire, Plan v2). Index = Tier (0..2). Der Aura-Radius ist
+  // NPC_DEFS[def.npcDefId].attackRange, gemessen vom Feuer-Mittelpunkt, und
+  // wirkt auf ALLE Garnisons-NPCs im Radius (eigene Werfer, Guard, Outpost).
+  warmth?: {
+    // % der Max-HP pro Sekunde: [Lv1, Lv2, Lv3] = [0, 0.03, 0.04].
+    healPctPerSec: number[];
+    // Sekunden bis ein gefallener NPC im Radius aufsteht (null = nie).
+    reviveAfter: (number | null)[];
+    // HP-Anteil beim Aufstehen (0.6 = 60 %).
+    revivePct: number;
+  };
 }
 
 export interface NpcDef {
@@ -155,11 +166,21 @@ export interface NpcDef {
   // "!"-Popup via hitCrit). Gleiche Starts wie die Türme: 3 % / ×1.1.
   critChance: number;
   critBoost: number;
-  mode: "blocker" | "attacker";
+  mode: "blocker" | "attacker" | "ranged";
   // Nur attacker: wie weit der Söldner von homeX/homeY läuft.
   leashRange?: number;
   // Nur attacker: Laufgeschwindigkeit in Tiles/s.
   moveSpeed?: number;
+  // Nur ranged (Campfire-Werfer): Projektilgeschwindigkeit in Tiles/s.
+  // v2: 6.5 (v1 hatte 3.2), damit ein 4.2-Runner trotz Kurven getroffen wird;
+  // der Vorhalt sitzt im Sim, das ist nur die Fluggeschwindigkeit.
+  projectileSpeed?: number;
+  // Nur ranged: Burn über das Projektil. DPS skaliert mit dem
+  // damageMultiplier des Gebäudes (npcStats).
+  burn?: { damagePerSecond: number; duration: number };
+  // Nur ranged: Windup in Sekunden zwischen Angriffsbeginn und Projektil-Spawn
+  // (= THROW_RELEASE in render/npcs.ts, damit die Wurf-Animation passt).
+  throwWindup?: number;
   meshRecipe: string;
   color: [number, number, number];
 }
@@ -492,7 +513,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
   },
 };
 
-// --- Buildings & NPCs (Guard Post / Outpost garrisons) ---------------------
+// --- Buildings & NPCs (Guard Post / Outpost / Campfire garrisons) ---------
 
 export const BUILDING_DEFS: Record<string, BuildingDef> = {
   guard: {
@@ -523,6 +544,23 @@ export const BUILDING_DEFS: Record<string, BuildingDef> = {
       { cost: 90, healthMultiplier: 1.45, damageMultiplier: 1.4 },
       { cost: 180, healthMultiplier: 1.9, damageMultiplier: 1.75 },
     ],
+  },
+  campfire: {
+    id: "campfire",
+    displayName: "Campfire",
+    cost: 90,
+    meshRecipe: "campfire",
+    color: [1.0, 0.5, 0.12],
+    npcDefId: "fireThrowerNpc",
+    garrisonSizes: [1, 2, 3],
+    needsAdjacentPath: false, // wie Outpost — kein Wegtile-Blocker
+    upgradeTiers: [
+      { cost: 75, healthMultiplier: 1.4, damageMultiplier: 1.4 },
+      { cost: 150, healthMultiplier: 1.8, damageMultiplier: 1.75 },
+    ],
+    // Wärme-Aura (Radius = attackRange 2.2): Lv2 heilt 3 %/s, Lv3 weckt
+    // gefallene Garnison-NPCs nach 5 s mit 60 % HP auf.
+    warmth: { healPctPerSec: [0, 0.03, 0.04], reviveAfter: [null, null, 5], revivePct: 0.6 },
   },
 };
 
@@ -555,9 +593,41 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     meshRecipe: "raiderNpc",
     color: [0.94, 0.27, 0.27],
   },
+  fireThrowerNpc: {
+    id: "fireThrowerNpc",
+    displayName: "Fire Thrower",
+    health: 55,
+    damage: 6,
+    attackCooldown: 1.6,
+    // Fernkampf — größer als Nahkampf; zugleich der Wärme-Aura-Radius.
+    attackRange: 2.2,
+    critChance: 0.03,
+    critBoost: 1.1,
+    mode: "ranged",
+    projectileSpeed: 6.5,
+    throwWindup: 0.15, // = THROW_RELEASE in render/npcs.ts
+    burn: { damagePerSecond: 2, duration: 3 }, // skaliert mit damageMultiplier
+    meshRecipe: "fireThrowerNpc",
+    color: [1.0, 0.5, 0.12],
+  },
 };
 
-// Feste Reihenfolge für UI/Hotkeys (Index 0 → Taste 5, Index 1 → Taste 6).
+// Campfire-Slot-Geometrie — EINE Definition für Render UND Sim:
+// render/meshes.ts (Mesh, Bänke, Tier-Attachments) und sim/buildings.ts
+// (Garnison-Slots) importieren von hier, damit die Konstanten nie
+// auseinanderlaufen. Position: x = pos.x + sin(a)·r, y(z) = pos.y + cos(a)·r.
+export const CAMPFIRE_LAYOUT = {
+  // 90° / 210° / 330° — ein Slot pro Garnison-Stufe (max. 3).
+  slotAngles: [Math.PI * 0.5, Math.PI * (7 / 6), Math.PI * (11 / 6)],
+  // Steh-Slot der Werfer; die Bank sitzt 0.12 dahinter (Sitz-Pose im Shader).
+  slotR: 0.38,
+  benchR: 0.5,
+  // Wo Rauch/Glut starten soll (fireFx).
+  flameTopY: 0.36,
+};
+
+// Feste Reihenfolge für UI/Hotkeys (Index 0 → Taste 5, Index 1 → Taste 6,
+// Index 2 → Taste 7).
 // rev7/rev8: the build picker targets EITHER a tower OR a building — the
 // kind disambiguates the defId namespace (TOWER_DEFS vs BUILDING_DEFS).
 export interface BuildTarget {
@@ -565,7 +635,11 @@ export interface BuildTarget {
   defId: string;
 }
 
-export const BUILDING_LIST: BuildingDef[] = [BUILDING_DEFS.guard, BUILDING_DEFS.outpost];
+export const BUILDING_LIST: BuildingDef[] = [
+  BUILDING_DEFS.guard,
+  BUILDING_DEFS.outpost,
+  BUILDING_DEFS.campfire,
+];
 
 // plain-01 routes — authored as [col, row] corner points and converted to
 // flat tile indices (row * width + col) below, so the board size lives in ONE
