@@ -246,6 +246,23 @@ async function init() {
           selectedTile.row,
           hovering && next != null ? next : t.range
         );
+      } else if (selectedBuildingTile && selectedBuilding) {
+        // Building ring hover-preview (same as towers): the campfire ring
+        // previews the NEXT tier's range; outpost/guard rings don't scale
+        // with tier (leash / no ring), so they stay put.
+        const b = selectedBuilding.get(sim.comps.Building);
+        const stats = npcStats(b.defId, b.tier);
+        const next = useUI.getState().selectedBuilding?.nextRange;
+        let ringRange = stats.leashRange;
+        if (b.defId === "campfire") {
+          ringRange = hovering && next != null ? next : stats.attackRange;
+        }
+        game.setSelectedTile(
+          selectedBuildingTile.col,
+          selectedBuildingTile.row,
+          ringRange,
+          ringRange <= 0
+        );
       }
     },
   };
@@ -311,6 +328,7 @@ async function init() {
       nextCost: up ? up.cost : null,
       refund,
       range: stats.attackRange,
+      nextRange: nextStats ? nextStats.attackRange : null,
       damage: stats.damage,
       nextDamage: nextStats ? nextStats.damage : null,
       critChance: stats.critChance,

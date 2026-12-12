@@ -526,10 +526,10 @@ export function HUD() {
                 </div>
               </div>
 
-              {/* Garrison + the same stat rows the tower panel has. Range and
-                  crit are def-based (no tier multipliers), so next = current —
-                  exactly like the tower's crit row. Damage scales with the
-                  building's tier damageMultiplier. */}
+              {/* Garrison + the same stat rows the tower panel has. Range is
+                  per-tier (nextRange from the next tier's stats; flat for
+                  non-campfire buildings), crit is def-based (next = current).
+                  Damage scales with the building's tier damageMultiplier. */}
               {selectedBuilding.nextCost != null ? (
                 <div className="fp-stats-grid">
                   <span className="fp-stat-label">Garrison</span>
@@ -540,7 +540,9 @@ export function HUD() {
                   <span className="fp-stat-label">Range</span>
                   <span className="fp-stat-cur">{selectedBuilding.range.toFixed(1)}</span>
                   <span className="fp-stat-arrow">→</span>
-                  <span className="fp-stat-next">{selectedBuilding.range.toFixed(1)}</span>
+                  <span className="fp-stat-next">
+                    {selectedBuilding.nextRange != null ? selectedBuilding.nextRange.toFixed(1) : "—"}
+                  </span>
 
                   <span className="fp-stat-label">Damage</span>
                   <span className="fp-stat-cur">{Math.round(selectedBuilding.damage)}</span>
@@ -583,6 +585,8 @@ export function HUD() {
                   <button
                     type="button"
                     className={`upgrade ${stats.gold >= selectedBuilding.nextCost ? "can" : "cant"}`}
+                    onMouseEnter={() => upgradeHover(true)}
+                    onMouseLeave={() => upgradeHover(false)}
                     onClick={() => upgradeBuilding()}
                   >
                     Upgrade ({selectedBuilding.nextCost}g)
