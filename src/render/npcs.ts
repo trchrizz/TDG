@@ -24,6 +24,7 @@ const PART_TORSO = 1;
 const PART_R_ARM = 2;
 const PART_L_ARM = 3;
 const PART_CLOTH = 4;
+const PART_LOG = 5; // the log the fire thrower holds; it leaves the hand at release
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -258,6 +259,74 @@ function raiderNpcGeometry(c: THREE.Color): THREE.BufferGeometry {
   return mergeGeometries(L, false)!;
 }
 
+// FIRE THROWER: hooded camp hand with goggles, a firewood bundle on the back and a
+// glowing log in the right hand. The log is its own part (PART_LOG) so it can leave
+// the hand at the moment of the throw. Arm pivot like the others: [0.18, 0.47, 0].
+function fireThrowerNpcGeometry(c: THREE.Color): THREE.BufferGeometry {
+  const L: THREE.BufferGeometry[] = [];
+  const jerkin = shade(c, 0.5);
+  const jerkinDk = shade(c, 0.36);
+  const trousers = hex(0x4a3526);
+  const scarf = c.clone();
+  const char = hex(0x3a2616);
+  const emberCol = hex(0xff7a1f);
+
+  // --- PART_LEGS (0): boots, charred trousers, knee wraps ---
+  for (const sx of [-1, 1]) {
+    L.push(bake(xf(box(0.088, 0.065, 0.145), [sx * 0.072, 0.032, 0.02]), LEATHER_DK, PART_LEGS));
+    L.push(bake(xf(cyl(0.044, 0.048, 0.17), [sx * 0.072, 0.145, 0]), trousers, PART_LEGS));
+    L.push(bake(xf(cyl(0.05, 0.05, 0.03, 6), [sx * 0.072, 0.15, 0]), LEATHER, PART_LEGS));
+  }
+
+  // --- PART_TORSO (1): jerkin, apron, belt, strap, scarf, hood + goggles, wood bundle ---
+  L.push(bake(xf(cyl(0.125, 0.15, 0.29, 8), [0, 0.365, 0]), jerkin, PART_TORSO));
+  L.push(bake(xf(cyl(0.15, 0.17, 0.1, 8), [0, 0.21, 0]), jerkinDk, PART_TORSO));
+  L.push(bake(xf(box(0.16, 0.26, 0.02), [0, 0.31, 0.145]), LEATHER, PART_TORSO));
+  L.push(bake(xf(cyl(0.155, 0.158, 0.04, 8), [0, 0.255, 0]), LEATHER_DK, PART_TORSO));
+  L.push(bake(xf(box(0.05, 0.045, 0.024), [0, 0.255, 0.16]), BRASS, PART_TORSO, { jitter: 0.02 }));
+  L.push(bake(xf(box(0.045, 0.065, 0.055), [0.14, 0.25, 0.06]), LEATHER, PART_TORSO)); // ember pouch
+  L.push(bake(xf(box(0.03, 0.3, 0.17), [0, 0.37, 0], 1, [0, 0, 0.48]), LEATHER_DK, PART_TORSO));
+  L.push(bake(xf(new THREE.TorusGeometry(0.095, 0.033, 6, 12), [0, 0.545, 0], [1.05, 0.75, 1.02], [Math.PI / 2, 0, 0.08]), scarf, PART_TORSO));
+  L.push(bake(xf(sph(0.085, 8, 6), [0, 0.605, 0]), SKIN, PART_TORSO, { jitter: 0.03 }));
+  L.push(bake(xf(sph(0.1, 8, 6), [0, 0.625, -0.012], [1.02, 0.95, 1.1]), shade(c, 0.45), PART_TORSO));
+  L.push(bake(xf(cone(0.06, 0.14, 5), [0, 0.61, -0.1], 1, [-1.1, 0, 0]), shade(c, 0.4), PART_TORSO));
+  L.push(bake(xf(box(0.1, 0.05, 0.03), [0, 0.583, 0.078]), hex(0x2a1f1a), PART_TORSO)); // face cloth
+  L.push(bake(xf(cyl(0.104, 0.104, 0.018, 9), [0, 0.65, 0]), LEATHER_DK, PART_TORSO)); // goggle strap
+  for (const sx of [-1, 1]) {
+    L.push(bake(xf(sph(0.026, 6, 5), [sx * 0.036, 0.622, 0.084], [1, 1, 0.7]), hex(0xffb347), PART_TORSO, { glow: 1.7 })); // lenses
+    L.push(bake(xf(new THREE.TorusGeometry(0.028, 0.008, 4, 8), [sx * 0.036, 0.622, 0.086]), IRON_DK, PART_TORSO));
+  }
+  // firewood bundle on the back: leather rack, three logs, glowing ember tips
+  L.push(bake(xf(box(0.18, 0.2, 0.09), [0, 0.4, -0.16]), LEATHER, PART_TORSO));
+  for (const [x, h] of [[-0.05, 0.25], [0.05, 0.22], [0, 0.27]] as const) {
+    L.push(bake(xf(cyl(0.03, 0.032, h), [x, 0.43 + h / 2, -0.2]), WOOD, PART_TORSO));
+    L.push(bake(xf(sph(0.02, 5, 4), [x, 0.43 + h, -0.2]), emberCol, PART_TORSO, { glow: 1.3 }));
+  }
+
+  // --- PART_R_ARM (2): throwing arm with a heavy glove ---
+  L.push(bake(xf(cyl(0.034, 0.038, 0.13, 6), [0.185, 0.42, 0.015], 1, [0.22, 0, -0.14]), jerkin, PART_R_ARM));
+  L.push(bake(xf(cyl(0.032, 0.036, 0.12, 6), [0.195, 0.365, 0.075], 1, [1.05, 0, -0.08]), LEATHER_DK, PART_R_ARM));
+  L.push(bake(xf(cyl(0.04, 0.04, 0.04, 6), [0.2, 0.34, 0.115], 1, [1.05, 0, 0]), LEATHER, PART_R_ARM));
+  L.push(bake(xf(sph(0.04, 6, 5), [0.2, 0.31, 0.14]), LEATHER_DK, PART_R_ARM));
+
+  // --- PART_LOG (5): the log in the hand (charred), burning at the far end ---
+  L.push(bake(xf(cyl(0.028, 0.03, 0.24, 6), [0.2, 0.32, 0.17], 1, [1.35, 0, 0]), char, PART_LOG));
+  L.push(bake(xf(sph(0.04, 6, 5), [0.2, 0.345, 0.285]), emberCol, PART_LOG, { glow: 1.7 }));
+  L.push(bake(xf(cone(0.03, 0.09, 4), [0.2, 0.395, 0.29], 1, [0.25, 0, 0]), hex(0xffd75e), PART_LOG, { glow: 1.9 }));
+
+  // --- PART_L_ARM (3): off hand holding a spare log ---
+  L.push(bake(xf(cyl(0.034, 0.038, 0.13, 6), [-0.18, 0.42, 0.03], 1, [0.35, 0, 0.16]), jerkin, PART_L_ARM));
+  L.push(bake(xf(cyl(0.032, 0.035, 0.12, 6), [-0.185, 0.37, 0.085], 1, [1.1, 0, 0.1]), LEATHER_DK, PART_L_ARM));
+  L.push(bake(xf(sph(0.038, 6, 5), [-0.19, 0.335, 0.13]), LEATHER_DK, PART_L_ARM));
+  L.push(bake(xf(cyl(0.026, 0.028, 0.2, 6), [-0.17, 0.35, 0.13], 1, [0.3, 0, 1.25]), WOOD, PART_L_ARM));
+
+  // --- PART_CLOTH (4): scarf tails ---
+  L.push(bake(xf(box(0.055, 0.18, 0.016), [0.045, 0.455, -0.095], 1, [0.28, -0.15, 0.12]), scarf, PART_CLOTH));
+  L.push(bake(xf(box(0.042, 0.14, 0.014), [-0.015, 0.47, -0.098], 1, [0.22, 0.1, -0.08]), shade(scarf, 0.8), PART_CLOTH));
+
+  return mergeGeometries(L, false)!;
+}
+
 interface AllyRecipe {
   build: (c: THREE.Color) => THREE.BufferGeometry;
   height: number; // for HP bar placement
@@ -265,13 +334,24 @@ interface AllyRecipe {
   swing: number; // attack lunge distance
   idle: number; // phase radians per second
   glow: number; // emissive multiplier
-  style: number; // 0 = spear & shield (guard), 1 = dual-blade slash (raider)
+  style: number; // 0 = spear & shield (guard), 1 = dual-blade slash (raider), 2 = overhand throw (fire thrower)
+  swingTime?: number; // seconds the attack animation runs (default SWING_TIME)
+  handLocal?: [number, number, number]; // where a thrown projectile leaves the hand (model space)
 }
 
 export const NPC_RECIPES: Record<string, AllyRecipe> = {
   guardNpc: { build: guardNpcGeometry, height: 0.85, bob: 0.018, swing: 0.14, idle: 2.3, glow: 1.1, style: 0 },
   raiderNpc: { build: raiderNpcGeometry, height: 0.78, bob: 0.024, swing: 0.18, idle: 2.8, glow: 1.15, style: 1 },
+  // The log leaves the hand at t = 0.30 of swingTime = 0.15 s after the attack trigger. The sim
+  // should therefore spawn the projectile THROW_RELEASE seconds after it starts the attack.
+  fireThrowerNpc: {
+    build: fireThrowerNpcGeometry, height: 0.78, bob: 0.022, swing: 0.1, idle: 2.4, glow: 1.3, style: 2,
+    swingTime: 0.5, handLocal: [0.15, 0.62, 0.3],
+  },
 };
+
+/** Seconds between the start of a fire thrower's attack animation and the moment the log leaves the hand. */
+export const THROW_RELEASE = 0.15;
 
 // ---------------------------------------------------------------------------
 // Shader: articulated limb attack & block + idle bob + death fall + spawn.
@@ -282,6 +362,7 @@ attribute vec4 aState;
 attribute float aBlock;
 attribute float aGlow;
 attribute float aPart;
+attribute float aPose;
 uniform float uBob;
 uniform float uSwing;
 uniform float uStyle;
@@ -316,6 +397,7 @@ float swing = aState.y;
 float die = aState.z;
 float spawn = aState.w;
 float blk = aBlock;
+float pose = aPose; // 0 = standing, 1 = seated by the fire (fire thrower)
 
 // Combat attack timeline: t = 0 (start) -> 1 (end)
 float t = 1.0 - swing;
@@ -333,7 +415,7 @@ float breath = sin(ph);
 float upperMask = step(0.5, aPart); // parts 1..4
 transformed.y += breath * uBob * upperMask;
 
-if (abs(aPart - 2.0) < 0.1) {
+if (abs(aPart - 2.0) < 0.1 || abs(aPart - 5.0) < 0.1) {
   transformed = rotX(transformed, vec3(0.18, 0.47, 0.0), breath * 0.04);
 } else if (abs(aPart - 3.0) < 0.1) {
   transformed = rotX(transformed, vec3(-0.18, 0.47, 0.0), -breath * 0.035);
@@ -370,7 +452,7 @@ if (uStyle < 0.5) {
     transformed.x += shieldCover * 0.13;
     transformed.z += shieldCover * 0.10;
   }
-} else {
+} else if (uStyle < 1.5) {
   // === RAIDER: Twin-blade scissor slash & X-parry ===
   float torsoYaw = -windup * 0.35 + strike * 0.45;
   float torsoPitch = -windup * 0.14 + strike * 0.28 - brace * 0.18;
@@ -394,6 +476,34 @@ if (uStyle < 0.5) {
     transformed.x += brace * 0.09;
     transformed.z += strike * 0.14 + brace * 0.06;
   }
+} else {
+  // === FIRE THROWER: cock the arm back over the shoulder, whip the log forward, release at t ~ 0.30 ===
+  float cock = smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.22, 0.32, t)) * activeAtk;
+  float whip = smoothstep(0.18, 0.34, t) * (1.0 - smoothstep(0.40, 0.80, t)) * activeAtk;
+  vec3 hipPiv = vec3(0.0, 0.24, 0.0);
+  vec3 handPiv = vec3(0.2, 0.31, 0.15);
+  bool rArm = abs(aPart - 2.0) < 0.1 || abs(aPart - 5.0) < 0.1;
+
+  // seated by the fire: legs stretch toward the flames
+  if (aPart < 0.5) transformed = rotX(transformed, hipPiv, -pose * 1.35);
+  if (aPart > 0.5) {
+    transformed = rotY(transformed, waistPiv, cock * 0.5 - whip * 0.55);
+    transformed = rotX(transformed, waistPiv, -cock * 0.2 + whip * 0.3 + pose * 0.2);
+  }
+  if (rArm) {
+    if (aPart > 4.5) {
+      // the thrown log leaves the hand at release; a fresh one grows back before the next throw
+      float held = 1.0 - smoothstep(0.29, 0.32, t) * (1.0 - smoothstep(0.7, 0.9, t)) * activeAtk;
+      transformed = handPiv + (transformed - handPiv) * held;
+    }
+    transformed = rotX(transformed, rShoulder, cock * 2.4 - whip * 2.0 - pose * 0.85);
+    transformed.z += whip * 0.06;
+  } else if (abs(aPart - 3.0) < 0.1) {
+    transformed = rotX(transformed, lShoulder, -cock * 0.5 + whip * 0.35 - pose * 0.85);
+  }
+  // body drops onto the bench (0.12 further back than the standing slot) 
+  transformed.y -= pose * 0.14;
+  transformed.z -= pose * 0.12;
 }
 
 // Root step-in on strike & knockback absorb on block
@@ -440,7 +550,7 @@ function createAllyMaterial(recipe: AllyRecipe): THREE.Material {
       .replace("#include <common>", "#include <common>\n" + FRAG_DECL)
       .replace("#include <emissivemap_fragment>", FRAG_EMISSIVE);
   };
-  mat.customProgramCacheKey = () => "allyfleet-v2";
+  mat.customProgramCacheKey = () => "allyfleet-v3";
   return mat;
 }
 
@@ -456,11 +566,15 @@ class AllyBatch {
   private freeList: number[] = [];
   private stateAttr: THREE.InstancedBufferAttribute;
   private blockAttr: THREE.InstancedBufferAttribute;
+  private poseAttr: THREE.InstancedBufferAttribute;
   private phase: Float32Array;
   private swing: Float32Array;
   private die: Float32Array;
   private spawn: Float32Array;
   private blockVal: Float32Array;
+  private pose: Float32Array;
+  private poseGoal: Float32Array;
+  private swingTime: number;
   private dyingById = new Map<number, number>();
   private dyingSlots: number[] = [];
   private yaw: Float32Array;
@@ -480,6 +594,10 @@ class AllyBatch {
     this.blockAttr.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute("aBlock", this.blockAttr);
 
+    this.poseAttr = new THREE.InstancedBufferAttribute(new Float32Array(requested), 1);
+    this.poseAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("aPose", this.poseAttr);
+
     const mat = createAllyMaterial(recipe);
     this.mesh = new THREE.InstancedMesh(geo, mat, requested);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -494,6 +612,9 @@ class AllyBatch {
     this.die = new Float32Array(requested);
     this.spawn = new Float32Array(requested);
     this.blockVal = new Float32Array(requested);
+    this.pose = new Float32Array(requested);
+    this.poseGoal = new Float32Array(requested);
+    this.swingTime = recipe.swingTime ?? SWING_TIME;
     this.yaw = new Float32Array(requested);
     this.lastX = new Float32Array(requested);
     this.lastZ = new Float32Array(requested);
@@ -528,6 +649,9 @@ class AllyBatch {
     const b = this.blockAttr.array as Float32Array;
     b[slot] = this.blockVal[slot];
     this.blockAttr.needsUpdate = true;
+
+    this.poseAttr.array[slot] = this.pose[slot];
+    this.poseAttr.needsUpdate = true;
   }
 
   private writeColor(slot: number, r: number, g: number, b: number) {
@@ -557,6 +681,7 @@ class AllyBatch {
       }
       this.spawn[slot] = 0.001;
       this.blockVal[slot] = 0;
+      this.pose[slot] = this.poseGoal[slot] = 0;
       this.yaw[slot] = Math.atan2(facingX, facingZ);
       this.lastX[slot] = x;
       this.lastZ[slot] = z;
@@ -573,7 +698,9 @@ class AllyBatch {
     this.yaw[slot] += d * Math.min(1, dt * 10);
 
     this.phase[slot] += dt * this.recipe.idle;
-    this.swing[slot] = Math.max(0, this.swing[slot] - dt / SWING_TIME);
+    this.swing[slot] = Math.max(0, this.swing[slot] - dt / this.swingTime);
+    const pStep = dt / 0.35; // sit down / stand up in ~0.35 s
+    this.pose[slot] += Math.max(-pStep, Math.min(pStep, this.poseGoal[slot] - this.pose[slot]));
     this.blockVal[slot] = Math.max(0, this.blockVal[slot] - dt / BLOCK_TIME);
     this.spawn[slot] = Math.min(1, this.spawn[slot] + dt / SPAWN_TIME);
 
@@ -589,6 +716,26 @@ class AllyBatch {
       this.swing[slot] = 1;
       this.writeState(slot);
     }
+  }
+
+  /** Fire thrower: sit by the fire (true) or stand ready (false). Smoothed over ~0.35 s. */
+  setSitting(id: number, sit: boolean) {
+    const slot = this.indexById.get(id);
+    if (slot !== undefined) this.poseGoal[slot] = sit ? 1 : 0;
+  }
+
+  /** World position where a thrown projectile leaves the hand (writes into `out`). */
+  handWorld(id: number, out: { x: number; y: number; z: number }): boolean {
+    const slot = this.indexById.get(id);
+    if (slot === undefined) return false;
+    const [lx, ly, lz] = this.recipe.handLocal ?? [0.2, 0.42, 0.2];
+    const yaw = this.yaw[slot];
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    out.x = this.lastX[slot] + c * lx + s * lz;
+    out.z = this.lastZ[slot] - s * lx + c * lz;
+    out.y = ly;
+    return true;
   }
 
   /** One-shot block / parry trigger (e.g. when taking a hit or engaging melee). */
@@ -668,7 +815,11 @@ export class AllyFleet {
 
   constructor(defs: Record<string, NpcDef>, capacityPerType = 64) {
     for (const def of Object.values(defs)) {
-      const recipe = NPC_RECIPES[def.meshRecipe] ?? NPC_RECIPES.guardNpc;
+      let recipe = NPC_RECIPES[def.meshRecipe];
+      if (!recipe) {
+        console.warn(`[AllyFleet] unknown NPC meshRecipe "${def.meshRecipe}" for "${def.id}", falling back to guardNpc`);
+        recipe = NPC_RECIPES.guardNpc;
+      }
       const b = new AllyBatch(def.id, def, recipe, capacityPerType);
       this.batches.set(def.id, b);
       this.meshes.push(b.mesh);
@@ -695,6 +846,16 @@ export class AllyFleet {
   block(id: number) {
     const b = this.idToBatch.get(id);
     b?.block(id);
+  }
+
+  /** Fire thrower: sit by the fire when idle, stand when it has a target. */
+  setSitting(id: number, sit: boolean) {
+    this.idToBatch.get(id)?.setSitting(id, sit);
+  }
+
+  /** World position of the throwing hand (for the projectile's visual start). */
+  handWorld(id: number, out: { x: number; y: number; z: number }): boolean {
+    return this.idToBatch.get(id)?.handWorld(id, out) ?? false;
   }
 
   markDead(id: number) {

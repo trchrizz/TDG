@@ -14,6 +14,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { colorizeGeometry, hash3 } from "./mountains.ts";
+import { CAMPFIRE_LAYOUT } from "../data/types.ts";
 
 const PI = Math.PI;
 const TAU = PI * 2;
@@ -555,26 +556,121 @@ function outpost(): Layers {
   return L;
 }
 
+// ================================ CAMPFIRE ====================================
+// Garrison building: up to three fire throwers sit on log benches around a
+// stone-ringed fire pit. Teepee logs, a woodpile (their ammo), an orange banner.
+// Lit layer = the glowing coals + core flame (the living fire itself comes from
+// the fire emitters in fireFx.ts).
+//
+// SLOT GEOMETRY IS SHARED WITH THE SIM: CAMPFIRE_LAYOUT lives in data/types.ts
+// (imported above) so sim/buildings.ts uses the same angles and radius
+// (x = sin(a)*r, z = cos(a)*r). The bench sits slightly BEHIND the standing
+// slot (benchR - slotR = 0.12), which is exactly how far a seated NPC shifts
+// back in the shader.
+
+function campfire(): Layers {
+  const L = mk();
+  const earth = stone(0.2, 0.8, 0x6b5f4c, 0x8a7d66);
+  const { slotAngles, benchR } = CAMPFIRE_LAYOUT;
+
+  // packed-earth camp floor + a few flagstones (kept clear of the benches)
+  L.base.push(paint(T(cyl(0.56, 0.58, 0.04, 12), 0, 0.02), earth, 0.08));
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * TAU + 0.35;
+    const r = 0.3 + hash3(i, 3, 7) * 0.05;
+    const g = cyl(0.075 + hash3(i, 9, 2) * 0.03, 0.08, 0.025, 6);
+    g.rotateY(hash3(i, 1, 1) * TAU);
+    L.base.push(paint(T(g, Math.sin(a) * r, 0.045, Math.cos(a) * r), stone(0.3, 0.9), 0.1));
+  }
+
+  // fire pit: stone ring, ash bed, teepee logs + two crossed base logs (charred tops)
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * TAU;
+    const rock = sph(0.052, 6, 5);
+    rock.scale(1.15, 0.8, 1);
+    rock.rotateY(a);
+    L.base.push(paint(T(rock, Math.sin(a) * 0.18, 0.055, Math.cos(a) * 0.18), stone(0.15, 0.4, 0x6d727c, 0x9aa0aa), 0.1));
+  }
+  const ash = new THREE.CircleGeometry(0.17, 10);
+  ash.rotateX(-PI / 2);
+  L.base.push(paint(T(ash, 0, 0.044), 0x1d1b1a, 0));
+  const charred = gradient(0.05, 0.3, K.wood2, 0x2b1b12);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * TAU + 0.2;
+    const log = cyl(0.026, 0.03, 0.3, 5);
+    log.translate(0, 0.15, 0);
+    log.rotateX(-0.5); // tops lean toward the centre
+    log.rotateY(a);
+    L.base.push(paint(T(log, Math.sin(a) * 0.12, 0.045, Math.cos(a) * 0.12), charred, 0.1));
+  }
+  for (const a of [0.4, 1.9]) {
+    const log = cyl(0.03, 0.03, 0.34, 5);
+    log.rotateZ(PI / 2);
+    log.rotateY(a);
+    L.base.push(paint(T(log, 0, 0.075, 0), gradient(0.04, 0.12, 0x3a2616, K.wood), 0.1));
+  }
+
+  // benches behind the three slots: tangential logs on stubby feet
+  for (const a of slotAngles) {
+    const bench = cyl(0.055, 0.055, 0.32, 6);
+    bench.rotateZ(PI / 2);
+    bench.rotateY(a); // axis along the tangent (cos a, -sin a)
+    L.base.push(paint(T(bench, Math.sin(a) * benchR, 0.1, Math.cos(a) * benchR), K.wood2, 0.1));
+    for (const s of [-1, 1]) {
+      const foot = box(0.05, 0.07, 0.07);
+      foot.rotateY(a);
+      L.base.push(paint(T(foot, Math.sin(a) * benchR + Math.cos(a) * s * 0.12, 0.05, Math.cos(a) * benchR - Math.sin(a) * s * 0.12), K.wood, 0.1));
+    }
+  }
+
+  // woodpile at 270 degrees (the fire throwers' ammunition): 3 + 2 + 1 logs, pale cut ends
+  const cutEnd = C(0xc9a36a);
+  const logWood = C(K.wood);
+  const cut = (_x: number, _y: number, z: number): THREE.Color => (Math.abs(z) > 0.125 ? cutEnd : logWood);
+  const rows: Array<[number, number]> = [[-0.085, 0.05], [0, 0.05], [0.085, 0.05], [-0.042, 0.125], [0.042, 0.125], [0, 0.2]];
+  for (const [dx, y] of rows) {
+    const log = cyl(0.04, 0.04, 0.28, 6);
+    log.rotateX(PI / 2); // axis along z, so rows are spread along x
+    L.base.push(paint(T(log, -0.52 + dx, y, 0), cut, 0.06));
+  }
+
+  // orange banner on a pole at 150 degrees (wind-animated like the other buildings)
+  const px = Math.sin(PI * (5 / 6)) * 0.52;
+  const pz = Math.cos(PI * (5 / 6)) * 0.52;
+  L.base.push(paint(T(cyl(0.02, 0.024, 0.76, 6), px, 0.42, pz), K.wood, 0.06));
+  L.base.push(paint(T(sph(0.03, 6, 5), px, 0.82, pz), K.brass, 0));
+  L.base.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.14, 0.012, 4, 1, 1), px + 0.1, 0.7, pz), 0xd9621a, 0.1), px, pz, 0.2));
+  L.base.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.028, 0.014, 4, 1, 1), px + 0.1, 0.64, pz), 0x2a1a10, 0), px, pz, 0.2));
+
+  // lit: coal bed, core flame, flame tip, scattered coals
+  const bed = sph(0.1, 6, 4);
+  bed.scale(1, 0.35, 1);
+  L.lit.push(glowPaint(T(bed, 0, 0.075), 0xff4a14, 2.4));
+  L.lit.push(glowPaint(T(octa(0.075, 1, 1.9, 1), 0, 0.19), 0xffb347, 2.0));
+  L.lit.push(glowPaint(T(octa(0.04, 1, 2.2, 1), 0, 0.32), 0xffe9b0, 2.0));
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * TAU + 0.6;
+    L.lit.push(glowPaint(T(octa(0.03, 1, 1, 1), Math.sin(a) * 0.11, 0.065, Math.cos(a) * 0.11), 0xff6a1f, 2.2));
+  }
+  return L;
+}
+
 // --- design registry --------------------------------------------------------------
 
 const designs = new Map<string, Layers>();
+const BUILDERS: Record<string, () => Layers> = {
+  cannon,
+  sniper,
+  bomber,
+  frost,
+  guardPost,
+  outpost,
+  campfire,
+};
 function design(recipe: string): Layers {
   let d = designs.get(recipe);
   if (!d) {
-    d =
-      recipe === "cannon"
-        ? cannon()
-        : recipe === "sniper"
-          ? sniper()
-          : recipe === "bomber"
-            ? bomber()
-            : recipe === "frost"
-              ? frost()
-              : recipe === "guardPost"
-                ? guardPost()
-                : recipe === "outpost"
-                  ? outpost()
-                  : mk();
+    d = (BUILDERS[recipe] ?? mk)();
     if (!d.base.length && !d.turret.length) {
       d.base.push(paint(T(box(0.65, 0.65, 0.65), 0, 0.325), 0xffffff, 0));
     }
@@ -742,6 +838,56 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
         P.push(paint(T(octa(0.05, 1, 1.6, 1), -0.71, 0.2, 0.06), K.core, 0));
       }
       break;
+    case "campfire": {
+      // Lv2 gold (heals), Lv3 platinum (revives). Not cumulative: tier 2 is the full upgraded set.
+      const metal = tier === 1 ? K.gold : K.plat;
+      const px = Math.sin(PI * (5 / 6)) * 0.52;
+      const pz = Math.cos(PI * (5 / 6)) * 0.52;
+      // tripod with hanging cauldron over the fire
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * TAU + 0.5;
+        const leg = cyl(0.012, 0.014, 0.62, 5);
+        leg.translate(0, 0.31, 0);
+        leg.rotateX(-0.363);
+        leg.rotateY(a);
+        P.push(paint(T(leg, Math.sin(a) * 0.22, 0.02, Math.cos(a) * 0.22), tier === 1 ? K.ironDk : K.platDim, 0.06));
+      }
+      P.push(paint(T(sph(0.025, 5, 4), 0, 0.62), metal, 0));
+      P.push(paint(T(cyl(0.004, 0.004, 0.1, 4), 0, 0.565), K.ironDk, 0));
+      const pot = sph(0.085, 8, 6);
+      pot.scale(1, 0.85, 1);
+      P.push(paint(T(pot, 0, 0.47), tier === 1 ? K.ironDk : K.platDim, 0.06));
+      P.push(paint(T(ringY(0.078, 0.012, 12), 0, 0.525), metal, 0.05));
+      if (tier === 1) {
+        P.push(paint(T(ringY(0.25, 0.022, 16), 0, 0.05), K.gold, 0.08)); // gold ring round the pit
+        P.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.02, 0.014, 4, 1, 1), px + 0.1, 0.77, pz), K.gold, 0), px, pz, 0.2));
+        for (const a of CAMPFIRE_LAYOUT.slotAngles) {
+          for (const s of [-1, 1]) {
+            P.push(paint(T(sph(0.03, 5, 4), Math.sin(a) * 0.5 + Math.cos(a) * s * 0.16, 0.1, Math.cos(a) * 0.5 - Math.sin(a) * s * 0.16), K.gold, 0)); // gilded bench ends
+          }
+        }
+      } else {
+        // rune ring between pit and benches with a rune stone between every pair of slots
+        P.push(paint(T(ringY(0.3, 0.02, 24), 0, 0.05), K.plat, 0.06));
+        for (let i = 0; i < 3; i++) {
+          const a = CAMPFIRE_LAYOUT.slotAngles[i] + PI / 3;
+          P.push(paint(T(octa(0.034, 1, 1.9, 1), Math.sin(a) * 0.3, 0.1, Math.cos(a) * 0.3), K.core, 0));
+        }
+        P.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.022, 0.015, 4, 1, 1), px + 0.1, 0.77, pz), K.plat, 0), px, pz, 0.2));
+        // feather totem at 30 degrees: the sign that fallen friends rise again
+        const tx = Math.sin(PI / 6) * 0.52;
+        const tz = Math.cos(PI / 6) * 0.52;
+        P.push(paint(T(cyl(0.016, 0.02, 0.62, 5), tx, 0.35, tz), K.wood, 0.06));
+        for (let i = 0; i < 3; i++) {
+          const f = cone(0.028, 0.2, 4);
+          f.scale(1, 1, 0.35);
+          f.rotateZ((i - 1) * 0.4);
+          P.push(paint(T(f, tx + (i - 1) * 0.05, 0.78 - Math.abs(i - 1) * 0.04, tz), i === 1 ? K.plat : K.platDim, 0.04));
+          P.push(paint(T(sph(0.014, 4, 3), tx + (i - 1) * 0.095, 0.86 - Math.abs(i - 1) * 0.07, tz), K.goldLo, 0));
+        }
+      }
+      break;
+    }
     default:
       return null;
   }
