@@ -46,8 +46,9 @@ export function registerWarmth(world: ECSWorld, c: SimComponents) {
           bu,
           cx: pos.x,
           cy: pos.y,
-          // Aura-Radius = attackRange des Werfers (Plan: 2.2).
-          radius: npcDef.attackRange,
+          // Aura-Radius = Reichweite des Werfers pro Tier (Campfire:
+          // 1.5 / 2.2 / 3.0 für Lv1/2/3).
+          radius: npcDef.attackRangeTiers?.[bu.tier] ?? npcDef.attackRange,
           heal,
           revive,
           revivePct: def.warmth.revivePct,
@@ -59,6 +60,12 @@ export function registerWarmth(world: ECSWorld, c: SimComponents) {
       // Garnisons), höchster Heil-Rate im Radius gewinnt (kein Stapeln).
       for (const npc of world.query(Npc, Position, Health)) {
         if (npc.has(Dead)) continue;
+        // Sterbende NPCs NICHT heilen: HP <= 0 bekommt sein Dead-Tag erst in
+        // cleanup (NACH dieser Aura). Würde die Aura einen 0-HP-NPC auf
+        // > 0 heilen, überlebt er den Cleanup-Tick, der Revive-Slot öffnet
+        // sich nie und der NPC heilt zurück auf volle HP (Revive-Bug).
+        const h = npc.get(Health);
+        if (h.current <= 0) continue;
         const npos = npc.get(Position);
         let best = 0;
         for (const camp of camps) {
@@ -66,7 +73,6 @@ export function registerWarmth(world: ECSWorld, c: SimComponents) {
           if (d <= camp.radius && camp.heal > best) best = camp.heal;
         }
         if (best <= 0) continue;
-        const h = npc.get(Health);
         h.current = Math.min(h.max, h.current + h.max * best * dt);
       }
 

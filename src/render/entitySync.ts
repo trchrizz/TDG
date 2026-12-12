@@ -7,11 +7,12 @@
 // game.ts — behavior is byte-for-byte identical.
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry } from "./batches.ts";
+import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBoltGeometry, emberLogGeometry } from "./batches.ts";
 import { buildTowerLayer, buildTierMesh, TOWER_GLOW_ANCHORS, TOWER_LAYOUT } from "./meshes.ts";
 import { EnemyFleet } from "./enemies.ts";
 import { AllyFleet } from "./npcs.ts";
 import { ShotFX } from "./shotfx.ts";
+import { FireFX } from "./firefx.ts";
 import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import type { CameraController } from "./camera.ts";
 import type { FX } from "./vfx.ts";
@@ -26,7 +27,9 @@ import {
   NPC_DEFS,
   HitElement,
   type EnemyDef,
+  type SnapshotBuilding,
   type SnapshotEnemy,
+  type SnapshotNpc,
   type SimSnapshot,
 } from "../data/types.ts";
 
@@ -56,6 +59,8 @@ export class EntitySyncController {
   private bombs!: InstancedManager;
   private tracers!: InstancedManager;
   private frostBolts!: InstancedManager;
+  // Fire thrower: yaw-oriented burning log (ember projectile visual).
+  private embers!: InstancedManager;
 
   private towers = new Map<string, InstancedManager>();
   private sharedTowerMaterial!: THREE.MeshStandardMaterial;
@@ -124,9 +129,12 @@ export class EntitySyncController {
   // Per projectile: offset from the sim position to the muzzle at spawn; it shrinks to 0 as the
   // shot travels, so it blends onto its real trajectory.
   private projOrigin = new Map<number, { sx: number; sz: number; ox: number; oy: number; oz: number; L: number }>();
-  private static readonly VISUAL_RECIPE: Record<string, string> = { bullet: "sniper", bomb: "bomber", frost: "frost" };
-  private static readonly PROJ_BASE_Y: Record<string, number> = { bomb: 0.5, bullet: 0.55, frost: 0.55 };
+  private static readonly VISUAL_RECIPE: Record<string, string> = { bullet: "sniper", bomb: "bomber", frost: "frost", ember: "fireThrowerNpc" };
+  private static readonly PROJ_BASE_Y: Record<string, number> = { bomb: 0.5, bullet: 0.55, frost: 0.55, ember: 0.45 };
   private shotFx: ShotFX;
+  // Campfire fire: flames/smoke/embers/warmth rings per campfire, burning
+  // enemies, ember grabs, log trails, heal sparkles, revive bursts.
+  private fireFx: FireFX;
   private activeTowerEnts = new Set<number>();
   // Seconds a turret keeps its last firing direction before idling.
   private static readonly IDLE_HOLD = 2.5;
@@ -160,6 +168,13 @@ export class EntitySyncController {
   private prevNpcMeta = new Map<number, { x: number; z: number; r: number; g: number; b: number }>();
   private npcFlash = new Map<number, number>();
   private npcSeen = new Set<number>();
+  // Warmth-aura heals: per-NPC accumulator, flushed as one green "+N" +
+  // sparkles every 0.5 s (healing arrives as tiny per-tick hp rises).
+  private npcHealAcc = new Map<number, { amount: number; since: number; barY: number }>();
+  // Campfire building ids currently registered with FireFX (sell/despawn pruning).
+  private campfireIds = new Set<number>();
+  // Scratch: world position of a fire thrower's throwing hand (handWorld).
+  private tmpHand = { x: 0, y: 0, z: 0 };
 
   constructor(
     threeScene: THREE.Scene,
@@ -172,6 +187,7 @@ export class EntitySyncController {
     this.fleet = new EnemyFleet(ENEMY_DEFS, 1024);
     this.allyFleet = new AllyFleet(NPC_DEFS, 64);
     this.shotFx = new ShotFX(this.particles);
+    this.fireFx = new FireFX(this.particles);
     // HP bars: left-anchored unit plane for the fill (scaled by hp ratio),
     // plain plane for the dark backing. Unlit so the color ramp reads clearly.
     const hpFillGeo = new THREE.PlaneGeometry(1, 1);
@@ -224,6 +240,16 @@ export class EntitySyncController {
     );
     this.tracers.mesh.frustumCulled = false;
     this.tracers.mesh.castShadow = false;
+    // Fire thrower: short charred log with an HDR glowing tip; unlit so the
+    // vertex colors read as fire (same trick as the towers' lit layers).
+    this.embers = new InstancedManager(
+      emberLogGeometry(),
+      new THREE.MeshBasicMaterial({ vertexColors: true }),
+      256
+    );
+    this.embers.mesh.frustumCulled = false;
+    this.embers.mesh.castShadow = false;
+    this.embers.mesh.receiveShadow = false;
     // Frost: jagged icy-blue lightning, additive + flickering brightness.
     this.frostBolts = new InstancedManager(
       frostBoltGeometry(0.6),
@@ -417,6 +443,7 @@ export class EntitySyncController {
       this.bombs.mesh,
       this.tracers.mesh,
       this.frostBolts.mesh,
+      this.embers.mesh,
       this.blockerDecals.mesh,
       ...[...this.towers.values()].map((m) => m.mesh),
       ...[...this.buildings.values()].map((m) => m.mesh)
@@ -530,6 +557,10 @@ export class EntitySyncController {
     // old numbers would otherwise hover ~0.8 s over the empty map.
     this.dotAcc.clear();
     this.popups.reset();
+    // Campfire fire + heal accumulators: world reset drops every emitter.
+    this.npcHealAcc.clear();
+    this.campfireIds.clear();
+    this.fireFx.clear();
     for (const set of this.activeBuildingIds.values()) set.clear();
     this.allyFleet.clear();
   }
@@ -539,6 +570,9 @@ export class EntitySyncController {
     // Advance the GPU popup clock (single uTime uniform; buffer uploads are
     // triggered directly by popups.spawn/reset).
     this.popups.update(dt);
+    // Campfire flames/smoke/embers/warmth rings. Burning enemies, ember
+    // grabs, trails and sparkles are fed by the sync passes below.
+    this.fireFx.update(dt);
     const snap = buildSnapshot(this.sim, this.getCtx());
     if (snap.generation !== this.lastGeneration) {
       this.lastGeneration = snap.generation;
@@ -690,6 +724,17 @@ export class EntitySyncController {
       // Frosted shimmer around enemies slowed by the Frost tower.
       if (e.status?.kind === "slow") {
         this.particles.frostAura(e.x, e.z, dt);
+      } else if (e.status?.kind === "burn") {
+        // Burning enemies: flames + smoke on the body, growing with the
+        // number of distinct burn sources (stacks, Plan v2 2c).
+        this.fireFx.burning(
+          e.id,
+          e.x,
+          this.fleet.hpBarY(e.defId) * 0.5,
+          e.z,
+          e.status.stacks ?? 1,
+          dt
+        );
       }
     }
     this.fleet.syncActive(this.activeEnemyIds);
@@ -796,28 +841,58 @@ export class EntitySyncController {
       let origin = this.projOrigin.get(p.id);
       if (!origin) {
         const recipe = EntitySyncController.VISUAL_RECIPE[p.visual] ?? "cannon";
-        let best: { x: number; y: number; z: number } | null = null;
-        let bestScore = Infinity;
-        for (const m of this.towerMuzzle.values()) {
-          if (m.recipe !== recipe) continue;
-          const d = Math.hypot(m.wx - p.x, m.wz - z);
-          if (d > 3.2) continue; // the sim may already have advanced the shot a tick or two
-          const score = d - (m.recoil > 0.5 ? 1.5 : 0);
-          if (score < bestScore) {
-            bestScore = score;
-            best = m;
+        if (p.visual === "ember") {
+          // Thrown log: the visual start is the THROWING HAND, not a tower
+          // muzzle — the nearest fire-thrower NPC (VISUAL_RECIPE maps the
+          // visual to its NPC defId), same offset blend as the tower path.
+          // The hand slot exists from the previous frame's upsert; if the
+          // thrower is brand new, fall back to the sim start position.
+          let thrower: SnapshotNpc | null = null;
+          let bestD = 1.2;
+          for (const n of snap.npcs) {
+            if (n.defId !== recipe) continue;
+            const d = Math.hypot(n.x - p.x, n.z - z);
+            if (d < bestD) {
+              bestD = d;
+              thrower = n;
+            }
           }
-        }
-        origin = best
-          ? {
+          if (thrower && this.allyFleet.handWorld(thrower.id, this.tmpHand)) {
+            origin = {
               sx: p.x,
               sz: z,
-              ox: best.x - p.x,
-              oy: best.y - baseY,
-              oz: best.z - z,
-              L: 0.8 + 0.8 * Math.hypot(best.x - p.x, best.z - z),
+              ox: this.tmpHand.x - p.x,
+              oy: this.tmpHand.y - baseY,
+              oz: this.tmpHand.z - z,
+              L: 0.8 + 0.8 * bestD,
+            };
+          } else {
+            origin = { sx: p.x, sz: z, ox: 0, oy: 0, oz: 0, L: 1 };
+          }
+        } else {
+          let best: { x: number; y: number; z: number } | null = null;
+          let bestScore = Infinity;
+          for (const m of this.towerMuzzle.values()) {
+            if (m.recipe !== recipe) continue;
+            const d = Math.hypot(m.wx - p.x, m.wz - z);
+            if (d > 3.2) continue; // the sim may already have advanced the shot a tick or two
+            const score = d - (m.recoil > 0.5 ? 1.5 : 0);
+            if (score < bestScore) {
+              bestScore = score;
+              best = m;
             }
-          : { sx: p.x, sz: z, ox: 0, oy: 0, oz: 0, L: 1 };
+          }
+          origin = best
+            ? {
+                sx: p.x,
+                sz: z,
+                ox: best.x - p.x,
+                oy: best.y - baseY,
+                oz: best.z - z,
+                L: 0.8 + 0.8 * Math.hypot(best.x - p.x, best.z - z),
+              }
+            : { sx: p.x, sz: z, ox: 0, oy: 0, oz: 0, L: 1 };
+        }
         this.projOrigin.set(p.id, origin);
       }
       const u = Math.min(1, Math.hypot(p.x - origin.sx, z - origin.sz) / origin.L);
@@ -856,6 +931,20 @@ export class EntitySyncController {
         case "frost":
           this.renderBolt(this.frostBolts, p.id, { x: px, z: pz }, { dx: p.dx, dy: p.dy }, py, 0.55, 0.85, 1, true);
           break;
+        case "ember": {
+          // Thrown burning log: yaw-aligned to the flight direction (the
+          // geometry's +Z is the glowing tip), half-sine arc over the first
+          // 2.4 tiles of travel, ember tail behind it.
+          const dTrav = Math.hypot(p.x - origin.sx, z - origin.sz);
+          const pyArc = py + Math.sin(Math.min(1, dTrav / 2.4) * Math.PI) * 0.3;
+          this.tmpQuat.setFromAxisAngle(this.UP_Y, Math.atan2(p.dx, p.dy));
+          this.tmpScale.set(1, 1, 1);
+          this.tmpVec.set(px, pyArc, pz);
+          this.tmpMat4.compose(this.tmpVec, this.tmpQuat, this.tmpScale);
+          this.embers.place(p.id, this.tmpVec, this.tmpMat4, this.WHITE);
+          this.fireFx.trail(px, pyArc, pz);
+          break;
+        }
         default:
           // Cannon shell: dark iron ball on a flat arc height.
           this.projectiles.upsert(p.id, { x: px, y: py, z: pz }, this.WHITE);
@@ -867,6 +956,7 @@ export class EntitySyncController {
     this.bombs.syncActive(this.activeProjIds);
     this.tracers.syncActive(this.activeProjIds);
     this.frostBolts.syncActive(this.activeProjIds);
+    this.embers.syncActive(this.activeProjIds);
     this.particles.syncProjectiles(this.activeProjIds);
 
     // Impact VFX when a projectile disappears from the active set — each
@@ -1086,6 +1176,7 @@ export class EntitySyncController {
     for (const set of this.activeBuildingIds.values()) set.clear();
     this.activeDecalIds.clear();
     const seenBuildingIds = new Set<number>();
+    const seenCampfireIds = new Set<number>();
 
     for (const b of snap.buildings) {
       const def = BUILDING_DEFS[b.defId];
@@ -1175,6 +1266,22 @@ export class EntitySyncController {
         this.blockerDecals.place(b.id, { x: b.blockerX, y: 0.05, z: b.blockerZ }, this.tmpMat4, this.tmpColor);
         this.activeDecalIds.add(b.id);
       }
+
+      // FireFX: the living fire follows the building — flames/smoke/embers
+      // scale with the tier, the warmth ring with the garrison's per-tier
+      // attack range (Lv1 1.5 / Lv2 2.2 / Lv3 3.0).
+      if (b.defId === "campfire") {
+        const ranges = NPC_DEFS.fireThrowerNpc.attackRangeTiers;
+        this.fireFx.setCampfire(
+          b.id,
+          b.x,
+          b.z,
+          b.tier,
+          b.npcAlive,
+          ranges?.[b.tier] ?? NPC_DEFS.fireThrowerNpc.attackRange
+        );
+        seenCampfireIds.add(b.id);
+      }
     }
 
     for (const [key, mgr] of this.buildings) {
@@ -1189,6 +1296,12 @@ export class EntitySyncController {
         this.buildingLevelPop.delete(id);
       }
     }
+
+    // Sold/despawned campfires: drop their FireFX emitters.
+    for (const id of this.campfireIds) {
+      if (!seenCampfireIds.has(id)) this.fireFx.removeCampfire(id);
+    }
+    this.campfireIds = seenCampfireIds;
   }
 
   // --- Friendly NPCs (rev8) ---------------------------------------------------
@@ -1212,6 +1325,14 @@ export class EntitySyncController {
       else this.npcFlash.set(id, next);
     }
 
+    // Campfires for the sit-facing override: seated throwers look at the
+    // flames (the bench sits BEHIND the slot, so the sim's idle outward
+    // facing would put a seated NPC into the pit).
+    const campfires: SnapshotBuilding[] = [];
+    for (const b of snap.buildings) {
+      if (b.defId === "campfire") campfires.push(b);
+    }
+
     for (const n of snap.npcs) {
       this.activeNpcIds.add(n.id);
       const def = NPC_DEFS[n.defId];
@@ -1219,12 +1340,35 @@ export class EntitySyncController {
       // Attack rising edge: the snapshot flag is a 0.15s window, so at 30fps /
       // 3x speed exactly one lunge plays per swing.
       const wasAttacking = this.prevNpcAttacking.get(n.id) ?? false;
-      if (n.attacking && !wasAttacking) this.allyFleet.attack(n.id);
+      if (n.attacking && !wasAttacking) {
+        this.allyFleet.attack(n.id);
+        // Windup start (rising edge): ember puff at the throwing hand —
+        // fire throwers only. The hand slot exists from the last frame;
+        // the 0.15 s windup spans ~9 frames, so a missed first frame is fine.
+        if (def.mode === "ranged" && this.allyFleet.handWorld(n.id, this.tmpHand)) {
+          this.fireFx.emberGrab(this.tmpHand.x, this.tmpHand.y, this.tmpHand.z);
+        }
+      }
       this.prevNpcAttacking.set(n.id, n.attacking);
 
-      // Hit flash on hp drop.
+      // Hit flash on hp drop. An hp RISE can only be the warmth aura (the
+      // only heal source in the sim): accumulate it and flush as one green
+      // "+N" every 0.5 s with sparkles — summed ticks, like the burn DoT.
       const prevHp = this.prevNpcHealth.get(n.id);
-      if (prevHp !== undefined && n.hp < prevHp) this.npcFlash.set(n.id, 0.07);
+      if (prevHp !== undefined) {
+        if (n.hp > prevHp) {
+          const acc = this.npcHealAcc.get(n.id);
+          if (acc) acc.amount += n.hp - prevHp;
+          else
+            this.npcHealAcc.set(n.id, {
+              amount: n.hp - prevHp,
+              since: this.simTime,
+              barY: this.allyFleet.hpBarY(n.defId) + 0.2,
+            });
+        } else if (n.hp < prevHp) {
+          this.npcFlash.set(n.id, 0.07);
+        }
+      }
       this.prevNpcHealth.set(n.id, n.hp);
       this.prevNpcMeta.set(n.id, { x: n.x, z: n.z, r: def.color[0], g: def.color[1], b: def.color[2] });
 
@@ -1232,7 +1376,35 @@ export class EntitySyncController {
       const tint = this.tmpColor.setRGB(1, 1, 1);
       if (flash > 0) tint.lerp(this.WHITE, Math.min(1, flash / 0.07) * 0.8);
 
-      this.allyFleet.upsert(n.id, n.defId, n.x, n.z, n.facingX, n.facingZ, dt, tint);
+      // Fire throwers: sit by the fire while idle (no target, no windup) and
+      // look at the flames while seated; stand ready as soon as anything is
+      // in range. The pose attribute only affects style-2 NPCs.
+      let facingX = n.facingX;
+      let facingZ = n.facingZ;
+      if (def.mode === "ranged") {
+        const sit = !n.attacking && !n.hasTarget;
+        this.allyFleet.setSitting(n.id, sit);
+        if (sit) {
+          let best: SnapshotBuilding | null = null;
+          let bestD2 = Infinity;
+          for (const c of campfires) {
+            const dx = c.x - n.x;
+            const dz = c.z - n.z;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              best = c;
+            }
+          }
+          if (best) {
+            const d = Math.sqrt(bestD2) || 1;
+            facingX = (best.x - n.x) / d;
+            facingZ = (best.z - n.z) / d;
+          }
+        }
+      }
+
+      this.allyFleet.upsert(n.id, n.defId, n.x, n.z, facingX, facingZ, dt, tint);
 
       // HP bar over the head — faction-colored fill on a dark faction-tinted
       // backing (instanceColor on the SHARED enemy bar managers, rev7).
@@ -1253,6 +1425,22 @@ export class EntitySyncController {
     }
     this.allyFleet.syncActive(this.activeNpcIds);
 
+    // Flush summed aura-heal numbers: one green "+N" per 0.5 s window with
+    // sparkles; residue < 1 carries into the next heal episode (mirrors
+    // flushDotPopups, but nothing is ever dropped — healing is slow).
+    for (const [id, acc] of this.npcHealAcc) {
+      if (this.simTime - acc.since < 0.5) continue;
+      const whole = Math.floor(acc.amount);
+      if (whole < 1) continue;
+      const meta = this.prevNpcMeta.get(id);
+      if (meta) {
+        this.popups.spawnFor(id, meta.x, acc.barY, meta.z, whole, DamageType.HEAL);
+        this.fireFx.healSparkles(meta.x, 0.3, meta.z);
+      }
+      acc.amount -= whole;
+      acc.since = this.simTime;
+    }
+
     // Death diff: ids that vanished -> corpse fall + burst (render-side only;
     // the sim purged them long ago).
     for (const [id, meta] of this.prevNpcMeta) {
@@ -1263,16 +1451,25 @@ export class EntitySyncController {
         this.prevNpcHealth.delete(id);
         this.prevNpcAttacking.delete(id);
         this.npcFlash.delete(id);
+        this.npcHealAcc.delete(id);
       }
     }
 
-    // Revive/spawn puff: freshly seen ids get a golden burst + ring.
+    // Revive/spawn puff: freshly seen ids get a golden burst + ring. Fire
+    // throwers get the campfire's ember spiral + light column instead — this
+    // also covers the Lv3 warmth revive (the fallen entity is purged and the
+    // revived thrower respawns as a fresh entity, so "newly seen" is the only
+    // rising edge the render can diff).
     for (const id of this.activeNpcIds) {
       if (!this.npcSeen.has(id)) {
         const n = snap.npcs.find((x) => x.id === id);
         if (n) {
-          this.particles.burst(n.x, 0.4, n.z, 1.6, 0.5, 1.6, 1.2, 0.45, 10, 0.8);
-          this.particles.ring(n.x, 0.06, n.z, 0.7, 0.45, 1.4, 1.1, 0.5);
+          if (NPC_DEFS[n.defId]?.mode === "ranged") {
+            this.fireFx.reviveBurst(n.x, n.z);
+          } else {
+            this.particles.burst(n.x, 0.4, n.z, 1.6, 0.5, 1.6, 1.2, 0.45, 10, 0.8);
+            this.particles.ring(n.x, 0.06, n.z, 0.7, 0.45, 1.4, 1.1, 0.5);
+          }
         }
       }
     }

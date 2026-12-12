@@ -360,6 +360,46 @@ function paint(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
   return gg;
 }
 
+// Like paint(), but multiplies the color by `mul` so values > 1 are baked in.
+// On an unlit material (MeshBasicMaterial) those HDR vertices read as glow —
+// same trick the towers' "lit" layers use for gems/orbs/fuses.
+function paintGlow(g: THREE.BufferGeometry, hex: number, mul: number): THREE.BufferGeometry {
+  const gg = g.toNonIndexed();
+  const count = gg.attributes.position.count;
+  const colors = new Float32Array(count * 3);
+  const c = new THREE.Color(hex).multiplyScalar(mul);
+  for (let i = 0; i < count; i++) {
+    colors[i * 3 + 0] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
+  }
+  gg.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return gg;
+}
+
+// Thrown burning log for the fire thrower (campfire "ember" projectile):
+// a short charred cylinder along +Z with a glowing ember collar and a bright
+// HDR tip at the front end. The instance is yaw-rotated toward the flight
+// direction, so the tip always leads.
+export function emberLogGeometry(): THREE.BufferGeometry {
+  // Charred body: cylinder axis rotated from +Y to +Z, slightly tapered
+  // toward the tip end.
+  const body = new THREE.CylinderGeometry(0.024, 0.032, 0.26, 6);
+  body.rotateX(Math.PI / 2);
+  // Ember collar around the hot half of the log.
+  const collar = new THREE.SphereGeometry(0.03, 6, 5);
+  collar.scale(1, 1, 1.4);
+  collar.translate(0, 0, 0.09);
+  // Bright flame tip (cone apex points +Y -> rotated to +Z, i.e. forward).
+  const tip = new THREE.ConeGeometry(0.024, 0.08, 5);
+  tip.rotateX(Math.PI / 2);
+  tip.translate(0, 0, 0.16);
+  return mergeGeometries(
+    [paint(body, 0x3a2616), paintGlow(collar, 0xff7a1f, 1.8), paintGlow(tip, 0xffd75e, 2.4)],
+    false
+  )!;
+}
+
 // Round black powder bomb: dark iron ball, grey fuse stub, ember spark tip.
 // Vertex-colored so one material covers all three parts.
 export function bombGeometry(): THREE.BufferGeometry {

@@ -124,10 +124,13 @@ async function init() {
       buildTile = { ...buildTile, target: { kind: "building", defId } };
       useUI.getState().setBuildMenu(buildTile);
       game.setPlacement(buildTile.target);
-      // Outpost: leash ring as range preview. Guard: no ring (the blocker-tile
-      // decal preview in the placement controller is the indicator instead).
-      const leash = npcStats(defId, 0).leashRange;
-      game.setSelectedTile(buildTile.col, buildTile.row, leash, leash <= 0);
+      // Range-ring preview: campfire shows its warmth/throw range (Lv1 — it
+      // scales with tier once built/selected), outpost its leash. Guard: no
+      // ring (the blocker-tile decal preview in the placement controller is
+      // the indicator instead).
+      const s0 = npcStats(defId, 0);
+      const ringRange = defId === "campfire" ? s0.attackRange : s0.leashRange;
+      game.setSelectedTile(buildTile.col, buildTile.row, ringRange, ringRange <= 0);
     },
     onConfirmBuild: () => {
       if (!buildTile) return;
@@ -313,11 +316,12 @@ async function init() {
       critChance: stats.critChance,
       critBoost: stats.critBoost,
     });
-    // Keep the float panel pinned to the building tile (leash ring for
-    // outposts, no ring for guard posts).
+    // Keep the float panel pinned to the building tile. Range ring: campfire
+    // shows its current-tier warmth/throw range (rescales on upgrade),
+    // outpost its leash, guard posts stay ring-less.
     if (selectedBuildingTile) {
-      const leash = stats.leashRange;
-      game.setSelectedTile(selectedBuildingTile.col, selectedBuildingTile.row, leash, leash <= 0);
+      const ringRange = b.defId === "campfire" ? stats.attackRange : stats.leashRange;
+      game.setSelectedTile(selectedBuildingTile.col, selectedBuildingTile.row, ringRange, ringRange <= 0);
     }
   }
   useUI.getState().bindHandlers(handlers);

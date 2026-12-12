@@ -760,6 +760,16 @@ test("campfire: overkill protection sends only one volley at 1-HP enemy", () => 
   assert.ok(B.get(sim.comps.Health).current < 500, "the other throwers hit the healthy enemy");
 });
 
+test("campfire: throw/warmth range grows with tier (1.5 / 2.2 / 3.0)", () => {
+  // Data-Plumbing: npcStats löst attackRangeTiers nach Gebäude-Tier auf.
+  assert.equal(npcStats("campfire", 0).attackRange, 1.5);
+  assert.equal(npcStats("campfire", 1).attackRange, 2.2);
+  assert.equal(npcStats("campfire", 2).attackRange, 3.0);
+  // Andere NPCs haben keine Tier-Range (flacher Fallback).
+  assert.equal(npcStats("guard", 2).attackRange, 0.6);
+  assert.equal(npcStats("outpost", 2).attackRange, 0.9);
+});
+
 test("campfire warmth aura: Lv1 none, Lv2 heals in radius only, Lv3 revives at 60% HP", () => {
   // Lv1: kein Heil (healPctPerSec[0] = 0, reviveAfter[0] = null).
   const sim = createSim();
@@ -791,11 +801,17 @@ test("campfire warmth aura: Lv1 none, Lv2 heals in radius only, Lv3 revives at 6
   const victim = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
   victim.get(sim.comps.Health).current = 0;
   step(sim, ctx, 1); // cleanup purgt den Leichnam
-  step(sim, ctx, 310); // 5 s Revive-Fenster
+  step(sim, ctx, 310); // 5 s Revive-Fenster (+ Puffer: der Timer erreicht 5.0
+  //   erst bei Frame 301 wegen 1/60-Float-Akkumulation)
   const idsAfter = b.get(sim.comps.Building).npcIds as number[];
   assert.equal(idsAfter.length, 3, "slot refilled by warmth revive");
   const revived = sim.world.getEntity(idsAfter[2])!.get(sim.comps.Health);
-  assert.ok(Math.abs(revived.current - revived.max * 0.6) < 1e-6, `revived at 60% HP: ${revived.current}`);
+  // Revive spawnpt bei 60 %; die restlichen ~9 Frames des Schritts heilen mit
+  // Lv3-Aura (4 %/s → max ~60.1 HP). Toleranz: [60 %, 62 %) statt exakt 60 %.
+  assert.ok(
+    revived.current >= revived.max * 0.6 && revived.current < revived.max * 0.62,
+    `revived at ~60% HP (aura drift tolerated): ${revived.current}`
+  );
 });
 
 test("campfire: sell refunds full investment between waves", () => {

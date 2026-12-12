@@ -319,3 +319,236 @@ Do not re-explore the codebase or run tile-probe scripts—apply the implementat
 
 Read only the exact target regions if needed for clean anchors, apply all changes, and run the test suite to verify everything passes.
 ###############################################################
+
+
+ ✅ All 28 tests pass, typecheck green.
+
+ The bug (root cause & fix)
+
+ Mechanism: warmth runs before cleanup in the system order. An NPC at HP = 0 doesn't get its Dead tag until cleanup — but warmth's heal loop only
+ checked npc.has(Dead), so it healed the dying victim 0 → 0.066 HP in the same tick. Cleanup then saw 0.066 > 0 → victim never died, was never purged,
+ the slot never opened → no revive, and the victim aura-healed back to full. idsAfter[2] was just the original Lv3 thrower at 99 HP.
+
+ Fix 1 — src/sim/systems/warmth.ts: the heal loop now reads Health up front and skips h.current <= 0 NPCs (mirrors cleanup's exact death condition, with
+ a comment explaining the bug). This is a general correctness fix: no system running pre-cleanup may resurrect a lethally-damaged NPC via healing.
+
+ Fix 2 — src/sim/sim.test.ts: replaced the exact 1e-6 assertion with a [60 %, 62 %)  range. I verified empirically why the exact assertion was fragile:
+ 300 × (1/60) accumulates to 4.999999999999987 — the revive timer only crosses 5.0 at frame 301, leaving 9 aura-heal frames (59.4 → ~59.99 HP). The
+ npcIds.length === 3 assert still proves the revive happened; the range tolerates the drift. (Note: Lv3 heal is 4 %/s per the data, not 6 %/s — the
+ margin is even larger than estimated.)
+
+ Step 2 summary (campfire, Plan v2)
+
+ - Building + garrison: campfire spawns throwers on CAMPFIRE_LAYOUT slots; upgrades add throwers (1 → 2 → 3), full refund on sell between waves.
+ - Attacks: ranged throwers with 0.15 s windup → homing projectile with lead (velocity × flight time), direct damage + burn status; per-throw crit.
+ - Burn stacking: repeated hits from the same source never stack; multiple sources stack up to a cap of 3 (verified: 3 × Lv3 burn = 10.5 dps).
+ - Overkill protection: reserved-damage map (in-flight projectiles + windup throwers) prevents multiple volleys reserving the same near-dead enemy when
+   healthier targets exist.
+ - Warmth aura: Lv1 none → Lv2 heals 3 %/s in radius (highest rate wins, no stacking) → Lv3 heals 4 %/s and revives fallen throwers after 5 s at 60 % HP
+   via a building-persistent timer.
+ - Garrison hygiene: garrisonSystem filters npcIds to live entities every tick (no ghost IDs); wave-start rising-edge refill unchanged.
+ - Tests: 7 new campfire tests (slots/upgrades, windup+burn, stacking cap, fast-runner hit, overkill, warmth aura, sell refund) — 28/28 green.
+
+ ##########################################
+
+  Yes — confirmed against the code. Here's the verified state:
+
+ ✅ Done
+
+ ┌───────────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+ │ Step              │ Status                                                                                                                          │
+ ├───────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+ │ Schritt 1 — Daten │ campfire + fireThrowerNpc in types.ts, warmth fields, CAMPFIRE_LAYOUT moved to types.ts                                         │
+ ├───────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+ │ Schritt 2a–2c —   │ ranged mode, windup/release, lead + homing, overkill reserved map, per-source burn stacking (applyBurnStatus), sourceId,        │
+ │ Sim               │ Status.sources, snapshot stacks                                                                                                 │
+ ├───────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+ │ Schritt 2d —      │ warmth.ts (heal + building-persistent revive timer), registered after npcCombat                                                 │
+ │ Wärme             │                                                                                                                                 │
+ ├───────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+ │ Schritt 4 — Tests │ All 7 campfire tests + bugfix → 28/28 green, typecheck clean                                                                    │
+ └───────────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+ One plan detail already handled differently (better): 2b.6 "reservedDamage abziehen bei Treffen/Verfallen" — the implementation rebuilds reserved fresh
+ from live projectiles + windups every tick, so reservations self-expire when a projectile dies. Nothing to decrement.
+
+ ❌ Left — Schritt 3 (Render-Wiring)
+
+ Verified: entitySync.ts has zero FireFX references, batches.ts has no emberLogGeometry, and the sim still spawns the placeholder visual: "shell"
+ (src/sim/systems/buildings.ts:290). The assets (firefx.ts, npcs.ts thrower style, meshes.ts campfire tiers) exist but are unwired:
+
+ 1. entitySync.ts — FireFX hooks: instantiate new FireFX(this.particles) + fireFx.update(dt) per frame; setCampfire(b.id, x, z, tier, aliveCount, 2.2)
+    for campfires / removeCampfire(id) on sell / clear() on restart; burning(e.id, ...) for burn enemies; allies.setSitting(...) + emberGrab() on the
+    attacking rising-edge via handWorld(); healSparkles() + DamageType.HEAL popup (summed ticks); reviveBurst() on alive false→true.
+ 2. batches.ts: emberLogGeometry() — short cylinder along +Z, glowing tip (vertex color + HDR).
+ 3. entitySync.ts projectile switch: "ember" case — yaw-oriented instance, start from handWorld(npcId) instead of tower muzzle, arc py += sin(min(1,
+    dTrav/2.4)·π)·0.3, fireFx.trail(px, py, pz).
+ 4. Constants: PROJ_BASE_Y.ember = 0.45, VISUAL_RECIPE.ember = "fireThrowerNpc".
+ 5. Sim one-liner (goes together with 3–4): flip the placeholder visual: "shell" → "ember" in buildings.ts:290.
+
+
+ ❌ Then — Schritt 5 (Balance-Feinschliff)
+ Playtest-only: plan flags Lv3 as possibly overtuned (30 single-target DPS + burn for 315g vs cannon 18.8 for 275g); candidate tweak damage 6 → 5.
+ #########################################################
+
+ ✅ Done — Schritt 3 (Render-Wiring) — typecheck clean, 28/28 Tests grün
+
+ Geändert:
+ - src/render/batches.ts: paintGlow() (HDR-Velocity-Colors > 1 = Glow auf unlit Material) +
+   emberLogGeometry() — verkohlter Zylinder entlang +Z, Ember-Kragen (0xff7a1f ×1.8), helle
+   Spitze (0xffd75e ×2.4), gemergt; Instance wird per Yaw in Flugrichtung gedreht.
+ - src/data/types.ts + src/sim/snapshot.ts: SnapshotNpc.hasTarget (= targetId != null).
+   Nötig weil `attacking` nur das 0.15s-Windup-Fenster ist — ohne Ziel-Info würde der Werfer
+   die ganze Cooldown-Zeit sitzen, obwohl Gegner in Range sind.
+ - src/sim/systems/buildings.ts: Placeholder visual: "shell" → "ember" (die eine Sim-Zeile).
+ - src/render/entitySync.ts (Kern des Wiring):
+   * FireFX instanziiert (this.fireFx), update(dt) pro Frame, clear() bei Reset.
+   * embers-InstancedManager (emberLogGeometry, MeshBasicMaterial vertexColors, 256, unlit).
+   * syncBuildings: setCampfire(b.id, x, z, tier, npcAlive, attackRange) + removeCampfire()
+     fürverkaufte/LöschCampfires (campfireIds-Seen-Set).
+   * syncEnemies: burning(e.id, x, hpBarY*0.5, z, stacks, dt) bei status.kind === "burn".
+   * syncProjectiles: "ember"-Zweig — Start aus handWorld() des nächsten fireThrowerNpc
+     (VISUAL_RECIPE.ember), gleicher Offset-Blend wie Tower-Muzzle; Switch-Case: Half-Sine-
+     Bogen py += sin(min(1, dTrav/2.4)·π)·0.3, Yaw = atan2(p.dx, p.dy) (Spitze +Z führt),
+     fireFx.trail() pro Frame. PROJ_BASE_Y.ember = 0.45.
+   * syncNpcs: Sitz-Logik — setSitting(n.id, !attacking && !hasTarget) nur für ranged;
+     sitzende Werfer schauen zum nächsten Campfire (Sim-Idle-Facing zeigt nach außen und
+     die Bank sitzt hinter dem Slot — sonst säße der Werfer im Feuer). emberGrab() an der
+     Hand bei Windup-Rising-Edge. Heilung: HP-Rise (wärm Aura ist die einzige Heil-Quelle)
+     wird pro NPC akkumuliert und alle 0.5s als eine grüne "+N" (DamageType.HEAL, spawnFor)
+     + healSparkles() geflusht; Rest < 1 geht in die nächste Episode (nichts verloren,
+     wie flushDotPopups, aber ohne Drop). Tod räumt npcHealAcc mit weg.
+   * Revive-Burst: frisch gesehene fireThrowerNpc bekommen reviveBurst() statt des generischen
+     Bursts — der Lv3-Wärme-Revive spawnet eine NEUE Entity (tote werden jeden Tick purged,
+     IDs recyceln nie), deshalb ist "newly seen" die einzige Detektierbare Rising-Edge.
+     Nebeneffekt: Erst-Platzierung/Upgrade/Garrison-Nachschub bekommen ebenfalls den
+     Ember-Burst (passt zum Theme "Campfire ruft den Werfer").
+
+ Abweichungen vom Plan (beide bewusst):
+ 1. hasTarget statt nur `attacking` für die Sitz-Logik (sonst sitzen Werfer mit Ziel in Range).
+ 2. reviveBurst via "newly seen"-Diff statt "alive false→true" (letzeres ist bei der
+    Entity-Lifecycle nicht detektierbar).
+
+ ❌ Left — Schritt 5 (Balance-Feinschliff): Playtest; Kandidat damage 6 → 5 bei
+ NPC_DEFS.fireThrowerNpc (Lv3 evtl. over tuned: 30 DPS + Burn für 315g vs Kanone 18.8 für 275g).
+
+  Step 3 (Render-Wiring) is complete and verified. Final state:
+
+ What was wired
+
+ src/render/batches.ts
+ - paintGlow(g, hex, mul) — HDR vertex colors (>1) that read as glow on unlit materials
+ - emberLogGeometry() — charred log along +Z, ember collar (0xff7a1f ×1.8), bright tip (0xffd75e ×2.4)
+
+ src/data/types.ts + src/sim/snapshot.ts
+ - SnapshotNpc.hasTarget (targetId != null) — necessary because attacking is only the 0.15 s windup window; without it throwers would sit while enemies
+   are in range
+
+ src/sim/systems/buildings.ts — the one authorized sim line: visual: "shell" → "ember"
+
+ src/render/entitySync.ts — the full wiring:
+ - FireFX instantiated, update(dt) per frame, clear() on world reset
+ - embers InstancedManager (unlit, 256, no shadows)
+ - Campfires: setCampfire(id, x, z, tier, npcAlive, attackRange) + removeCampfire() on sell/despawn via a seen-set
+ - Burning enemies: fireFx.burning(e.id, x, hpBarY·0.5, z, stacks, dt)
+ - Ember projectiles: start blended from the nearest thrower's handWorld() (same offset logic as tower muzzles), yaw-aligned log with glowing tip
+   leading, half-sine arc py += sin(min(1, dTrav/2.4)·π)·0.3, fireFx.trail()
+ - Throwers: sit only when !attacking && !hasTarget, face the nearest campfire while seated (sim's idle facing points outward — bench is behind the
+   slot); emberGrab() at the hand on windup rising edge
+ - Warmth heals: hp-rise accumulator per NPC, flushed every 0.5 s as one green "+N" (DamageType.HEAL via spawnFor) + healSparkles(); residue < 1 carries
+   into the next episode (mirrors flushDotPopups but never drops — a 3 %/s heal would otherwise never pop)
+ - Revive: freshly-seen throwers get reviveBurst() — the Lv3 revive spawns a new entity (dead ones are purged every tick, ids never recycle), so "newly
+   seen" is the only detectable rising edge
+
+ Verification
+
+ - npx tsc --noEmit — clean
+ - npm test — 28/28 green
+ - Docs/CampfirePlan.md — status section appended (incl. the two deliberate deviations)
+
+ Remaining: Step 5 (Balance-Feinschliff) — playtest only; candidate tweak damage 6 → 5 in NPC_DEFS.fireThrowerNpc if the Lv3 campfire feels overtuned.
+
+---
+
+## ✅ Nachtrag — Per-Tier-Range + Vorschau-Ring (nach Schritt 3)
+
+Auf Wunsch: Wärme-Aura/Wurfreichweite wächst mit dem Campfire-Tier, plus
+Range-Ring für die Gebäude-Vorschau und -Auswahl.
+
+### Daten
+
+- `NpcDef.attackRangeTiers?: number[]` (Index = Gebäude-Tier 0–2, Fallback
+  `attackRange`) — neu in `src/data/types.ts`.
+- `NPC_DEFS.fireThrowerNpc`: `attackRange: 1.5` (Basis = Lv1) +
+  `attackRangeTiers: [1.5, 2.2, 3.0]`. Begründung: Lv1 deckt alle 8
+  umliegenden Tiles ab (Diagonale √2 ≈ 1.41 < 1.5); Lv2/Lv3 ≈ 2/3 Tiles —
+  Ecken/Kanten können outside des Kreis-Radius liegen (gewollt: Radius, kein
+  Tile-Muster).
+
+### Sim
+
+- `npcStats()` (`src/sim/world.ts`): `attackRange: npc.attackRangeTiers?.[tier] ?? npc.attackRange` —
+  gilt für Zielung + Wurf (buildings.ts liest nur `stats.attackRange`).
+- `warmth.ts`: Aura-Radius jetzt `attackRangeTiers?.[bu.tier] ?? attackRange` —
+  Heil-Radius wächst mit dem Tier (Revive bleibt tierunabhängig, Timer pro Gebäude).
+
+### Render / UI
+
+- `entitySync.ts`: `fireFx.setCampfire(...)` bekommt den Per-Tier-Radius —
+  der FireFX-Wärmepuls skaliert mit (Lv2 gold, Lv3 heller + zweiter Ring).
+- `main.tsx`: Gebäude-Range-Ring (Placement-Vorschau + Auswahl) —
+  Campfire zeigt `attackRange` (Lv1 bei der Vorschau, aktueller Tier bei
+  Auswahl, skaliert mit jedem Upgrade via `refreshSelectedBuilding`);
+  Outpost bleibt Leash-Ring, Guard bleibt ringlos (Blocker-Decal).
+  HUD-Float-Panel zeigt die Per-Tier-Range automatisch (liest `stats.attackRange`).
+
+### Verifikation
+
+- `npx tsc --noEmit` — clean; `npm test` — 29/29 green
+  (neuer Test: "campfire: throw/warmth range grows with tier (1.5 / 2.2 / 3.0)").
+- Bestehende Tests unverändert grün: Wurf-Tests (Feind auf Distanz ≤ 1.38 vom
+  Werfer < 1.5), Overkill-Test (Lv3, 3.0), Wärme-Test (Guard bei Distanz 3
+  outside Lv2-Radius 2.2).
+
+Remaining: Step 5 (Balance-Feinschliff) — Playtest; Kandidat `damage 6 → 5`
+ggf. neu bewerten, da Lv1 jetzt deutlich kürzere Reichweite hat.
+
+
+
+ Done — both features are implemented, typecheck clean, 29/29 tests green.
+
+ Per-tier range (aura + throw)
+
+ src/data/types.ts
+ - New NpcDef.attackRangeTiers?: number[] (index = building tier 0–2, falls back to attackRange)
+ - fireThrowerNpc: attackRange: 1.5 + attackRangeTiers: [1.5, 2.2, 3.0]
+     - Lv1 = 1.5 → covers all 8 surrounding tiles (diagonal √2 ≈ 1.41 < 1.5)
+     - Lv2 = 2.2 → ~2 tiles (current value kept)
+     - Lv3 = 3.0 → ~3 tiles; edge/corner tiles may fall outside the circle — as agreed, radius-based, no tile pattern
+
+ Sim wiring (single source of truth, both consumers read the same value):
+ - world.ts npcStats(): attackRange: npc.attackRangeTiers?.[tier] ?? npc.attackRange → throw range/targeting scales (buildings.ts reads
+   stats.attackRange only)
+ - warmth.ts: aura radius = per-tier value → heal area grows with tier (revive stays tier-independent, per-building timer)
+
+ Building preview scaling ring
+
+ src/main.tsx — campfire now gets a range ring in both places:
+ - Placement preview (onSelectBuildBuilding): ring at the build tile with the Lv1 range (1.5). Outpost keeps its leash ring, guard stays ring-less
+   (blocker decal).
+ - Selected building (refreshSelectedBuilding): ring with the current tier's range — and since upgrades call refreshSelectedBuilding, the ring rescales
+   on every upgrade (1.5 → 2.2 → 3.0).
+
+ Also wired: the FireFX warmth pulse ring (entitySync.ts → setCampfire) now uses the per-tier radius, and the HUD float panel shows the per-tier range
+ automatically (it reads stats.attackRange).
+
+ Verification
+
+ - npx tsc --noEmit clean, npm test 29/29
+ - New test: campfire: throw/warmth range grows with tier (1.5 / 2.2 / 3.0)
+ - Existing tests unaffected (checked distances: throw tests ≤ 1.38 from thrower < 1.5; overkill test is Lv3 with range 3.0; warmth test's guard at
+   distance 3 stays outside the Lv2 radius 2.2)
+ - Status appended to Docs/CampfirePlan.md
+
+ Note for the Step 5 playtest: Lv1 now has a much smaller footprint, so the old "damage 6 → 5" candidate may no longer be needed — worth re-evaluating
+ in play.

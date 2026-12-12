@@ -286,8 +286,9 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
                   damage: isCrit ? stats.damage * npcDef.critBoost : stats.damage,
                   radius: 0,
                   kind: "projectile",
-                  // Platzhalter bis Schritt 3 (ember-Visual + Bogen).
-                  visual: "shell",
+                  // Ember-Visual (Schritt 3): der Render zieht den Start per
+                  // handWorld in die Hand und legt Bogen + Glut-Schweif dazu.
+                  visual: "ember",
                   tracer: false,
                   sourceId: npc.id,
                   crit: isCrit,

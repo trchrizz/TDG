@@ -139,8 +139,9 @@ export interface BuildingDef {
     damageMultiplier: number;
   }[];
   // Wärme-Aura (Campfire, Plan v2). Index = Tier (0..2). Der Aura-Radius ist
-  // NPC_DEFS[def.npcDefId].attackRange, gemessen vom Feuer-Mittelpunkt, und
-  // wirkt auf ALLE Garnisons-NPCs im Radius (eigene Werfer, Guard, Outpost).
+  // NPC_DEFS[def.npcDefId].attackRange bzw. attackRangeTiers[tier], gemessen
+  // vom Feuer-Mittelpunkt, und wirkt auf ALLE Garnisons-NPCs im Radius
+  // (eigene Werfer, Guard, Outpost).
   warmth?: {
     // % der Max-HP pro Sekunde: [Lv1, Lv2, Lv3] = [0, 0.03, 0.04].
     healPctPerSec: number[];
@@ -159,8 +160,12 @@ export interface NpcDef {
   damage: number;
   // Sekunden zwischen NPC-Schlägen.
   attackCooldown: number;
-  // Nahkampf-Distanz (Tiles).
+  // Nahkampf-Distanz (Tiles) — Fallback, falls attackRangeTiers fehlt.
   attackRange: number;
+  // Optional: Reichweite pro Gebäude-Tier (Index 0–2 = Lv1–Lv3). Campfire-
+  // Werfer nutzen das: Lv1 deckt nur die umliegenden Tiles ab, Wurfreichweite
+  // UND Wärme-Aura wachsen mit jedem Upgrade.
+  attackRangeTiers?: number[];
   // NPC-Crit (rev9): Guard + Outpost-Söldner critten wie Türme — Würfel
   // pro Schlag in npcCombatSystem, Bonus geht auf den Treffer (goldener
   // "!"-Popup via hitCrit). Gleiche Starts wie die Türme: 3 % / ×1.1.
@@ -558,8 +563,8 @@ export const BUILDING_DEFS: Record<string, BuildingDef> = {
       { cost: 75, healthMultiplier: 1.4, damageMultiplier: 1.4 },
       { cost: 150, healthMultiplier: 1.8, damageMultiplier: 1.75 },
     ],
-    // Wärme-Aura (Radius = attackRange 2.2): Lv2 heilt 3 %/s, Lv3 weckt
-    // gefallene Garnison-NPCs nach 5 s mit 60 % HP auf.
+    // Wärme-Aura (Radius = attackRange pro Tier: 1.5/2.2/3.0): Lv2 heilt
+    // 3 %/s, Lv3 weckt gefallene Garnison-NPCs nach 5 s mit 60 % HP auf.
     warmth: { healPctPerSec: [0, 0.03, 0.04], reviveAfter: [null, null, 5], revivePct: 0.6 },
   },
 };
@@ -600,7 +605,11 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     damage: 6,
     attackCooldown: 1.6,
     // Fernkampf — größer als Nahkampf; zugleich der Wärme-Aura-Radius.
-    attackRange: 2.2,
+    // Pro Tier: Lv1 deckt nur die umliegenden Tiles ab (Diagonale √2 ≈ 1.41
+    // < 1.5), Lv2 ≈ 2 Tiles, Lv3 ≈ 3 Tiles. Rand-/Ecken-Tiles können außerhalb
+    // des Kreis-Radius liegen — gewollt (Radius, kein Tile-Muster).
+    attackRange: 1.5,
+    attackRangeTiers: [1.5, 2.2, 3.0],
     critChance: 0.03,
     critBoost: 1.1,
     mode: "ranged",
@@ -849,6 +858,9 @@ export interface SnapshotNpc {
   facingZ: number;
   // Zeitfenster (attackTimer > cooldown - 0.15), kein 1-Tick-Bolean.
   attacking: boolean;
+  // Hat gerade ein Ziel (Npc.targetId != null)? Der Render lässt Campfire-
+  // Werfer nur sitzen, wenn KEIN Ziel vorhanden ist und kein Windup läuft.
+  hasTarget: boolean;
   // Render-Versatz für mehrere Wächter auf einem Blocker-Tile (Lv3-Guard)
   // OHNE ECS-Lookup: Position = blockerTile ± 0.22 senkrecht zur Wegrichtung.
   slotIndex: number;

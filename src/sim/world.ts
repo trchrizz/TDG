@@ -35,7 +35,9 @@ export function npcStats(buildingDefId: string, tier: number) {
     health: npc.health * stats.healthMultiplier,
     damage: npc.damage * stats.damageMultiplier,
     attackCooldown: npc.attackCooldown,
-    attackRange: npc.attackRange,
+    // Reichweite pro Gebäude-Tier (Campfire wächst mit dem Upgrade);
+    // Fallback = Basiswert.
+    attackRange: npc.attackRangeTiers?.[tier] ?? npc.attackRange,
     // Crit stats are def-based (no tier multipliers), like the towers' —
     // resolved here so the building float panel can show the same
     // Range/Damage/Crit rows the tower panel has.

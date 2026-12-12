@@ -184,6 +184,8 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
         facingZ: n.facingY,
         // Attack-Fenster (rev4): attackTimer > cooldown - 0.15.
         attacking: n.attackTimer > stats.attackCooldown - 0.15,
+        // Sitz-Logik im Render: Werfer sitzen nur ohne Ziel + ohne Windup.
+        hasTarget: n.targetId != null,
         slotIndex: i,
         slotCount,
         blockerX,
