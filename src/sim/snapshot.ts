@@ -50,7 +50,17 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
       hp: health.current,
       hpMax: health.max,
       status: status
-        ? { kind: status.kind, factor: status.factor, damagePerSecond: status.damagePerSecond }
+        ? {
+            kind: status.kind,
+            factor: status.factor,
+            damagePerSecond: status.damagePerSecond,
+            // Burn-Stacks = Anzahl unterschiedlicher Quellen (Plan v2 2c);
+            // slow / kein Status: 1.
+            stacks:
+              status.kind === "burn" && status.sources
+                ? Math.max(1, status.sources.filter((s: number) => s !== 0).length)
+                : 1,
+          }
         : null,
       hitSeq: e.get(Enemy).hitSeq,
       hitElement: e.get(Enemy).hitElement,

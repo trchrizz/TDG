@@ -12,6 +12,55 @@ export function elementOfStatus(status: any): number {
 }
 
 /**
+ * Burn-Stacking pro Quelle (Plan v2 2c, geteilt von attack.ts +
+ * projectile.ts): Max. 3 verschiedene Quellen (Werfer-IDs). Ein bekannter
+ * Source refresht nur die Duration; ein neuer belegt einen freien Slot und
+ * hebt die DPS auf Basis-DPS × Anzahl. Downgrade-Schutz: die Basis-DPS wird
+ * nie unter das Unit-DPS des aktuellen Treffers gedrückt; ein voll besetzter
+ * Stack (4. Quelle) ändert nichts.
+ */
+export function applyBurnStatus(
+  c: SimComponents,
+  target: any,
+  unitDps: number,
+  duration: number,
+  sourceId: number
+) {
+  const { Status } = c;
+  if (target.has(Status)) {
+    const cur = target.get(Status);
+    if (cur.remaining > 0 && cur.kind === "burn") {
+      const sources: number[] = cur.sources ?? [0, 0, 0];
+      const known = sources.includes(sourceId);
+      let added = false;
+      if (!known) {
+        const free = sources.indexOf(0);
+        if (free >= 0) {
+          sources[free] = sourceId;
+          added = true;
+        }
+      }
+      const n = sources.filter((s) => s !== 0).length; // 1..3
+      // prevCount = Anzahl VOR diesem Treffer — verhindert, dass eine 4.
+      // Quelle bei vollem Stack durch n-1 dividiert und die DPS aufbläht.
+      const prevCount = added ? n - 1 : n;
+      const baseDps = Math.max(cur.damagePerSecond / Math.max(1, prevCount), unitDps);
+      cur.sources = sources;
+      cur.damagePerSecond = baseDps * n;
+      cur.remaining = Math.max(cur.remaining, duration); // Refresh
+      return;
+    }
+  }
+  target.add(Status, {
+    kind: "burn",
+    factor: 0,
+    damagePerSecond: unitDps,
+    remaining: duration,
+    sources: [sourceId, 0, 0],
+  });
+}
+
+/**
  * Gemeinsame Treffer-Hilfe (rev8): Health abziehen + optional Status.
  * Exportiert, damit npcCombatSystem/blockerCombatSystem dieselbe Logik
  * nutzen statt sie zu duplizieren.
@@ -28,7 +77,8 @@ export function applyHit(
   damage: number,
   status: any,
   crit: boolean,
-  ctx?: GameContext
+  ctx?: GameContext,
+  sourceId = 0
 ) {
   const { Health, Enemy, Status, Dead, Position } = c;
   if (!target || !target.has(Health) || target.has(Dead)) return;
@@ -54,15 +104,19 @@ export function applyHit(
   }
   if (!status) return;
 
+  // Burn-Stacking pro Quelle (Plan v2 2c): geteilte Hilfe mit projectile.ts.
+  if (status.kind === "burn") {
+    applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId);
+    return;
+  }
+
   const resistance = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
   const factor = Math.max(0, status.factor * (1 - resistance));
-  const dps = status.kind === "burn" ? status.damagePerSecond : 0;
 
   if (target.has(Status)) {
     const cur = target.get(Status);
     if (cur.remaining > 0 && cur.kind === status.kind) {
       cur.factor = Math.max(cur.factor, factor);
-      cur.damagePerSecond = Math.max(cur.damagePerSecond, dps);
       cur.remaining = Math.max(cur.remaining, status.duration);
       return;
     }
@@ -71,7 +125,7 @@ export function applyHit(
   target.add(Status, {
     kind: status.kind,
     factor,
-    damagePerSecond: dps,
+    damagePerSecond: 0,
     remaining: status.duration,
   });
 }
@@ -134,6 +188,9 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
             : t.kind === "aoe" ? "bomb"
             : "shell",
           tracer: t.defId === "sniper" || t.defId === "frost",
+          // Türme feuern keine Brand-Quellen — Burn-Stacks brauchen
+          // sourceId > 0 (Plan v2 2c), hier immer 0.
+          sourceId: 0,
           status: t.status,
         });
         p.add(Movable, null);

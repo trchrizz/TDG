@@ -43,6 +43,16 @@ export function npcStats(buildingDefId: string, tier: number) {
     critBoost: npc.critBoost,
     leashRange: npc.leashRange ?? 0,
     moveSpeed: npc.moveSpeed ?? 0,
+    // Plan v2 (Campfire): Ranged-Stats durchreichen. Burn-DPS skaliert mit
+    // damageMultiplier wie der Direktschaden, die Duration bleibt fix.
+    projectileSpeed: npc.projectileSpeed ?? 0,
+    throwWindup: npc.throwWindup ?? 0,
+    burn: npc.burn
+      ? {
+          damagePerSecond: npc.burn.damagePerSecond * stats.damageMultiplier,
+          duration: npc.burn.duration,
+        }
+      : undefined,
   };
 }
 
@@ -145,6 +155,9 @@ export function defineComponents(world: ECSWorld): SimComponents {
       factor: number;
       damagePerSecond: number;
       remaining: number;
+      // Nur burn (Plan v2 2c): Quellen-IDs (NPC-IDs), max. 3 verschieden,
+      // 0 = frei. Stack-DPS = Basis-DPS × Anzahl unterschiedlicher Quellen.
+      sources?: number[];
     }>("Status"),
     Tower: world.defineComponent<{
       defId: string;
@@ -177,6 +190,9 @@ export function defineComponents(world: ECSWorld): SimComponents {
       tracer: boolean;
       // Rolled at launch (registerAttack); damage already includes the boost.
       crit: boolean;
+      // NPC-ID des Werfers für Burn-Stacks pro Quelle (Plan v2 2c);
+      // Türme/Melee nutzen 0.
+      sourceId: number;
       status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
     }>("Projectile"),
     Movable: world.defineComponent<null>("Movable"),
@@ -190,6 +206,9 @@ export function defineComponents(world: ECSWorld): SimComponents {
       blockerTileIdx: number | null;
       // Für Refund/Save: investiertes Gold inkl. Upgrades.
       totalInvested: number;
+      // Wärme-Revive-Timer (Plan v2 2d): Sekunden, seit ein Garnison-Slot
+      // leer ist (nur Campfire mit warmth-Def relevant).
+      warmthReviveT: number;
     }>("Building"),
     Npc: world.defineComponent<{
       defId: string;
@@ -200,6 +219,10 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // attackCooldown gesetzt und zählt per attackTimer -= dt herunter.
       attackTimer: number;
       targetId: number | null;
+      // Nur ranged (Plan v2 2b): Sekunden bis zum Wurf-Release (0 = keiner)
+      // und das gemerkte Ziel; der Windup startet, wenn attackTimer <= 0 ist.
+      pendingThrow: number;
+      throwTargetId: number | null;
       homeX: number;
       homeY: number;
       facingX: number;

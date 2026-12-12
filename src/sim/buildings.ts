@@ -10,7 +10,7 @@ import type { Sim } from "./sim.ts";
 import type { GameContext } from "./context.ts";
 import type { ECSWorld } from "./ecs.ts";
 import type { SimComponents } from "./world.ts";
-import { BUILDING_DEFS, NPC_DEFS } from "../data/types.ts";
+import { BUILDING_DEFS, NPC_DEFS, CAMPFIRE_LAYOUT } from "../data/types.ts";
 import { buildingStats, npcStats } from "./world.ts";
 import { findBlockerTile, pruneStaleBlockers } from "./blockers.ts";
 import { towerAt } from "./build.ts";
@@ -83,6 +83,36 @@ function garrisonSlotPosition(
   excludeId?: number
 ): { x: number; y: number } | null {
   const def = BUILDING_DEFS[b.defId];
+  // Campfire (Plan v2): Slots aus CAMPFIRE_LAYOUT — eine Quelle für Render
+  // UND Sim. Winkel 90°/210°/330°, Radius slotR um die Feuer-Mitte; ist der
+  // Ziel-Slot belegt (Revive-Nachwuchs bei Multi-Slot-Garnison), den nächsten
+  // freien Winkel nehmen.
+  if (def && def.id === "campfire") {
+    const nSlots = CAMPFIRE_LAYOUT.slotAngles.length;
+    for (let k = 0; k < nSlots; k++) {
+      const a = CAMPFIRE_LAYOUT.slotAngles[(slotIndex + k) % nSlots];
+      const sx = pos.x + Math.sin(a) * CAMPFIRE_LAYOUT.slotR;
+      const sy = pos.y + Math.cos(a) * CAMPFIRE_LAYOUT.slotR;
+      let occupied = false;
+      for (const id of b.npcIds) {
+        if (id === excludeId) continue;
+        const other = world.getEntity(id);
+        if (!other || other.has(c.Dead)) continue;
+        const p = other.get(c.Position);
+        if (Math.hypot(p.x - sx, p.y - sy) < 0.2) {
+          occupied = true;
+          break;
+        }
+      }
+      if (!occupied) return { x: sx, y: sy };
+    }
+    // Alle Slots belegt (Revive-Überschuss): Basis-Slot nehmen.
+    const a = CAMPFIRE_LAYOUT.slotAngles[slotIndex % nSlots];
+    return {
+      x: pos.x + Math.sin(a) * CAMPFIRE_LAYOUT.slotR,
+      y: pos.y + Math.cos(a) * CAMPFIRE_LAYOUT.slotR,
+    };
+  }
   if (!def || !def.needsAdjacentPath) {
     const off = OUTPOST_SLOT_OFFSETS[slotIndex % OUTPOST_SLOT_OFFSETS.length];
     return { x: pos.x + off[0], y: pos.y + off[1] };
@@ -135,7 +165,8 @@ export function spawnNpcForBuilding(
   world: ECSWorld,
   ctx: GameContext,
   c: SimComponents,
-  building: any
+  building: any,
+  hpFraction = 1
 ): boolean {
   const { Position, Health, Npc, Building: BuildingComp, Dead } = c;
   const b = building.get(BuildingComp);
@@ -155,13 +186,17 @@ export function spawnNpcForBuilding(
 
   const e = world.createEntity();
   e.add(Position, { x, y });
-  e.add(Health, { current: stats.health, max: stats.health });
+  // hpFraction: Wärme-Revive (Plan v2 2d) spawnen mit revivePct Max-HP;
+  // normale Spawns (place/upgrade/garrison) bleiben bei 1.
+  e.add(Health, { current: stats.health * hpFraction, max: stats.health });
   e.add(Npc, {
     defId: npcDef.id,
     buildingId: building.id,
     mode: npcDef.mode,
     attackTimer: 0,
     targetId: null,
+    pendingThrow: 0,
+    throwTargetId: null,
     homeX: x,
     homeY: y,
     // Initiale Blickrichtung: Guard zum (kommenden) Weg, Söldner nach außen.
@@ -209,6 +244,7 @@ export function placeBuilding(
     npcIds: [],
     blockerTileIdx,
     totalInvested: def.cost,
+    warmthReviveT: 0,
   });
 
   // Garnison SOFORT spawnen (Build-Phase oder mitten in der Welle). Der

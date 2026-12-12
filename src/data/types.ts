@@ -767,7 +767,13 @@ export interface SnapshotEnemy {
   z: number;
   hp: number;
   hpMax: number;
-  status: { kind: "slow" | "burn"; factor: number; damagePerSecond: number } | null;
+  // stacks: Anzahl unterschiedlicher Brand-Quellen (Plan v2 2c); 1 bei slow.
+  status: {
+    kind: "slow" | "burn";
+    factor: number;
+    damagePerSecond: number;
+    stacks: number;
+  } | null;
   // Direct-hit attribution (see HitElement above): bumped per direct hit.
   hitSeq: number;
   hitElement: number;

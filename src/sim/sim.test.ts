@@ -11,7 +11,7 @@ import { placeTower, applyCritItem, addCritItems, critCapRemaining } from "./bui
 import { placeBuilding, upgradeBuilding, sellBuilding, buildingAt } from "./buildings.ts";
 import { buildingStats, npcStats, effectiveCrit } from "./world.ts";
 import { buildSnapshot } from "./snapshot.ts";
-import { ENEMY_DEFS, type RouteName } from "../data/types.ts";
+import { ENEMY_DEFS, CAMPFIRE_LAYOUT, type RouteName } from "../data/types.ts";
 
 const DT = 1 / 60;
 // Fixed seed for all test contexts: the seed-driven flora scatter must not
@@ -150,7 +150,8 @@ function spawnTestEnemy(
   ctx: ReturnType<typeof buildContext>,
   defId: string,
   route: RouteName = "mid",
-  hpOverride?: number
+  hpOverride?: number,
+  speedOverride?: number
 ): any {
   const { Enemy, Position, Health, Velocity, Movable } = sim.comps;
   const def = ENEMY_DEFS[defId];
@@ -168,7 +169,7 @@ function spawnTestEnemy(
     reward: def.reward,
     damage: def.damage,
     statusResistance: 0,
-    speed: def.speed * 0.5,
+    speed: speedOverride ?? def.speed * 0.5,
     engagedNpcId: null,
     meleeTimer: 0,
     hitSeq: 0,
@@ -607,4 +608,207 @@ test("killing direct hit logs a snapshot death event (rev9b)", () => {
     }
   }
   assert.ok(deathCount >= 1, "cannon should have killed at least one enemy in 600 frames");
+});
+
+// --- Campfire (Plan v2) ------------------------------------------------------
+
+test("campfire: throwers spawn on CAMPFIRE_LAYOUT slots; upgrades add throwers", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const res = placeBuilding(sim, ctx, 6, 5, "campfire");
+  assert.equal(res.ok, true, `campfire placement failed: ${res.reason}`);
+  const b = buildingAt(sim, 6, 5)!;
+  const slotPos = (i: number) => {
+    const a = CAMPFIRE_LAYOUT.slotAngles[i];
+    return {
+      x: 6.5 + Math.sin(a) * CAMPFIRE_LAYOUT.slotR,
+      y: 5.5 + Math.cos(a) * CAMPFIRE_LAYOUT.slotR,
+    };
+  };
+  const assertSlot = (npcId: number, slot: number) => {
+    const p = sim.world.getEntity(npcId)!.get(sim.comps.Position);
+    const s = slotPos(slot);
+    assert.ok(
+      Math.abs(p.x - s.x) < 1e-9 && Math.abs(p.y - s.y) < 1e-9,
+      `slot ${slot} at angle/r=${CAMPFIRE_LAYOUT.slotR}`
+    );
+  };
+
+  const ids = b.get(sim.comps.Building).npcIds as number[];
+  assert.equal(ids.length, 1, "Lv1: 1 thrower");
+  assertSlot(ids[0], 0);
+  assert.equal(upgradeBuilding(sim, ctx, b).ok, true);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 2, "Lv2: 2 throwers");
+  assertSlot(b.get(sim.comps.Building).npcIds[1], 1);
+  assert.equal(upgradeBuilding(sim, ctx, b).ok, true);
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 3, "Lv3: 3 throwers");
+  assertSlot(b.get(sim.comps.Building).npcIds[2], 2);
+});
+
+test("campfire: throw winds up 0.15 s, then lands direct damage + burn (1 source)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  placeBuilding(sim, ctx, 6, 5, "campfire");
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 500);
+  const ep = e.get(sim.comps.Position);
+  ep.x = 6.5;
+  ep.y = 6.5; // direkt unter dem Campfire auf der Straße (row 6)
+  e.get(sim.comps.Enemy).waypointIndex = 2; // läuft ostwärts entlang row 6
+
+  // Vor Ende des Windups (0.15 s) darf nichts gelandet sein.
+  step(sim, ctx, 5);
+  assert.equal(e.get(sim.comps.Health).current, 500, "no hit before windup ends");
+
+  step(sim, ctx, 45);
+  assert.ok(e.has(sim.comps.Status), "burn status after windup + flight");
+  const st = e.get(sim.comps.Status);
+  assert.equal(st.kind, "burn");
+  assert.equal(st.damagePerSecond, 2, "Lv1 burn = 2 dps × 1.0");
+  assert.equal(st.sources!.filter((s: number) => s !== 0).length, 1, "exactly one source");
+  const hp = e.get(sim.comps.Health).current;
+  // Direkttreffer (6, ggf. Crit 6.6) + gedeckelte Burn-Ticks (~1 bei 2 dps).
+  assert.ok(hp <= 494 && hp >= 491, `hp after hit + burn ticks: ${hp}`);
+});
+
+test("campfire burn: 1 source stays 1x; 3 sources stack to 3x (cap)", () => {
+  // Ein-Lv1-Campfire (1 Werfer), 6 Volleys à 1.6 s: derselbe Source stapelt nie.
+  const sim1 = createSim();
+  const ctx1 = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  placeBuilding(sim1, ctx1, 6, 5, "campfire");
+  const e1 = spawnTestEnemy(sim1, ctx1, "grunt", "mid", 100000, 0.2);
+  e1.get(sim1.comps.Position).x = 6.5;
+  e1.get(sim1.comps.Position).y = 6.5;
+  e1.get(sim1.comps.Enemy).waypointIndex = 2;
+  step(sim1, ctx1, 60 * 9);
+  assert.ok(e1.has(sim1.comps.Status), "burn applied");
+  assert.equal(e1.get(sim1.comps.Status).sources!.filter((s: number) => s !== 0).length, 1, "one source only");
+  assert.equal(e1.get(sim1.comps.Status).damagePerSecond, 2, "same source repeated: DPS stays 1x");
+
+  // Zwei Lv3-Campfires (6 Werfer) auf einen Gegner: Cap bei 3 Sources.
+  const sim2 = createSim();
+  const ctx2 = buildContext("plain-01", { gold: 2000, lives: 50, seed: TEST_SEED });
+  for (const col of [6, 9]) {
+    assert.equal(placeBuilding(sim2, ctx2, col, 5, "campfire").ok, true, `campfire at (${col},5)`);
+    const b = buildingAt(sim2, col, 5)!;
+    upgradeBuilding(sim2, ctx2, b);
+    upgradeBuilding(sim2, ctx2, b);
+    assert.equal(b.get(sim2.comps.Building).npcIds.length, 3);
+  }
+  const e2 = spawnTestEnemy(sim2, ctx2, "grunt", "mid", 100000, 0.2);
+  e2.get(sim2.comps.Position).x = 7.6; // zwischen beiden Feuern, in deren Reichweite
+  e2.get(sim2.comps.Position).y = 6.5;
+  e2.get(sim2.comps.Enemy).waypointIndex = 2;
+  step(sim2, ctx2, 90);
+  assert.ok(e2.has(sim2.comps.Status), "burn applied");
+  const st2 = e2.get(sim2.comps.Status);
+  assert.equal(st2.sources!.filter((s: number) => s !== 0).length, 3, "cap: 3 sources");
+  assert.equal(st2.damagePerSecond, 10.5, "3 × 3.5 dps (Lv3 burn 2 × 1.75)");
+});
+
+test("campfire: 4.2 runner gets hit by 6.5 throw (lead + homing)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  placeBuilding(sim, ctx, 6, 5, "campfire");
+  const e = spawnTestEnemy(sim, ctx, "runner", "mid", 1000, 4.2);
+  e.get(sim.comps.Position).x = 5.5; // knapp in Reichweite, läuft mit voller Speed ostwärts
+  e.get(sim.comps.Position).y = 6.5;
+  e.get(sim.comps.Enemy).waypointIndex = 2;
+
+  let burned = false;
+  for (let f = 0; f < 180 && !burned; f++) {
+    sim.world.step(DT, ctx);
+    if (!e.has(sim.comps.Dead) && e.has(sim.comps.Status) && e.get(sim.comps.Status).kind === "burn") {
+      burned = true;
+    }
+  }
+  assert.ok(burned, "runner (4.2) must be hit by the throw (6.5 + lead/homing)");
+});
+
+test("campfire: overkill protection sends only one volley at 1-HP enemy", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  placeBuilding(sim, ctx, 6, 5, "campfire");
+  const b = buildingAt(sim, 6, 5)!;
+  upgradeBuilding(sim, ctx, b);
+  upgradeBuilding(sim, ctx, b); // Lv3 = 3 Werfer
+  assert.equal(b.get(sim.comps.Building).npcIds.length, 3);
+
+  const A = spawnTestEnemy(sim, ctx, "grunt", "mid", 1); // fast tot
+  const B = spawnTestEnemy(sim, ctx, "grunt", "mid", 500);
+  A.get(sim.comps.Position).x = 6.5;
+  A.get(sim.comps.Position).y = 6.5;
+  A.get(sim.comps.Enemy).waypointIndex = 2;
+  B.get(sim.comps.Position).x = 8.0;
+  B.get(sim.comps.Position).y = 6.5;
+  B.get(sim.comps.Enemy).waypointIndex = 2;
+
+  // Frame fuer Frame mitzaehlen, wie viele Projektile A zielen.
+  const seen = new Set<number>();
+  let volleysAtA = 0;
+  for (let f = 0; f < 60; f++) {
+    sim.world.step(DT, ctx);
+    for (const p of sim.world.query(sim.comps.Projectile)) {
+      const pr = p.get(sim.comps.Projectile);
+      if (pr.targetId === A.id && !seen.has(p.id)) {
+        seen.add(p.id);
+        volleysAtA++;
+      }
+    }
+  }
+  assert.equal(volleysAtA, 1, "only one throw reserves the 1-HP enemy");
+  assert.ok(!sim.world.getEntity(A.id) || A.has(sim.comps.Dead), "the 1-HP enemy dies to the single volley");
+  assert.ok(B.get(sim.comps.Health).current < 500, "the other throwers hit the healthy enemy");
+});
+
+test("campfire warmth aura: Lv1 none, Lv2 heals in radius only, Lv3 revives at 60% HP", () => {
+  // Lv1: kein Heil (healPctPerSec[0] = 0, reviveAfter[0] = null).
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  placeBuilding(sim, ctx, 6, 5, "campfire");
+  const b = buildingAt(sim, 6, 5)!;
+  const h1 = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!.get(sim.comps.Health);
+  h1.current = h1.max - 10;
+  step(sim, ctx, 60);
+  assert.equal(h1.current, h1.max - 10, "Lv1 aura does not heal");
+
+  // Lv2: heilt im Radius (3 %/s), Guard außerhalb (9,5) bleibt unberührt.
+  upgradeBuilding(sim, ctx, b);
+  assert.equal(placeBuilding(sim, ctx, 9, 5, "guard").ok, true);
+  const g = buildingAt(sim, 9, 5)!;
+  const th = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!.get(sim.comps.Health);
+  const gh = sim.world.getEntity(g.get(sim.comps.Building).npcIds[0])!.get(sim.comps.Health);
+  th.current = th.max - 10;
+  gh.current = gh.max - 10;
+  step(sim, ctx, 60);
+  assert.ok(
+    th.current > th.max - 10 && th.current <= th.max - 10 + th.max * 0.03 + 1e-6,
+    `thrower healed ~3%/s: ${th.current}`
+  );
+  assert.equal(gh.current, gh.max - 10, "guard outside radius is not healed");
+
+  // Lv3: getöteter Werfer steht nach 5 s (300 Frames) mit 60 % HP auf.
+  upgradeBuilding(sim, ctx, b);
+  const victim = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
+  victim.get(sim.comps.Health).current = 0;
+  step(sim, ctx, 1); // cleanup purgt den Leichnam
+  step(sim, ctx, 310); // 5 s Revive-Fenster
+  const idsAfter = b.get(sim.comps.Building).npcIds as number[];
+  assert.equal(idsAfter.length, 3, "slot refilled by warmth revive");
+  const revived = sim.world.getEntity(idsAfter[2])!.get(sim.comps.Health);
+  assert.ok(Math.abs(revived.current - revived.max * 0.6) < 1e-6, `revived at 60% HP: ${revived.current}`);
+});
+
+test("campfire: sell refunds full investment between waves", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  placeBuilding(sim, ctx, 6, 5, "campfire");
+  const b = buildingAt(sim, 6, 5)!;
+  upgradeBuilding(sim, ctx, b);
+  upgradeBuilding(sim, ctx, b);
+  const goldBefore = ctx.gold;
+  const res = sellBuilding(sim, ctx, b);
+  assert.equal(res.ok, true);
+  assert.equal(ctx.gold, goldBefore + 315, "100% refund between waves (90+75+150)");
+  assert.equal(buildingAt(sim, 6, 5), null);
+  assert.equal(sim.world.query(sim.comps.Npc).length, 0, "garrison removed on sell");
 });

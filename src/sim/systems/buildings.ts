@@ -87,10 +87,32 @@ export function registerGarrison(
  *            Comp), in attackRange schlagen; ohne Ziel zurück zum Heimpunkt.
  */
 export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
-  const { Npc, Health, Position, Enemy, Dead, Building } = c;
+  const { Npc, Health, Position, Enemy, Dead, Building, Projectile, Velocity, Movable } = c;
 
   world.defineSystem(
     (entities, { dt, ctx }) => {
+      // Overkill-Schutz (Plan v2 2b): pro Gegner vorgerechneter Schaden, der
+      // dessen HP-Pool schon bindet — im Flug (Projektil) und in Windup
+      // (NPC). Wird während der Schleife live aktualisiert, damit mehrere
+      // Werfer im selben Tick nicht alle auf denselben fast-toten Feind
+      // loslassen.
+      const reserved = new Map<number, number>();
+      const reserveDamage = (id: number, dmg: number) =>
+        reserved.set(id, (reserved.get(id) ?? 0) + dmg);
+      for (const p of world.query(Projectile)) {
+        const proj = p.get(Projectile);
+        if (proj.targetId != null) reserveDamage(proj.targetId, proj.damage);
+      }
+      for (const other of world.query(Npc)) {
+        if (other.has(Dead)) continue;
+        const on = other.get(Npc);
+        if (on.pendingThrow <= 0 || on.throwTargetId == null) continue;
+        const ob = world.getEntity(on.buildingId);
+        if (!ob || ob.has(Dead) || !ob.has(Building)) continue;
+        const bd = ob.get(Building);
+        reserveDamage(on.throwTargetId, npcStats(bd.defId, bd.tier).damage);
+      }
+
       for (const npc of entities) {
         const n = npc.get(Npc);
         if (npc.has(Dead)) continue;
@@ -162,7 +184,7 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
           } else {
             n.targetId = null;
           }
-        } else {
+        } else if (n.mode === "attacker") {
           // --- attacker (Outpost-Söldner, Leash-Targeting) ---
           const homeDist = Math.hypot(pos.x - n.homeX, pos.y - n.homeY);
           let target: any = null;
@@ -220,6 +242,114 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
               pos.x += hx * stats.moveSpeed * dt;
               pos.y += hy * stats.moveSpeed * dt;
             }
+          }
+        } else {
+          // --- ranged (Campfire-Werfer, Plan v2 2b) ---
+          // Steht auf dem Slot, läuft nie; Windup → Projektil mit Burn.
+          // 1) Release: gemerktes Ziel (throwTargetId) hat einen Windup —
+          //    pendingThrow runterzählen. Bei <= 0: Ziel lebt → Projektil
+          //    spawnen (mit Vorhalt); Ziel tot → Wurf verfällt, der Cooldown
+          //    läuft einfach weiter.
+          if (n.throwTargetId != null) {
+            n.pendingThrow -= dt;
+            if (n.pendingThrow <= 0) {
+              n.pendingThrow = 0;
+              const tgt = world.getEntity(n.throwTargetId);
+              n.throwTargetId = null;
+              if (tgt && tgt.has(Enemy) && tgt.has(Position) && !tgt.has(Dead)) {
+                const tp = tgt.get(Position);
+                const tv = tgt.has(Velocity) ? tgt.get(Velocity) : null;
+                // Vorhalt: Flugzeit × Gegner-Velocity als Start-Richtung —
+                // das Projektil homt danach trotzdem auf targetId.
+                const flight =
+                  Math.hypot(tp.x - pos.x, tp.y - pos.y) / (stats.projectileSpeed || 1);
+                const aimX = tp.x + (tv?.dx ?? 0) * flight;
+                const aimY = tp.y + (tv?.dy ?? 0) * flight;
+                let dx = aimX - pos.x;
+                let dy = aimY - pos.y;
+                const d = Math.hypot(dx, dy) || 1;
+                dx /= d;
+                dy /= d;
+                // Crit pro Wurf (bei Release), wie die Nahkampf-NPCs.
+                const npcDef = NPC_DEFS[n.defId];
+                const isCrit = npcDef.critChance > 0 && ctx.rng.next() < npcDef.critChance;
+                const p = world.createEntity();
+                // Spawn 0.2 Tiles vor dem Werfer in Zielrichtung (der Render
+                // zieht den Start per handWorld sauber in die Hand).
+                p.add(Position, { x: pos.x + dx * 0.2, y: pos.y + dy * 0.2 });
+                p.add(Velocity, { dx: dx * stats.projectileSpeed, dy: dy * stats.projectileSpeed });
+                p.add(Projectile, {
+                  targetId: tgt.id,
+                  targetX: aimX,
+                  targetY: aimY,
+                  speed: stats.projectileSpeed,
+                  damage: isCrit ? stats.damage * npcDef.critBoost : stats.damage,
+                  radius: 0,
+                  kind: "projectile",
+                  // Platzhalter bis Schritt 3 (ember-Visual + Bogen).
+                  visual: "shell",
+                  tracer: false,
+                  sourceId: npc.id,
+                  crit: isCrit,
+                  status: stats.burn
+                    ? {
+                        kind: "burn",
+                        factor: 0,
+                        damagePerSecond: stats.burn.damagePerSecond,
+                        duration: stats.burn.duration,
+                      }
+                    : undefined,
+                });
+                p.add(Movable, null);
+              }
+            }
+          }
+
+          // 2) Zielwahl wie attacker, aber mit Overkill-Schutz: Gegner, deren
+          //    HP durch gebundenen Schaden (im Flug/Windup) <= 0 geht, nur
+          //    überspringen, wenn es andere Ziele gibt.
+          let target: any = null;
+          let targetDist = 0;
+          let fallback: any = null;
+          let fallbackDist = 0;
+          for (const en of world.query(Enemy, Position)) {
+            if (en.has(Dead)) continue;
+            const ep = en.get(Position);
+            const d = Math.hypot(ep.x - pos.x, ep.y - pos.y);
+            if (d > stats.attackRange) continue;
+            const hp = en.has(Health) ? en.get(Health).current : 0;
+            if (hp - (reserved.get(en.id) ?? 0) > 0) {
+              if (target == null || d < targetDist) {
+                target = en;
+                targetDist = d;
+              }
+            } else if (fallback == null || d < fallbackDist) {
+              fallback = en;
+              fallbackDist = d;
+            }
+          }
+          if (target == null) target = fallback;
+
+          if (target != null) {
+            const ep = target.get(Position);
+            const tx = ep.x - pos.x;
+            const ty = ep.y - pos.y;
+            const td = Math.hypot(tx, ty) || 1;
+            n.facingX = tx / td;
+            n.facingY = ty / td;
+            n.targetId = target.id;
+            // 3) Windup starten statt sofort feuern: attackTimer geht auf
+            //    Cooldown (Snapshot-attacking springt → Wurf-Animation), das
+            //    Projektil folgt throwWindup Sekunden später. Die Reservierung
+            //    wird live gesetzt, damit andere Werfer im selben Tick ausweichen.
+            if (n.attackTimer <= 0 && n.throwTargetId == null) {
+              n.pendingThrow = stats.throwWindup;
+              n.throwTargetId = target.id;
+              n.attackTimer = stats.attackCooldown;
+              reserved.set(target.id, (reserved.get(target.id) ?? 0) + stats.damage);
+            }
+          } else {
+            n.targetId = null;
           }
         }
       }

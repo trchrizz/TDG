@@ -244,3 +244,78 @@ Compiled check: only one minor error (meshes.ts:848 unused var dark), everything
  - src/render/meshes.ts: Import von CAMPFIRE_LAYOUT statt lokaler Definition + ungenutztes dark-Vektor entfernt (der bestehende TS6133-Fehler)
 
  #########################################################
+
+ before compaction on step 2
+ Context compaction failed right after you finished inspecting the simulation files for **Step 2 (2a–2d + headless sim tests)** of the Campfire plan (`C:/Users/Chrizz/Desktop/GAMEDEV/TDG`). Step 1 (`CAMPFIRE_LAYOUT`, `BUILDING_DEFS.campfire`, `NPC_DEFS.fireThrowerNpc`) is already done.
+
+Do not re-explore the codebase or run tile-probe scripts—apply the implementation directly using the exact specifications and findings below, then run the test suite.
+
+### Codebase Findings & Architectural Decisions (Already Verified)
+- **Dead entity lifecycle**: `cleanup.ts` marks `Health <= 0` with `Dead` and purges dead entities every tick; `garrisonSystem` filters `Building.npcIds` to living entities at the start of every tick. Because fallen NPC entities do not persist across ticks, implement Lv3 warmth revive via a per-building timer `warmthReviveT` on `Building` that refills empty garrison slots (`npcIds.length < want`) after `reviveAfter[tier]` seconds at `revivePct` HP (`0.6`).
+- **Projectile visual placeholder**: Use `visual: "shell"` and `tracer: false` for thrown embers in Step 2 (Step 3 switches this to `"ember"`).
+- **Verified buildable tiles on `plain-01` with `TEST_SEED = 12`** (checked via `canPlaceBuildingAt`): `(6,5)`, `(5,5)`, `(7,5)`, `(9,5)`, `(6,7)`, `(5,7)`, `(4,7)`, `(3,7)` are free; `(8,5)`, `(10,5)`, `(11,5)` are blocked by flora. The `mid` route runs east along row 6 (`y = 6.5`, `waypointIndex = 2` heads toward `(14,6)`).
+
+---
+
+### Implementation Checklist (Step 2a–2d)
+
+#### 1. `src/sim/world.ts`
+- **`npcStats()`**: Pass through `projectileSpeed: npc.projectileSpeed ?? 0`, `throwWindup: npc.throwWindup ?? 0`, and `burn: npc.burn ? { damagePerSecond: npc.burn.damagePerSecond * stats.damageMultiplier, duration: npc.burn.duration } : undefined`.
+- **`Npc` component**: Add `pendingThrow: number` and `throwTargetId: number | null`.
+- **`Projectile` component**: Add `sourceId: number` (NPC entity ID for burn stacks; `0` for towers/melee).
+- **`Status` component**: Add optional `sources?: number[]` (`"burn"` only: up to 3 distinct NPC source IDs, `0` = empty; `"slow"` leaves `sources` undefined).
+- **`Building` component**: Add `warmthReviveT: number`.
+
+#### 2. `src/sim/buildings.ts`
+- Import `CAMPFIRE_LAYOUT` from `../data/types.ts`.
+- **`garrisonSlotPosition`**: Before the `!def.needsAdjacentPath` fallback, add a `def.id === "campfire"` branch computing `sx = pos.x + Math.sin(a) * CAMPFIRE_LAYOUT.slotR` and `sy = pos.y + Math.cos(a) * CAMPFIRE_LAYOUT.slotR` using `CAMPFIRE_LAYOUT.slotAngles`. Check against living `b.npcIds` (skipping `excludeId` and `Dead`, distance `< 0.2`) across `(slotIndex + k) % nSlots` so revived throwers pick a free slot if an earlier slot died.
+- **`spawnNpcForBuilding`**: Add optional 5th parameter `hpFraction = 1` (`Health`: `{ current: stats.health * hpFraction, max: stats.health }`) and initialize `pendingThrow: 0, throwTargetId: null` on `Npc`.
+- **`placeBuilding`**: Initialize `warmthReviveT: 0` on `Building`.
+
+#### 3. `src/sim/systems/buildings.ts` (`npcCombatSystem` — 2b)
+- **Overkill protection (`reserved` map)**: At the start of each tick, build `reserved = new Map<number, number>()` summing `proj.damage` for all in-flight `Projectile` entities (`targetId != null`) plus `npcStats(bd.defId, bd.tier).damage` for all living `Npc` entities with `pendingThrow > 0 && throwTargetId != null`. **Mutate `reserved` live** inside the NPC loop when a thrower starts a windup so multiple throwers in the same tick don't pile onto the same 1-HP enemy (do not re-add on release in that same tick).
+- **`ranged` branch** (`else` after `blocker` and `attacker`):
+  1. **Windup & Release**: When `n.throwTargetId != null`, decrement `n.pendingThrow -= dt`. When `n.pendingThrow <= 0`:
+     - Reset `n.pendingThrow = 0` and `n.throwTargetId = null`.
+     - If target is alive (`Enemy`, `Position`, `!Dead`):
+       - **Lead prediction**: `flight = Math.hypot(tp.x - pos.x, tp.y - pos.y) / (stats.projectileSpeed || 1)`, `aimX = tp.x + (tv?.dx ?? 0) * flight`, `aimY = tp.y + (tv?.dy ?? 0) * flight`. Normalize direction `dir` from `pos` to `(aimX, aimY)`.
+       - Roll crit at release via `NPC_DEFS[n.defId].critChance` / `critBoost`.
+       - Spawn `Projectile` at `pos.x + dir.x * 0.2, pos.y + dir.y * 0.2`, `Velocity` `dir * stats.projectileSpeed`, `targetId: tgt.id`, `visual: "shell"`, `tracer: false`, `sourceId: npc.id`, `crit: isCrit`, `status: stats.burn ? { kind: "burn", factor: 0, damagePerSecond: stats.burn.damagePerSecond, duration: stats.burn.duration } : undefined`.
+     - If target is dead: throw expires (no projectile), cooldown continues.
+  2. **Target selection**: Stationary at slot (`pos`). Pick nearest living `Enemy` within `stats.attackRange` with `hp - (reserved.get(en.id) ?? 0) > 0`; fall back to reserved-overkill targets in range only if no non-overkill targets exist. Update `n.facingX/Y` and `n.targetId`.
+  3. **Start windup**: When `n.attackTimer <= 0 && n.throwTargetId == null`, set `n.pendingThrow = stats.throwWindup`, `n.throwTargetId = target.id`, `n.attackTimer = stats.attackCooldown` (flips snapshot `attacking` to `true`), and reserve `stats.damage` in `reserved`.
+
+#### 4. `src/sim/systems/attack.ts` & `src/sim/systems/projectile.ts` (2c)
+- Set `sourceId: 0` when towers spawn projectiles in `registerAttack` (`attack.ts`).
+- Export `applyBurnStatus(c, target, unitDps, duration, sourceId)` from `attack.ts` and call it in both `applyHit` (add optional `sourceId = 0`) and `projectile.ts`'s `applyStatus(e, proj.status, proj.sourceId ?? 0)`:
+  - If `cur && cur.remaining > 0 && cur.kind === "burn"`:
+    - `sources = cur.sources ?? [0, 0, 0]`, `known = sources.includes(sourceId)`, `added = false`.
+    - If `!known`, write `sourceId` into the first `0` slot (`added = true`).
+    - `n = sources.filter(s => s !== 0).length` (`1..3`).
+    - Use `prevCount = added ? n - 1 : n` (prevents a 4th distinct thrower hitting a full 3-stack from dividing by `n - 1` and inflating DPS).
+    - `baseDps = Math.max(cur.damagePerSecond / Math.max(1, prevCount), unitDps)`, `cur.damagePerSecond = baseDps * n`, `cur.remaining = Math.max(cur.remaining, duration)`, `cur.sources = sources`.
+  - Otherwise add `Status` with `{ kind: "burn", factor: 0, damagePerSecond: unitDps, remaining: duration, sources: [sourceId, 0, 0] }`.
+  - Leave `"slow"` unchanged.
+
+#### 5. `src/sim/snapshot.ts` & `src/data/types.ts`
+- Add `stacks: number` to `SnapshotEnemy.status` in `src/data/types.ts` and populate it in `src/sim/snapshot.ts`:
+  `stacks: status.kind === "burn" && status.sources ? Math.max(1, status.sources.filter(s => s !== 0).length) : 1`.
+
+#### 6. `src/sim/systems/warmth.ts` (new) & `src/sim/systems/index.ts` (2d)
+- Create `src/sim/systems/warmth.ts` exporting `registerWarmth(world, c)` and register it in `src/sim/systems/index.ts` **right after `registerNpcCombat`** (before `registerBlockerCombat`).
+- **Healing**: Query all living NPCs (`world.query(Npc, Position, Health)` without `Dead`)—covering campfire throwers as well as nearby Guard/Outpost NPCs. For each NPC, find the maximum `healPctPerSec[tier]` among campfires within `R = NPC_DEFS[def.npcDefId].attackRange` (no stacking; highest heal rate wins) and heal `Math.min(h.max, h.current + h.max * best * dt)`.
+- **Revive**: For each campfire with `reviveAfter[tier] != null`, if `bu.npcIds.length < buildingStats(bu.defId, bu.tier).garrisonSize`, increment `bu.warmthReviveT += dt` and at `>= revive` reset to `0` and call `spawnNpcForBuilding(world, ctx, c, building, def.warmth.revivePct)` (`0.6`). Reset `warmthReviveT = 0` when full.
+
+#### 7. `src/sim/sim.test.ts` (Headless Simulation Tests)
+- Add optional `speedOverride?: number` to `spawnTestEnemy` (`speed: speedOverride ?? def.speed * 0.5`).
+- Add tests for:
+  1. `placeBuilding("campfire")` at `(6,5)` places throwers on `CAMPFIRE_LAYOUT` slots (`90°`, `210°`, `330°` at `r = 0.38`) across Lv1–Lv3 upgrades.
+  2. Windup (`0.15s` — no damage at 5 frames) + flight applies direct hit (`6` dmg) + `burn` (`2` DPS, 1 source).
+  3. Burn stacking: 1 thrower hitting 5+ times (`speedOverride = 0.2`) keeps `sources` at 1 and DPS at `2`; two Lv3 campfires at `(6,5)` and `(9,5)` (6 throwers) hitting an enemy at `(7.6, 6.5)` cap `sources` at 3 and DPS at `10.5`.
+  4. Lead + homing: full-speed `runner` (`speedOverride = 4.2`) moving east on row 6 is hit by a projectile (`6.5`) and gets `burn`.
+  5. Overkill protection: Lv3 campfire (3 throwers) with Enemy A (`1 HP` at `(6.5, 6.5)`) and Enemy B (`500 HP` at `(8.0, 6.5)`) sends only 1 projectile at A and directs the rest at B.
+  6. Warmth aura: Lv1 does not heal; Lv2 heals damaged thrower inside radius (`3%/s`) while a Guard outside radius (`> 2.2`, e.g. at `(9,5)`) is not healed; Lv3 revives a killed thrower after `5s` (`300` frames) at `60%` HP (`59.4`).
+  7. `sellBuilding` between waves refunds 100% (`315` gold) and removes building and NPCs.
+
+Read only the exact target regions if needed for clean anchors, apply all changes, and run the test suite to verify everything passes.
+###############################################################

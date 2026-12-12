@@ -3,7 +3,7 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
-import { elementOfStatus } from "./attack.ts";
+import { elementOfStatus, applyBurnStatus } from "./attack.ts";
 
 export function registerProjectile(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Projectile, Enemy, Health, Status, Movable, Dead } = c;
@@ -82,7 +82,7 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
           hp.current -= proj.damage;
           markHit(e, proj.status, proj.crit);
           if (wasAlive && hp.current <= 0) recordDeath(ctx, e, proj.damage, proj.status, proj.crit);
-          applyStatus(e, proj.status);
+          applyStatus(e, proj.status, proj.sourceId ?? 0);
         }
       }
     } else {
@@ -93,7 +93,7 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
         hp.current -= proj.damage;
         markHit(target, proj.status, proj.crit);
         if (wasAlive && hp.current <= 0) recordDeath(ctx, target, proj.damage, proj.status, proj.crit);
-        applyStatus(target, proj.status);
+        applyStatus(target, proj.status, proj.sourceId ?? 0);
       }
     }
   }
@@ -109,17 +109,20 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
     en.hitElement = elementOfStatus(status);
   }
 
-  function applyStatus(e: any, status: any) {
+  function applyStatus(e: any, status: any, sourceId: number) {
     if (!status) return;
+    // Burn-Stacking pro Quelle (Plan v2 2c) — geteilte Hilfe (attack.ts).
+    if (status.kind === "burn") {
+      applyBurnStatus(c, e, status.damagePerSecond, status.duration, sourceId);
+      return;
+    }
     const resistance = e.has(Enemy) ? e.get(Enemy).statusResistance : 0;
     const factor = Math.max(0, status.factor * (1 - resistance));
-    const dps = status.kind === "burn" ? status.damagePerSecond : 0;
 
     if (e.has(Status)) {
       const cur = e.get(Status);
       if (cur.remaining > 0 && cur.kind === status.kind) {
         cur.factor = Math.max(cur.factor, factor);
-        cur.damagePerSecond = Math.max(cur.damagePerSecond, dps);
         cur.remaining = Math.max(cur.remaining, status.duration);
         return;
       }
@@ -128,7 +131,7 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
     e.add(Status, {
       kind: status.kind,
       factor,
-      damagePerSecond: dps,
+      damagePerSecond: 0,
       remaining: status.duration,
     });
   }
