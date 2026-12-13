@@ -3,6 +3,12 @@ import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
 import { ENEMY_DEFS, HitElement, mapRoutes, type EnemyDef, type RouteName } from "../../data/types.ts";
+import {
+  enemyWaveHpMult,
+  enemyWaveSpeedMult,
+  enemyWaveReward,
+  enemyWaveStatusRes,
+} from "../../data/scaling.ts";
 
 export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Enemy, Health, Movable, Dead } = c;
@@ -57,18 +63,12 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
     if (!def) return;
     const w = Math.max(1, ctx.waveIndex);
 
-    // Gentle linear ramp early, super-linear pressure only past wave 6 —
-    // before that players haven't built their upgraded core yet.
-    const hpMult = 1 + (w - 1) * 0.16 + Math.pow(Math.max(0, w - 6), 1.6) * 0.12;
-    const speedMult = 1 + Math.min(0.45, (w - 1) * 0.018);
-    // Reward curve: a small linear wave bump (+4%/wave) so gold income tracks the
-    // HP ramp, minus a gentle taper to keep late-game gold from running away.
-    // Net effect: ~+4% at wave 2, +23% at wave 10, +41% at wave 20 vs the old
-    // taper-only curve — mid-game used to fall hard behind enemy hardness.
-    const reward = Math.max(
-      1,
-      Math.round((def.reward * (1 + (w - 1) * 0.04)) / (1 + (w - 1) * 0.02))
-    );
+    // All ramps live in data/scaling.ts (single source of truth shared with
+    // the DEV stats panel): gentle linear ramp early, super-linear pressure
+    // only past wave 6 — before that players haven't built their upgraded core.
+    const hpMult = enemyWaveHpMult(w);
+    const speedMult = enemyWaveSpeedMult(w);
+    const reward = enemyWaveReward(def.reward, w);
 
     // Wave groups may pin a route; otherwise each enemy rolls its own
     // per-def route chances.
@@ -88,8 +88,9 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       waypointIndex: 0,
       reward,
       damage: def.damage,
-      statusResistance: Math.min(0.85, (def.statusResistance ?? 0) + Math.max(0, w - 8) * 0.015),
-      speed: def.speed * speedMult * 0.5, // global -50% enemy walk speed
+      statusResistance: enemyWaveStatusRes(def.statusResistance ?? 0, w),
+      // speedMult already includes the global -50% walk-speed debuff.
+      speed: def.speed * speedMult,
       // Blocker-Bind-State: leerer Bind, Melee-Tick bereit (s. blockers.ts /
       // systems/buildings.ts).
       engagedNpcId: null,

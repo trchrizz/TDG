@@ -5,6 +5,11 @@ formulas in `src/sim/world.ts` (`towerStats`, `buildingStats`, `npcStats`),
 `src/sim/systems/waveSpawner.ts` (`spawnEnemy`) and `src/sim/context.ts`
 (`startWave`, `waveClearBonus`).
 
+> **Live in-game version:** press **F10** in dev builds to open the
+> `DebugPanel` (`src/ui/DebugPanel.tsx`) — same tables computed live from the
+> defs, with a wave slider. DEV-only (`import.meta.env.DEV`), never in prod.
+> The shared curves live in `src/data/scaling.ts`.
+
 ---
 
 ## 1. Towers

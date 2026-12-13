@@ -2,6 +2,7 @@
 // Kept as plain numbers/objects so the fixed-timestep loop stays allocation-free.
 
 import { MAPS, scatterFlora, type MapDef, type RouteName, type SnapshotDeath } from "../data/types.ts";
+import { wavePlan, waveClearBonusFor } from "../data/scaling.ts";
 import { computeRiverCells } from "../data/river.ts";
 import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
 
@@ -108,60 +109,17 @@ export function buildContext(
 export function startWave(ctx: GameContext) {
   if (ctx.waveActive) return;
   ctx.waveIndex++;
-  const w = ctx.waveIndex;
-  const def = ctx.map.startWave;
-
-  const scale = 1 + (w - 1) * 0.18;
-  const density = 1 + (w - 1) * 0.04;
-
-  const groups = def.groups.map((g) => ({
+  // Composition + scaling live in data/scaling.ts (single source of truth
+  // shared with the DEV stats panel): base groups scale with the wave, plus
+  // runner rushes / tanks / bosses per the wavePlan rules.
+  ctx.waveGroups = wavePlan(ctx.waveIndex, ctx.map.startWave).map((g) => ({
     defId: g.defId,
-    count: Math.round(g.count * scale),
-    spacing: Math.max(0.25, g.spacing / density),
+    count: g.count,
+    spacing: g.spacing,
     spawned: 0,
-    timer: 0,
+    timer: g.leadIn,
     route: g.route,
   }));
-
-  // Every 4th wave: dense Runner rush to test Frost slows and Bomber splash.
-  if (w >= 4 && w % 4 === 0) {
-    groups.push({
-      defId: "runner",
-      count: Math.round(5 + w * 0.8),
-      spacing: Math.max(0.25, 0.5 / density),
-      spawned: 0,
-      timer: -0.8,
-      route: undefined,
-    });
-  }
-
-  if (w >= 2) {
-    const isHeavyWave = w >= 5 && w % 5 === 0;
-    groups.push({
-      defId: "tank",
-      count: Math.floor(w * (isHeavyWave ? 0.8 : 0.5)),
-      spacing: Math.max(0.9, 2.2 / density),
-      spawned: 0,
-      timer: -1.5,
-      route: undefined,
-    });
-  }
-
-  // Bosses arrive at wave 6 so the early game ramps into them gradually
-  // instead of dropping a 600+ HP wall on wave 3.
-  if (w >= 6) {
-    const bossCount = 1 + Math.floor((w - 6) / 4);
-    groups.push({
-      defId: "boss",
-      count: bossCount,
-      spacing: Math.max(2.0, 5.0 / density),
-      spawned: 0,
-      timer: -3.5,
-      route: undefined,
-    });
-  }
-
-  ctx.waveGroups = groups;
   ctx.waveActive = true;
   ctx.betweenWaves = false;
 }
@@ -169,9 +127,7 @@ export function startWave(ctx: GameContext) {
 // Gold awarded when a wave is fully cleared. Grows with the wave index and
 // steepens after wave 5 so later waves fund the escalating difficulty (and
 // tower upgrades) instead of leaving players gold-poor mid-run.
+// Formula lives in data/scaling.ts (shared with the DEV stats panel).
 export function waveClearBonus(ctx: GameContext): number {
-  const w = ctx.waveIndex;
-  // Base: 30 + 12/wave. Past wave 5, add an accelerating kicker (+3/wave^1.3).
-  const kicker = w > 5 ? 3 * Math.pow(w - 5, 1.3) : 0;
-  return Math.round(30 + w * 12 + kicker);
+  return waveClearBonusFor(ctx.waveIndex);
 }

@@ -14,6 +14,7 @@ import { Game } from "./render/game.ts";
 import { TOWER_DEFS, BUILDING_DEFS, CRIT_ITEMS } from "./data/types.ts";
 import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
 import { HUD } from "./ui/hud.tsx";
+import { DebugPanel } from "./ui/DebugPanel.tsx";
 import { render } from "preact";
 
 async function init() {
@@ -351,7 +352,18 @@ async function init() {
   game.setPopupScale(useUI.getState().popupScale);
   game.setPopupPerspective(useUI.getState().popupPerspective);
 
-  render(<HUD />, document.getElementById("hud")!);
+  render(
+    <>
+      <HUD />
+      {/* F10: DEV-only stats-overview panel. In production builds
+          import.meta.env.DEV compiles to `false`, so the branch is
+          dead-code eliminated and DebugPanel never ships — same gating as
+          the F9 damage-popup stress test below. getMap() reads the live run
+          context so the wave-composition section follows restarts. */}
+      {import.meta.env.DEV && <DebugPanel getMap={() => ctx.map} />}
+    </>,
+    document.getElementById("hud")!
+  );
   if (runSeed.source === "url") {
     useUI.getState().setMessage(`Seed: ${runSeed.value}`);
   }
