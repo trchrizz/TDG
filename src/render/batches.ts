@@ -378,14 +378,19 @@ function paintGlow(g: THREE.BufferGeometry, hex: number, mul: number): THREE.Buf
 }
 
 // Thrown burning log for the fire thrower (campfire "ember" projectile):
-// a short charred cylinder along +Z with a glowing ember collar and a bright
-// HDR tip at the front end. The instance is yaw-rotated toward the flight
-// direction, so the tip always leads.
+// a short charred cylinder along +Z with a dark binding ring near the tail,
+// a glowing ember collar and a bright HDR tip at the front end. The instance
+// is yaw-rotated toward the flight direction, so the tip always leads.
 export function emberLogGeometry(): THREE.BufferGeometry {
   // Charred body: cylinder axis rotated from +Y to +Z, slightly tapered
   // toward the tip end.
   const body = new THREE.CylinderGeometry(0.024, 0.032, 0.26, 6);
   body.rotateX(Math.PI / 2);
+  // Dark binding ring near the tail (torus hole already faces +Z, no
+  // rotation needed). Ring radius sits just under the body radius there
+  // (~0.0295 at z=-0.05) so the band bites into the log and protrudes.
+  const band = new THREE.TorusGeometry(0.028, 0.008, 4, 8);
+  band.translate(0, 0, -0.05);
   // Ember collar around the hot half of the log.
   const collar = new THREE.SphereGeometry(0.03, 6, 5);
   collar.scale(1, 1, 1.4);
@@ -395,7 +400,12 @@ export function emberLogGeometry(): THREE.BufferGeometry {
   tip.rotateX(Math.PI / 2);
   tip.translate(0, 0, 0.16);
   return mergeGeometries(
-    [paint(body, 0x3a2616), paintGlow(collar, 0xff7a1f, 1.8), paintGlow(tip, 0xffd75e, 2.4)],
+    [
+      paint(body, 0x3a2616),
+      paint(band, 0x1e130b),
+      paintGlow(collar, 0xff7a1f, 1.8),
+      paintGlow(tip, 0xffd75e, 2.4),
+    ],
     false
   )!;
 }
