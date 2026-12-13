@@ -13,6 +13,7 @@ import { EnemyFleet } from "./enemies.ts";
 import { AllyFleet } from "./npcs.ts";
 import { ShotFX } from "./shotfx.ts";
 import { FireFX } from "./firefx.ts";
+import { SlashFX } from "./slashfx.ts";
 import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
 import type { CameraController } from "./camera.ts";
 import type { FX } from "./vfx.ts";
@@ -135,6 +136,10 @@ export class EntitySyncController {
   // Campfire fire: flames/smoke/embers/warmth rings per campfire, burning
   // enemies, ember grabs, log trails, heal sparkles, revive bursts.
   private fireFx: FireFX;
+  // Melee slash crescents (Variant B): pooled arcs at the attacker/defender
+  // midpoint, triggered by the per-enemy meleeSeq diff — universal
+  // monster-vs-NPC attack indication without per-monster animations.
+  private slashFx: SlashFX;
   private activeTowerEnts = new Set<number>();
   // Seconds a turret keeps its last firing direction before idling.
   private static readonly IDLE_HOLD = 2.5;
@@ -154,6 +159,13 @@ export class EntitySyncController {
   // diffing it tells "direct hit this frame" from "burn tick" exactly —
   // no damage-size heuristics.
   private prevEnemyHitSeq = new Map<number, number>();
+  // Melee-vs-NPC tracking (Variant B): meleeSeq diff = "this enemy's swing
+  // landed"; enemyLunge carries the 0.2 s render-only root lunge toward the
+  // bound NPC; npcSnapById caches this frame's NPC positions (syncEnemies
+  // runs BEFORE syncNpcs, so the snapshot is the only source).
+  private prevEnemyMeleeSeq = new Map<number, number>();
+  private enemyLunge = new Map<number, { t: number; dx: number; dz: number }>();
+  private npcSnapById = new Map<number, SnapshotNpc>();
   // GPU damage popups + DoT bundling (Docs/damage-popups.md): burn ticks
   // arrive every sim step, so they accumulate per enemy and flush as one
   // orange number every 0.3 s. Direct hits spawn immediately.
@@ -188,6 +200,7 @@ export class EntitySyncController {
     this.allyFleet = new AllyFleet(NPC_DEFS, 64);
     this.shotFx = new ShotFX(this.particles);
     this.fireFx = new FireFX(this.particles);
+    this.slashFx = new SlashFX();
     // HP bars: left-anchored unit plane for the fill (scaled by hp ratio),
     // plain plane for the dark backing. Unlit so the color ramp reads clearly.
     const hpFillGeo = new THREE.PlaneGeometry(1, 1);
@@ -437,6 +450,7 @@ export class EntitySyncController {
     threeScene.add(
       ...this.fleet.meshes,
       ...this.allyFleet.meshes,
+      this.slashFx.group,
       this.hpBg.mesh,
       this.hpFg.mesh,
       this.projectiles.mesh,
@@ -533,6 +547,9 @@ export class EntitySyncController {
     this.prevEnemyMeta.clear();
     this.prevEnemyHealth.clear();
     this.prevEnemyHitSeq.clear();
+    this.prevEnemyMeleeSeq.clear();
+    this.enemyLunge.clear();
+    this.npcSnapById.clear();
     this.prevProjMeta.clear();
     this.enemyFlash.clear();
     this.towerYaw.clear();
@@ -561,6 +578,7 @@ export class EntitySyncController {
     this.npcHealAcc.clear();
     this.campfireIds.clear();
     this.fireFx.clear();
+    this.slashFx.reset();
     for (const set of this.activeBuildingIds.values()) set.clear();
     this.allyFleet.clear();
   }
@@ -573,6 +591,8 @@ export class EntitySyncController {
     // Campfire flames/smoke/embers/warmth rings. Burning enemies, ember
     // grabs, trails and sparkles are fed by the sync passes below.
     this.fireFx.update(dt);
+    // Melee slash crescents decay on their own clock (spawned by syncEnemies).
+    this.slashFx.update(dt);
     const snap = buildSnapshot(this.sim, this.getCtx());
     if (snap.generation !== this.lastGeneration) {
       this.lastGeneration = snap.generation;
@@ -639,6 +659,10 @@ export class EntitySyncController {
 
     this.fleet.update(dt);
     this.activeEnemyIds.clear();
+    // This frame's NPC positions: syncEnemies runs BEFORE syncNpcs, and the
+    // melee facing/lunge needs the bound NPC's current spot.
+    this.npcSnapById.clear();
+    for (const n of snap.npcs) this.npcSnapById.set(n.id, n);
     for (const e of snap.enemies) {
       this.activeEnemyIds.add(e.id);
       const def = ENEMY_DEFS[e.defId];
@@ -700,13 +724,55 @@ export class EntitySyncController {
       });
       this.prevEnemyHealth.set(e.id, hp);
 
+      // Melee-vs-NPC (Variant B): the sim bumps meleeSeq on every landed
+      // swing — diffing it is an exact per-attacker trigger (several
+      // monsters can hit one NPC). The lunge is a render-only offset toward
+      // the bound NPC; sim positions stay untouched, and while bound the
+      // enemy faces its target instead of its (frozen) travel heading.
+      let renderX = e.x;
+      let renderZ = e.z;
+      let yOff = 0;
+      let faceYaw: number | null = null;
+      const boundNpc =
+        e.engagedNpcId != null ? this.npcSnapById.get(e.engagedNpcId) : undefined;
+      if (boundNpc) faceYaw = Math.atan2(boundNpc.x - e.x, boundNpc.z - e.z);
+      const prevMelee = this.prevEnemyMeleeSeq.get(e.id) ?? 0;
+      if (e.meleeSeq !== prevMelee) {
+        this.prevEnemyMeleeSeq.set(e.id, e.meleeSeq);
+        if (boundNpc) {
+          const dx = boundNpc.x - e.x;
+          const dz = boundNpc.z - e.z;
+          const d = Math.hypot(dx, dz) || 1;
+          this.enemyLunge.set(e.id, { t: 1, dx: dx / d, dz: dz / d });
+          // Slash crescent + impact sparks at the attacker/defender midpoint.
+          const mx = (e.x + boundNpc.x) * 0.5;
+          const mz = (e.z + boundNpc.z) * 0.5;
+          this.slashFx.slash(mx, mz, dx / d, dz / d, e.meleeSeq);
+          this.shotFx.hit(mx, 0.42, mz, 0.12, null);
+        }
+      }
+      const lunge = this.enemyLunge.get(e.id);
+      if (lunge) {
+        lunge.t -= dt / 0.2; // 0.20 s out-and-back
+        if (lunge.t <= 0) {
+          this.enemyLunge.delete(e.id);
+        } else {
+          const arc = Math.sin(lunge.t * Math.PI); // 0 → 1 → 0
+          renderX += lunge.dx * arc * 0.28;
+          renderZ += lunge.dz * arc * 0.28;
+          yOff = arc * 0.09;
+        }
+      }
+
       this.fleet.upsert(
         e.id,
         def,
-        e.x,
-        e.z,
+        renderX,
+        renderZ,
         this.enemyColor(e, def),
-        (this.enemyFlash.get(e.id) ?? 0) / 0.07
+        (this.enemyFlash.get(e.id) ?? 0) / 0.07,
+        faceYaw,
+        yOff
       );
 
       // Tiny hp bar floating over the head, billboarded to the camera.
@@ -762,6 +828,8 @@ export class EntitySyncController {
         this.prevEnemyMeta.delete(id);
         this.prevEnemyHealth.delete(id);
         this.prevEnemyHitSeq.delete(id);
+        this.prevEnemyMeleeSeq.delete(id);
+        this.enemyLunge.delete(id);
         this.enemyFlash.delete(id);
       }
     }
@@ -1367,6 +1435,26 @@ export class EntitySyncController {
             });
         } else if (n.hp < prevHp) {
           this.npcFlash.set(n.id, 0.07);
+          // Defender reaction: enemy melee is the ONLY hp-drop source for
+          // NPCs, so this fires exactly on landed swings — block/parry
+          // shader (guard braces shield, raider crosses blades, thrower
+          // flinches), an orange damage number and impact sparks.
+          this.allyFleet.block(n.id);
+          const drop = prevHp - n.hp;
+          this.popups.spawn(
+            n.x,
+            this.allyFleet.hpBarY(n.defId) + 0.3,
+            n.z,
+            drop,
+            DamageType.FIRE
+          );
+          this.shotFx.hit(
+            n.x,
+            this.allyFleet.hpBarY(n.defId) * 0.55,
+            n.z,
+            drop / Math.max(1, n.hpMax),
+            null
+          );
         }
       }
       this.prevNpcHealth.set(n.id, n.hp);

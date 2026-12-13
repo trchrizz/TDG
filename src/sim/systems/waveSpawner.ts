@@ -94,6 +94,7 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       // systems/buildings.ts).
       engagedNpcId: null,
       meleeTimer: 0,
+      meleeSeq: 0,
       hitSeq: 0,
       hitElement: HitElement.PHYSICAL,
       hitCrit: 0,

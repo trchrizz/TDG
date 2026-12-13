@@ -459,6 +459,9 @@ export function registerBlockerCombat(world: ECSWorld, c: SimComponents, blocker
         if (e.meleeTimer <= 0) {
           e.meleeTimer = melee.meleeCooldown;
           applyHit(c, npc, melee.meleeDamage, null, false, ctx);
+          // Render-Trigger (Variant B): der Renderer diffed meleeSeq pro
+          // Feind und spielt Ausfall-in-Ziel + Slash-FX — exakt pro Angreifer.
+          e.meleeSeq++;
         }
       }
     },

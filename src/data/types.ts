@@ -788,6 +788,13 @@ export interface SnapshotEnemy {
   hitElement: number;
   // 1 = the hit that bumped hitSeq was a crit (golden "!" popup).
   hitCrit: number;
+  // Retaliation-aggro (NPC combat): the NPC this enemy is bound to and
+  // meleeing (null = walking free). meleeSeq increments on every landed
+  // melee swing — the renderer diffs it per enemy to trigger the lunge +
+  // slash FX exactly per attacker (no nearest-enemy guesswork; several
+  // monsters can hit the same NPC at once).
+  engagedNpcId: number | null;
+  meleeSeq: number;
 }
 
 export interface SnapshotProjectile {

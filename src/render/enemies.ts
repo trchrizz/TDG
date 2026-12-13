@@ -457,7 +457,17 @@ class EnemyBatch {
     return this.indexById.has(id);
   }
 
-  upsert(id: number, x: number, z: number, dt: number, moveSpeed: number, tint: THREE.Color, hit: number): boolean {
+  upsert(
+    id: number,
+    x: number,
+    z: number,
+    dt: number,
+    moveSpeed: number,
+    tint: THREE.Color,
+    hit: number,
+    faceYaw: number | null = null,
+    yOff = 0
+  ): boolean {
     let slot = this.indexById.get(id);
     if (slot === undefined) {
       slot = this.freeList.length ? this.freeList.pop()! : this.mesh.count;
@@ -479,7 +489,19 @@ class EnemyBatch {
     this.lastX[slot] = x;
     this.lastZ[slot] = z;
     const dist = Math.sqrt(dx * dx + dz * dz);
-    if (dist > 1e-5 && dt > 1e-4) {
+    if (faceYaw !== null) {
+      // Engaged in melee with an NPC: face the target instead of the travel
+      // heading — a bound enemy is frozen (dist ≈ 0), so the movement branch
+      // below would never fire and the yaw would stall mid-stride.
+      if (!this.hasYaw[slot]) {
+        this.yaw[slot] = faceYaw;
+        this.hasYaw[slot] = 1;
+      } else {
+        let d = faceYaw - this.yaw[slot];
+        d = Math.atan2(Math.sin(d), Math.cos(d)); // shortest arc
+        this.yaw[slot] += d * Math.min(1, dt * 12);
+      }
+    } else if (dist > 1e-5 && dt > 1e-4) {
       const want = Math.atan2(dx, dz);
       if (!this.hasYaw[slot]) {
         this.yaw[slot] = want;
@@ -511,7 +533,7 @@ class EnemyBatch {
     m[o] = c * sxz; m[o + 1] = 0; m[o + 2] = -s * sxz; m[o + 3] = 0;
     m[o + 4] = 0; m[o + 5] = sy; m[o + 6] = 0; m[o + 7] = 0;
     m[o + 8] = s * sxz; m[o + 9] = 0; m[o + 10] = c * sxz; m[o + 11] = 0;
-    m[o + 12] = x; m[o + 13] = r.y; m[o + 14] = z; m[o + 15] = 1;
+    m[o + 12] = x; m[o + 13] = r.y + yOff; m[o + 14] = z; m[o + 15] = 1;
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.glowMesh) this.writeGlow(slot, x, z, yaw, (this.phaseAttr.array as Float32Array)[slot]);
 
@@ -605,11 +627,23 @@ export class EnemyFleet {
   /**
    * @param tint multiplies the baked vertex colors (white = unchanged).
    * @param hit  0..1 hit-squash amount.
+   * @param faceYaw optional override heading (melee: face the bound NPC).
+   * @param yOff vertical offset (melee lunge hop).
    */
-  upsert(id: number, def: EnemyDef, x: number, z: number, tint: THREE.Color, hit = 0) {
+  upsert(
+    id: number,
+    def: EnemyDef,
+    x: number,
+    z: number,
+    tint: THREE.Color,
+    hit = 0,
+    faceYaw: number | null = null,
+    yOff = 0
+  ) {
     const b = this.batches.get(def.id);
     if (!b) return;
-    if (b.upsert(id, x, z, this.dt, def.speed, tint, hit)) this.idToBatch.set(id, b);
+    if (b.upsert(id, x, z, this.dt, def.speed, tint, hit, faceYaw, yOff))
+      this.idToBatch.set(id, b);
   }
 
   syncActive(active: Set<number>) {

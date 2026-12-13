@@ -62,10 +62,12 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
                 : 1,
           }
         : null,
-      hitSeq: e.get(Enemy).hitSeq,
-      hitElement: e.get(Enemy).hitElement,
-      hitCrit: e.get(Enemy).hitCrit,
-    });
+        hitSeq: e.get(Enemy)!.hitSeq,
+        hitElement: e.get(Enemy)!.hitElement,
+        hitCrit: e.get(Enemy)!.hitCrit,
+        engagedNpcId: e.get(Enemy)!.engagedNpcId,
+        meleeSeq: e.get(Enemy)!.meleeSeq,
+      });
   }
 
   const projectiles: SnapshotProjectile[] = [];

@@ -145,6 +145,11 @@ export function defineComponents(world: ECSWorld): SimComponents {
       engagedNpcId: number | null;
       // Attack-Tick gegen den gebundenen NPC (Spawn = 0).
       meleeTimer: number;
+      // Render-Trigger (Variant B): hochgezählt, sobald ein Nahkampfschlag
+      // auf den NPC trifft (systems/buildings.ts Phase 3). Der Renderer
+      // diffed die Sequenz pro Feind und löst Ausfall + Slash-FX aus —
+      // exakt pro Angreifer, ohne per-Monster-Animationen.
+      meleeSeq: number;
       // Direct-hit attribution (rev9, see HitElement in data/types): each
       // direct hit bumps hitSeq and records its element; DoT ticks leave
       // both untouched so the render layer can diff hitSeq.

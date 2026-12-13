@@ -172,6 +172,7 @@ function spawnTestEnemy(
     speed: speedOverride ?? def.speed * 0.5,
     engagedNpcId: null,
     meleeTimer: 0,
+    meleeSeq: 0,
     hitSeq: 0,
     hitElement: 0,
     hitCrit: 0,
@@ -891,6 +892,10 @@ test("aggro: ember bindet; zwei Grunts melee'n denselben Werfer; sein Tod befrei
   const before = th.current;
   step(sim, ctx, 120);
   assert.ok(th.current < before, `thrower took melee from both grunts (${before} → ${th.current})`);
+  // Variant-B-Trigger: jeder landende Nahkampfschlag zählt meleeSeq hoch —
+  // der Renderer diffed die Sequenz pro Angreifer (Ausfall + Slash-FX).
+  assert.ok(e1.get(sim.comps.Enemy).meleeSeq > 0, "e1 melee bumps meleeSeq");
+  assert.ok(e2.get(sim.comps.Enemy).meleeSeq > 0, "e2 melee bumps meleeSeq");
 
   // Werfer-Tod löst beide Binds: die Feinde laufen den Weg fort (Lv1 hat
   // keinen Revive; keine Welle → kein Garrisons-Refill).
