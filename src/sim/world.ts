@@ -138,11 +138,12 @@ export function defineComponents(world: ECSWorld): SimComponents {
       damage: number;
       statusResistance: number;
       speed: number;
-      // An welchen Wächter dieser Feind gebunden ist (null = frei).
-      // Schreibquelle: ausschließlich blockerCombatSystem (Phase 2); movement
-      // liest und löscht nur.
+      // An welchen NPC dieser Feind gebunden ist (null = frei). Schreibquellen:
+      // blockerCombatSystem (Phase 2, Guard-Registry-Bind) UND aggroEnemyOnNpc
+      // (Retaliation: Raider-Meelee / Ember-Treffer in MELEE_ENGAGE_RANGE).
+      // movement + blockerCombatSystem (Phase 3) lesen und lösen nur.
       engagedNpcId: number | null;
-      // Attack-Tick gegen den gebundenen Blocker (Spawn = 0).
+      // Attack-Tick gegen den gebundenen NPC (Spawn = 0).
       meleeTimer: number;
       // Direct-hit attribution (rev9, see HitElement in data/types): each
       // direct hit bumps hitSeq and records its element; DoT ticks leave

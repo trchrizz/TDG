@@ -814,6 +814,121 @@ test("campfire warmth aura: Lv1 none, Lv2 heals in radius only, Lv3 revives at 6
   );
 });
 
+// --- Retaliation-Aggro (todo.md: "outpost members need to get damage") -----
+// Ein NPC-Schaden (Raider-Meelee oder Campfire-Ember) bindet den getroffenen
+// Feind an GENAU diesen NPC — der Feind verlässt seinen Weg nie (kein
+// Approach, kein Rückwärtslaufen), schlägt aber zurück. Guards aggren
+// bewusst NICHT (Registry-Flow + Engage-Cap; siehe "engage cap = 1"-Test).
+
+test("aggro: Raider-Treffer bindet den Grunt — er steht, melee't zurück, bleibt am Weg", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  assert.equal(placeBuilding(sim, ctx, 6, 5, "outpost").ok, true);
+
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid");
+  // Grunt marschiert row 6 ostwärts in die Leash-Zone; der Raider schlägt ihn
+  // aus attackRange 0.9 (≤ 1.3) → Bind im Treffer-Tick.
+  let boundFrame = -1;
+  for (let f = 0; f < 1800 && boundFrame < 0; f++) {
+    sim.world.step(DT, ctx);
+    if (e.has(sim.comps.Dead)) break;
+    if (e.get(sim.comps.Enemy).engagedNpcId != null) boundFrame = f;
+  }
+  assert.ok(boundFrame >= 0, "grunt binds a raider after the first hit");
+  const boundRaider = sim.world.getEntity(e.get(sim.comps.Enemy).engagedNpcId)!;
+  assert.equal(boundRaider.get(sim.comps.Npc).mode, "attacker", "bound to a raider, not a guard");
+
+  // Gebunden = eingefroren: exakt dieselbe Weg-Position über 30 Frames —
+  // kein Approach zum NPC, kein Rückwärtslaufen (movement.ts friert ein).
+  const px = e.get(sim.comps.Position).x;
+  const py = e.get(sim.comps.Position).y;
+  step(sim, ctx, 30);
+  assert.ok(
+    Math.abs(e.get(sim.comps.Position).x - px) < 1e-9 &&
+      Math.abs(e.get(sim.comps.Position).y - py) < 1e-9,
+    "bound enemy holds its exact path position"
+  );
+
+  // Rückenschlag: Grunt-Meelee (6 dmg / 1.0 s) trifft den Raider — der erste
+  // Schlag sitzt im Bind-Tick selbst (npcCombat läuft vor blockerCombat).
+  const rh = boundRaider.get(sim.comps.Health);
+  assert.ok(rh.current < rh.max, `raider took retaliation damage (${rh.current}/${rh.max})`);
+});
+
+test("aggro: ember bindet; zwei Grunts melee'n denselben Werfer; sein Tod befreit sie", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  assert.equal(placeBuilding(sim, ctx, 6, 5, "campfire").ok, true); // Lv1 = 1 Werfer
+  const b = buildingAt(sim, 6, 5)!;
+  const thrower = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
+  // Der Werfer muss die Messung überleben (2 Grunts × 6 dmg/s) — HP rauf.
+  const th = thrower.get(sim.comps.Health);
+  th.current = 100000;
+
+  // e1 steht in Reichweite und wird zuerst geworfen (bindet + friert ein).
+  // e2 kriecht langsam von Westen nach und wird irgendwann NäHER als der
+  // freezende e1 → Zielwechsel → auch e2 wird geworfen. Beide binden am
+  // SELBEN Werfer — Retaliation-Aggro hat keinen Cap pro NPC.
+  const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000, 0.2);
+  const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000, 0.5);
+  e1.get(sim.comps.Position).x = 6.2;
+  e1.get(sim.comps.Position).y = 6.5;
+  e1.get(sim.comps.Enemy).waypointIndex = 2;
+  e2.get(sim.comps.Position).x = 4.5;
+  e2.get(sim.comps.Position).y = 6.5;
+  e2.get(sim.comps.Enemy).waypointIndex = 2;
+
+  let bothBound = false;
+  for (let f = 0; f < 900 && !bothBound; f++) {
+    sim.world.step(DT, ctx);
+    bothBound =
+      e1.get(sim.comps.Enemy).engagedNpcId === thrower.id &&
+      e2.get(sim.comps.Enemy).engagedNpcId === thrower.id;
+  }
+  assert.ok(bothBound, "both grunts bind the same thrower (no per-NPC cap on aggro)");
+
+  // Melee beider Feinde (je 6 dmg / 1.0 s) trifft den Werfer.
+  const before = th.current;
+  step(sim, ctx, 120);
+  assert.ok(th.current < before, `thrower took melee from both grunts (${before} → ${th.current})`);
+
+  // Werfer-Tod löst beide Binds: die Feinde laufen den Weg fort (Lv1 hat
+  // keinen Revive; keine Welle → kein Garrisons-Refill).
+  th.current = 0;
+  step(sim, ctx, 2); // cleanup purgt den Leichnam; Phase 3 löst beide Binds.
+  assert.equal(e1.get(sim.comps.Enemy).engagedNpcId, null, "e1 unbound after thrower death");
+  assert.equal(e2.get(sim.comps.Enemy).engagedNpcId, null, "e2 unbound after thrower death");
+  const x1 = e1.get(sim.comps.Position).x;
+  const x2 = e2.get(sim.comps.Position).x;
+  step(sim, ctx, 120);
+  assert.ok(e1.get(sim.comps.Position).x > x1 + 0.2, "e1 resumes walking east");
+  assert.ok(e2.get(sim.comps.Position).x > x2 + 0.2, "e2 resumes walking east");
+});
+
+test("aggro: ohne Treffer kein Bind — Werfer deckt die short-Route nie", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  assert.equal(placeBuilding(sim, ctx, 6, 5, "campfire").ok, true);
+  const thrower = sim.world.getEntity(
+    buildingAt(sim, 6, 5)!.get(sim.comps.Building).npcIds[0]
+  )!;
+
+  // Die short-Route führt an col 8 südlich am Campfire vorbei — nächster Punkt
+  // (8.5, ~5.5) ist ≥ 1.62 Tiles vom Werfer entfernt > Reichweite 1.5. Der
+  // Feind wird nie getroffen und bindet daher nie (Retaliation-only).
+  const e = spawnTestEnemy(sim, ctx, "grunt", "short");
+  let everBound = false;
+  let everHit = false;
+  for (let f = 0; f < 900; f++) {
+    sim.world.step(DT, ctx);
+    if (e.get(sim.comps.Enemy).engagedNpcId != null) { everBound = true; break; }
+    if (e.get(sim.comps.Enemy).hitSeq > 0) everHit = true;
+  }
+  assert.ok(!everHit, "thrower never reached the enemy on the short route");
+  assert.ok(!everBound, "enemy never binds an NPC that never hit it");
+  assert.ok(!thrower.has(sim.comps.Dead), "thrower untouched");
+});
+
 test("campfire: sell refunds full investment between waves", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });

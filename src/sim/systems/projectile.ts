@@ -3,10 +3,10 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
-import { elementOfStatus, applyBurnStatus } from "./attack.ts";
+import { elementOfStatus, applyBurnStatus, aggroEnemyOnNpc } from "./attack.ts";
 
 export function registerProjectile(world: ECSWorld, c: SimComponents) {
-  const { Position, Velocity, Projectile, Enemy, Health, Status, Movable, Dead } = c;
+  const { Position, Velocity, Projectile, Enemy, Health, Status, Movable, Dead, Npc } = c;
 
   // Killing-blow log (rev9b): direct hits that drop HP to <= 0 push a death
   // event — the entity despawns inside the same step, so the render layer
@@ -83,6 +83,9 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
           markHit(e, proj.status, proj.crit);
           if (wasAlive && hp.current <= 0) recordDeath(ctx, e, proj.damage, proj.status, proj.crit);
           applyStatus(e, proj.status, proj.sourceId ?? 0);
+          // Retaliation-Aggro (NPC-Quelle): der überlebende Feind bindet an
+          // den Werfer, wenn er in Nahkampf-Reichweite ist.
+          aggroFromSource(proj, e);
         }
       }
     } else {
@@ -94,8 +97,25 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
         markHit(target, proj.status, proj.crit);
         if (wasAlive && hp.current <= 0) recordDeath(ctx, target, proj.damage, proj.status, proj.crit);
         applyStatus(target, proj.status, proj.sourceId ?? 0);
+        // Retaliation-Aggro (NPC-Quelle): Ember-Treffer bindet den überlebenden
+        // Feind an den Werfer (aggroFromSource prüft sourceId/Reichweite/Leben).
+        aggroFromSource(proj, target);
       }
     }
+  }
+
+  /**
+   * Retaliation-Aggro für Projektil-Treffer: nur bei NPC-Quellen (sourceId > 0,
+   * d.h. Campfire-Ember — Türme feuern mit sourceId 0 und aggren bewusst nicht)
+   * und nur wenn die Quellen-Entität eine Npc-Komponente trägt. aggroEnemyOnNpc
+   * prüft Reichweite/Leben/Already-Bound selbst.
+   */
+  function aggroFromSource(proj: any, enemy: any) {
+    const sourceId = proj.sourceId ?? 0;
+    if (sourceId <= 0) return;
+    const src = world.getEntity(sourceId);
+    if (!src || !src.has(Npc)) return;
+    aggroEnemyOnNpc(c, enemy, src);
   }
 
   // Direct-hit attribution for render-side damage popups (rev9): bump the

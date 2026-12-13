@@ -130,6 +130,51 @@ export function applyHit(
   });
 }
 
+// --- Retaliation-Aggro (todo.md: "outpost members need to get damage") -----
+
+/**
+ * Nahkampf-Reichweite für Retaliation-Binds. 1.3 liegt bewusst UNTER der
+ * Break-Hysterese von 1.35 (blockerCombatSystem Phase 3), damit ein Bind nie
+ * sofort wieder bricht. Ein Feind, der einen NPC in dieser Reichweite direkt
+ * verletzt, bindet an genau diesen NPC und schlägt zurück.
+ */
+export const MELEE_ENGAGE_RANGE = 1.3;
+
+/**
+ * Retaliation-Bind: Verletzt ein NPC (Raider-Meelee, Campfire-Ember) einen
+ * lebenden Feind innerhalb MELEE_ENGAGE_RANGE, bindet der Feind an diesen NPC
+ * (`engagedNpcId`). Der Feind verlässt NIEMALS seinen Weg — kein Approach,
+ * kein Rückwärtslaufen: movement.ts friert gebundene Feinde ein (wie beim
+ * Guard-Flow), blockerCombatSystem Phase 3 melee't sie gegenseitig.
+ *
+ * Regeln:
+ * - Nur bei `engagedNpcId == null`: bestehende Binds (z.B. Guard über die
+ *   Blocker-Registry) werden nie überschrieben.
+ * - KEIN Cap pro NPC: mehrere Feinde dürfen gleichzeitig am selben Werfer
+ *   melee'n (Campfire-Risiko/Belohnung; der Lv3-Revive füllt die Lücken).
+ * - Tote Feinde binden nicht (hp <= 0 vor dem Cleanup-Purge).
+ * - Guard-NPCs rufen diesen Helper NICHT: deren Bind-Flow läuft exklusiv über
+ *   die Blocker-Registry (Engage-Cap + "Feinde laufen frei vorbei"-Verhalten,
+ *   siehe sim.test "engage cap = 1").
+ */
+export function aggroEnemyOnNpc(c: SimComponents, enemy: any, npc: any): void {
+  const { Enemy, Position, Health, Dead } = c;
+  if (!enemy || !npc) return;
+  if (enemy.has(Dead) || npc.has(Dead)) return;
+  if (!enemy.has(Enemy) || !enemy.has(Position) || !npc.has(Position)) return;
+  // Nur wer überlebt, schlägt zurück — ein fast-Toter bindet nicht mehr.
+  if (enemy.has(Health) && enemy.get(Health).current <= 0) return;
+  const e = enemy.get(Enemy);
+  if (e.engagedNpcId != null) return;
+  const ep = enemy.get(Position);
+  const np = npc.get(Position);
+  const dx = np.x - ep.x;
+  const dy = np.y - ep.y;
+  if (dx * dx + dy * dy > MELEE_ENGAGE_RANGE * MELEE_ENGAGE_RANGE) return;
+  e.engagedNpcId = npc.id;
+  e.meleeTimer = 0;
+}
+
 export function registerAttack(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Tower, Projectile, Enemy, Movable, Dead } = c;
 

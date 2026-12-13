@@ -11,7 +11,7 @@ import type { BlockerRegistry } from "../blockers.ts";
 import { firstFreeGuard, probeAheadTile, pruneStaleBlockers } from "../blockers.ts";
 import { npcStats, buildingStats } from "../world.ts";
 import { ENEMY_DEFS, NPC_DEFS, mapRoutes, type RouteName } from "../../data/types.ts";
-import { applyHit } from "./attack.ts";
+import { applyHit, aggroEnemyOnNpc } from "./attack.ts";
 import { spawnNpcForBuilding } from "../buildings.ts";
 
 // --- garrisonSystem ---------------------------------------------------------
@@ -85,6 +85,14 @@ export function registerGarrison(
  * attacker — nächster Feind in leashRange (2.2) um (homeX, homeY): Laufen
  *            Richtung Feind (Positions-Integration im System, kein Velocity-
  *            Comp), in attackRange schlagen; ohne Ziel zurück zum Heimpunkt.
+ *            Retaliation-Aggro: ein getroffener Feind in Nahkampf-Reichweite
+ *            bindet an GENAU diesen Söldner (aggroEnemyOnNpc) und schlägt
+ *            zurück — der Feind verlässt seinen Weg nie.
+ *
+ * Hinweis blocker: Guards aggren bewusst NICHT zurück — deren Bind-Flow
+ * läuft exklusiv über die Blocker-Registry (Phase 2) mit Engage-Cap; ein
+ * zurückgeaggroter Treffer würde das getestete "Feinde laufen frei vorbei"
+ * -Verhalten bei vollem Cap brechen.
  */
 export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
   const { Npc, Health, Position, Enemy, Dead, Building, Projectile, Velocity, Movable } = c;
@@ -180,6 +188,9 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
                 ctx
               );
               n.attackTimer = stats.attackCooldown;
+              // KEIN aggroEnemyOnNpc hier: Guards binden exklusiv über die
+              // Registry (Engage-Cap); ein Treffer darf den "frei vorbeilaufen-
+              // den"-Feind nicht binden (siehe sim.test "engage cap = 1").
             }
           } else {
             n.targetId = null;
@@ -225,6 +236,10 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
                   ctx
                 );
                 n.attackTimer = stats.attackCooldown;
+                // Retaliation-Aggro: der geschlagene Feind (in Nahkampf-
+                // Reichweite, lebt noch) bindet an GENAU diesen Söldner und
+                // schlägt ab dem nächsten Tick zurück (blockerCombat Phase 3).
+                aggroEnemyOnNpc(c, target, npc);
               }
             } else {
               // Laufen Richtung Feind — Position direkt, ohne Velocity-Comp.
