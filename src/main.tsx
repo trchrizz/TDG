@@ -333,6 +333,8 @@ async function init() {
       nextDamage: nextStats ? nextStats.damage : null,
       critChance: stats.critChance,
       critBoost: stats.critBoost,
+      burnDps: stats.burn ? stats.burn.damagePerSecond : null,
+      nextBurnDps: nextStats?.burn ? nextStats.burn.damagePerSecond : null,
     });
     // Keep the float panel pinned to the building tile. Range ring: campfire
     // shows its current-tier warmth/throw range (rescales on upgrade),

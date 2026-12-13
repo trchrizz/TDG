@@ -559,6 +559,21 @@ export function HUD() {
                   <span className="fp-stat-next">
                     {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
                   </span>
+
+                  {/* Campfire only: burn DPS on hit (duration fixed, scales
+                      with the tier damageMultiplier). Guard/Outpost: hidden. */}
+                  {selectedBuilding.burnDps != null && (
+                    <>
+                      <span className="fp-stat-label">Burn</span>
+                      <span className="fp-stat-cur">{selectedBuilding.burnDps.toFixed(1)}/s</span>
+                      <span className="fp-stat-arrow">→</span>
+                      <span className="fp-stat-next">
+                        {selectedBuilding.nextBurnDps != null
+                          ? `${selectedBuilding.nextBurnDps.toFixed(1)}/s`
+                          : "—"}
+                      </span>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="fp-stats-grid is-max">
@@ -577,7 +592,21 @@ export function HUD() {
                   <span className="fp-stat-cur">
                     {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
                   </span>
+
+                  {/* Campfire only, max tier: current burn DPS. */}
+                  {selectedBuilding.burnDps != null && (
+                    <>
+                      <span className="fp-stat-label">Burn</span>
+                      <span className="fp-stat-cur">{selectedBuilding.burnDps.toFixed(1)}/s</span>
+                    </>
+                  )}
                 </div>
+              )}
+
+              {/* Campfire warmth hint — deliberately vague: no heal strength
+                  or revive numbers, just "may benefit nearby troops". */}
+              {BUILDING_DEFS[selectedBuilding.defId]?.warmth && (
+                <div className="fp-note">Its warmth may benefit nearby troops.</div>
               )}
 
               <div className="fp-buttons">

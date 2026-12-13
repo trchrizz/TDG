@@ -1,0 +1,101 @@
+TDG/
+├── Art/
+│   ├── Gemini_Generated_Image_19y1kc19y1kc19y1 (1).jpeg
+│   ├── Gemini_Generated_Image_19y1kc19y1kc19y1 (2).jpeg
+│   ├── Gemini_Generated_Image_19y1kc19y1kc19y1.jpeg
+│   ├── Gemini_Generated_Image_pnevsppnevsppnev (1).jpeg
+│   ├── Gemini_Generated_Image_pnevsppnevsppnev (2).jpeg
+│   ├── Gemini_Generated_Image_pnevsppnevsppnev (3).jpeg
+│   └── Gemini_Generated_Image_pnevsppnevsppnev.jpeg
+├── Docs/
+│   ├── Android ios steam.md
+│   ├── Engagement.md
+│   ├── i18n Plan.md
+│   ├── Map und Element Design.md
+│   ├── Planv2.md
+│   ├── StoragePlan.md
+│   ├── todo.md
+│   └── Done/
+│       ├── CampfirePlan.md
+│       ├── damage-popups.md
+│       ├── Network.md
+│       ├── NextSessionPrompt.md
+│       ├── plan-buildings-npcs.md
+│       ├── Plan.md
+│       ├── RefactorPlan.md
+│       ├── RendererInfo.md
+│       ├── seed reload.md
+│       ├── Step1.md
+│       ├── Step2.md
+│       └── Step3.md
+├── dist/
+│   ├── assets/
+│   │   └── index-CT2P0qbM.js
+│   └── index.html
+├── src/
+│   ├── data/
+│   │   ├── river.ts
+│   │   └── types.ts
+│   ├── render/
+│   │   ├── ambient.ts
+│   │   ├── batches.ts
+│   │   ├── beacon.ts
+│   │   ├── camera.ts
+│   │   ├── damagePopups.ts
+│   │   ├── enemies.ts
+│   │   ├── entitySync.ts
+│   │   ├── firefx.ts
+│   │   ├── game.ts
+│   │   ├── meshes.ts
+│   │   ├── mountains.ts
+│   │   ├── npcs.ts
+│   │   ├── pathTelegraph.ts
+│   │   ├── placement.ts
+│   │   ├── procedural.ts
+│   │   ├── renderer.ts
+│   │   ├── river.ts
+│   │   ├── ruins.ts
+│   │   ├── scene.ts
+│   │   ├── selection.ts
+│   │   ├── shotfx.ts
+│   │   ├── slashfx.ts
+│   │   ├── terrain.ts
+│   │   ├── vfx.ts
+│   │   └── vortex.ts
+│   ├── sim/
+│   │   ├── blockers.ts
+│   │   ├── build.ts
+│   │   ├── buildings.ts
+│   │   ├── context.ts
+│   │   ├── ecs.ts
+│   │   ├── rng.ts
+│   │   ├── runner.ts
+│   │   ├── sim.test.ts
+│   │   ├── sim.ts
+│   │   ├── snapshot.ts
+│   │   ├── spatial.ts
+│   │   ├── world.ts
+│   │   └── systems/
+│   │       ├── attack.ts
+│   │       ├── buildings.ts
+│   │       ├── cleanup.ts
+│   │       ├── index.ts
+│   │       ├── movement.ts
+│   │       ├── projectile.ts
+│   │       ├── targeting.ts
+│   │       ├── warmth.ts
+│   │       └── waveSpawner.ts
+│   ├── save/
+│   ├── ui/
+│   │   ├── hud.tsx
+│   │   └── store.ts
+│   ├── main.tsx
+│   └── vite-env.d.ts
+├── .vscode/
+│   └── settings.json
+├── capacitor.config.ts
+├── index.html
+├── package.json
+├── package-lock.json
+├── tsconfig.json
+└── vite.config.ts

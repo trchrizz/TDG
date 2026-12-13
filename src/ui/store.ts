@@ -72,6 +72,11 @@ export interface SelectedBuilding {
   nextDamage: number | null;
   critChance: number;
   critBoost: number;
+  // Campfire (fire-thrower garrison) only: burn DPS applied on hit — scales
+  // with the building's damageMultiplier, duration stays fixed. null for
+  // guard/outpost (no burn) so the panel can hide the row.
+  burnDps: number | null;
+  nextBurnDps: number | null;
 }
 
 export interface BuildMenuState {

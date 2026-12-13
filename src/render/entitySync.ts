@@ -171,6 +171,11 @@ export class EntitySyncController {
   // orange number every 0.3 s. Direct hits spawn immediately.
   private popups!: DamagePopupSystem;
   private dotAcc = new Map<number, { amount: number; since: number }>();
+  // Enemies burning RIGHT NOW (rebuilt every frame in syncEnemies): lets
+  // flushDotPopups keep a sub-1 residue while the burn is still ticking
+  // instead of dropping it — Lv1 burn (2 dps) only accrues 0.6 per 0.3 s
+  // window and would otherwise never reach a whole number.
+  private burningNow = new Set<number>();
   private prevProjMeta = new Map<number, { x: number; z: number; visual: string; radius: number }>();
   private enemyFlash = new Map<number, number>();
   // NPC bookkeeping: attacking rising-edge (one lunge per swing), hp-drop
@@ -573,6 +578,7 @@ export class EntitySyncController {
     // Damage popups: drop pending DoT residue and clear all live slots —
     // old numbers would otherwise hover ~0.8 s over the empty map.
     this.dotAcc.clear();
+    this.burningNow.clear();
     this.popups.reset();
     // Campfire fire + heal accumulators: world reset drops every emitter.
     this.npcHealAcc.clear();
@@ -659,6 +665,7 @@ export class EntitySyncController {
 
     this.fleet.update(dt);
     this.activeEnemyIds.clear();
+    this.burningNow.clear();
     // This frame's NPC positions: syncEnemies runs BEFORE syncNpcs, and the
     // melee facing/lunge needs the bound NPC's current spot.
     this.npcSnapById.clear();
@@ -793,6 +800,7 @@ export class EntitySyncController {
       } else if (e.status?.kind === "burn") {
         // Burning enemies: flames + smoke on the body, growing with the
         // number of distinct burn sources (stacks, Plan v2 2c).
+        this.burningNow.add(e.id);
         this.fireFx.burning(
           e.id,
           e.x,
@@ -865,10 +873,12 @@ export class EntitySyncController {
   }
 
   // Flush bundled burn damage: whole numbers only (a 0.4 residue would pop
-  // as "0"), remainder stays for the next window. A residue < 1 after the
-  // window means the burn expired — drop the entry, otherwise its stale
-  // `since` timestamp would instantly flush an inflated popup on the next
-  // burn.
+  // as "0"), remainder stays for the next window. A sub-1 residue is kept
+  // WHILE the enemy is still burning (burningNow) — low-dps burns like the
+  // Lv1 campfire (2 dps = 0.6 per 0.3 s window) would otherwise never reach
+  // a whole number and show nothing at all. The entry is only dropped once
+  // the burn is gone: keeping it past expiry would let a stale `since`
+  // timestamp instantly flush an inflated popup on the next burn episode.
   private flushDotPopups() {
     for (const [id, acc] of this.dotAcc) {
       if (this.simTime - acc.since < 0.3) continue;
@@ -886,9 +896,13 @@ export class EntitySyncController {
         }
         acc.amount -= whole;
         acc.since = this.simTime;
-      } else {
+      } else if (!this.burningNow.has(id)) {
+        // Burn expired: the sub-1 residue is real damage but not worth a
+        // popup — drop it (and the stale `since` with it).
         this.dotAcc.delete(id);
       }
+      // Still burning with < 1 accrued: keep the residue — the window check
+      // re-runs every frame and the amount grows until it can flush.
     }
   }
 

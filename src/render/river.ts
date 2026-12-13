@@ -36,37 +36,103 @@ const sstep = (a: number, b: number, v: number) => {
 // Pick river cells from row 0 (north mountain spring) to row h - 1 (south exit).
 
 
-function makeBridgeGeometry(eastWest: boolean): THREE.BufferGeometry[] {
+function makeBridgeGeometry(eastWest: boolean, span = 1): THREE.BufferGeometry[] {
   const parts: THREE.BufferGeometry[] = [];
   const cStone = new THREE.Color(0x64748b);
   const cPlankA = new THREE.Color(0x8b5a2b);
   const cPlankB = new THREE.Color(0x744720);
   const cRail = new THREE.Color(0x5c3616);
+  const cTimber = new THREE.Color(0x4a2c12);
 
-  for (const side of [-0.46, 0.46]) {
+  // Deck length across `span` tiles; planks/rails span continuously so a
+  // 2-tile crossing reads as one long bridge instead of two small ones.
+  const L = span - 0.14;
+  const half = L / 2;
+  // Same arch profile as the old single-tile bridge: peak stays low (~0.065)
+  // so units never clip into the center planks.
+  const archY = (t: number) => 0.052 + (0.25 - t * t) * 0.05;
+
+  // Stone abutments only at the two riverbanks (outer ends of the span).
+  for (const side of [-1, 1]) {
     const abutment = new THREE.BoxGeometry(0.14, 0.08, 0.88);
-    abutment.translate(side, 0.03, 0);
+    abutment.translate(side * (span / 2 - 0.04), 0.03, 0);
     parts.push(colorizeGeometry(abutment, () => cStone, 0.06));
   }
 
-  const plankCount = 7;
+  // Continuous planking across the whole span (one smooth overarching curve).
+  const plankCount = Math.max(7, Math.round(span * 7));
   for (let i = 0; i < plankCount; i++) {
     const t = i / (plankCount - 1) - 0.5;
-    const archY = 0.052 + (0.25 - t * t) * 0.05;
     const plank = new THREE.BoxGeometry(0.115, 0.026, 0.84);
-    plank.translate(t * 0.86, archY, 0);
+    plank.translate(t * L, archY(t), 0);
     parts.push(colorizeGeometry(plank, () => (i % 2 === 0 ? cPlankA : cPlankB), 0.05));
   }
 
+  // Under-deck stringer beams give the deck visible thickness from angled views.
+  for (const zSide of [-0.34, 0.34]) {
+    const stringer = new THREE.BoxGeometry(L, 0.035, 0.05);
+    stringer.translate(0, 0.028, zSide);
+    parts.push(colorizeGeometry(stringer, () => cTimber, 0.05));
+  }
+
+  // Posts evenly spaced across the deck; the four entry corners get chunky
+  // stone bollards instead of plain wood posts.
+  const postCount = span * 2 + 1;
+  const postSpan = L - 0.14;
   for (const zSide of [-0.39, 0.39]) {
-    for (const xPos of [-0.36, 0, 0.36]) {
+    for (let i = 1; i < postCount - 1; i++) {
+      const xPos = -postSpan / 2 + (postSpan * i) / (postCount - 1);
       const post = new THREE.BoxGeometry(0.055, 0.16, 0.055);
       post.translate(xPos, 0.12, zSide);
       parts.push(colorizeGeometry(post, () => cRail));
     }
-    const rail = new THREE.BoxGeometry(0.86, 0.035, 0.045);
-    rail.translate(0, 0.19, zSide);
-    parts.push(colorizeGeometry(rail, () => cRail));
+    for (const railY of [0.19, 0.125]) {
+      const rail = new THREE.BoxGeometry(L, 0.035, 0.045);
+      rail.translate(0, railY, zSide);
+      parts.push(colorizeGeometry(rail, () => cRail));
+    }
+  }
+  for (const xEnd of [-postSpan / 2, postSpan / 2]) {
+    for (const zSide of [-0.39, 0.39]) {
+      const bollard = new THREE.CylinderGeometry(0.05, 0.06, 0.13, 6);
+      bollard.translate(xEnd, 0.105, zSide);
+      parts.push(colorizeGeometry(bollard, () => cStone, 0.06));
+      const cap = new THREE.DodecahedronGeometry(0.055, 0);
+      cap.scale(1, 0.65, 1);
+      cap.translate(xEnd, 0.175, zSide);
+      parts.push(colorizeGeometry(cap, () => cStone, 0.06));
+    }
+  }
+
+  if (span >= 2) {
+    // River pilings + cross-beam caps at every interior tile seam.
+    for (let k = 1; k < span; k++) {
+      const seamX = -span / 2 + k;
+      const crossBeam = new THREE.BoxGeometry(0.05, 0.035, 0.86);
+      crossBeam.translate(seamX, 0.012, 0);
+      parts.push(colorizeGeometry(crossBeam, () => cTimber, 0.05));
+      for (const zSide of [-0.38, 0.38]) {
+        const piling = new THREE.CylinderGeometry(0.045, 0.05, 0.2, 6);
+        piling.translate(seamX, -0.05, zSide);
+        parts.push(colorizeGeometry(piling, () => cTimber, 0.06));
+      }
+    }
+
+    // Curved side arch ribs outside the deck make long spans read as major
+    // crossings rather than stretched footbridges.
+    const segs = span * 6;
+    const segLen = L / segs;
+    for (const zSide of [-0.44, 0.44]) {
+      for (let i = 0; i < segs; i++) {
+        const xm = -half + (i + 0.5) * segLen;
+        const t = xm / L;
+        const slope = Math.atan((-0.1 * t) / L); // d(archY)/dx
+        const rib = new THREE.BoxGeometry(segLen * 1.15, 0.045, 0.035);
+        rib.rotateZ(slope);
+        rib.translate(xm, archY(t) - 0.028, zSide);
+        parts.push(colorizeGeometry(rib, () => cRail, 0.05));
+      }
+    }
   }
 
   if (!eastWest) {
@@ -357,12 +423,45 @@ export function buildRiverAndBridges(map: MapDef): RiverBuildResult {
       }
     }
 
-    if (isRoad) {
+  }
+
+  // Merge contiguous bridge tiles into single spans so a road crossing a
+  // multi-tile-wide river gets ONE long bridge instead of several small ones.
+  const visited = new Set<number>();
+  for (const idx of bridgeTiles) {
+    if (visited.has(idx)) continue;
+    const col = idx % w;
+    const row = Math.floor(idx / w);
+
+    // Check horizontal (east-west) run first, then vertical (north-south).
+    let endCol = col;
+    while (endCol + 1 < w && bridgeTiles.has(row * w + (endCol + 1))) endCol++;
+    let endRow = row;
+    while (endRow + 1 < h && bridgeTiles.has((endRow + 1) * w + col)) endRow++;
+
+    if (endCol > col) {
+      const span = endCol - col + 1;
+      for (let c = col; c <= endCol; c++) visited.add(row * w + c);
+      // Mark the perpendicular run too so a corner tile never spawns a
+      // second, overlapping bridge.
+      for (let r = row; r <= endRow; r++) visited.add(r * w + col);
+      for (const part of makeBridgeGeometry(true, span)) {
+        part.translate((col + endCol + 1) / 2, 0, row + 0.5);
+        bridgeParts.push(part);
+      }
+    } else if (endRow > row) {
+      const span = endRow - row + 1;
+      for (let r = row; r <= endRow; r++) visited.add(r * w + col);
+      for (const part of makeBridgeGeometry(false, span)) {
+        part.translate(col + 0.5, 0, (row + endRow + 1) / 2);
+        bridgeParts.push(part);
+      }
+    } else {
+      visited.add(idx);
       const eastWest =
         (col > 0 && map.tiles[row * w + (col - 1)] === 1) ||
         (col < w - 1 && map.tiles[row * w + (col + 1)] === 1);
-      const bridge = makeBridgeGeometry(eastWest);
-      for (const part of bridge) {
+      for (const part of makeBridgeGeometry(eastWest, 1)) {
         part.translate(col + 0.5, 0, row + 0.5);
         bridgeParts.push(part);
       }
