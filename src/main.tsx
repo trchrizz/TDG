@@ -504,7 +504,13 @@ async function init() {
     });
   }
 
-  (window as any).tdg = { ctx, sim, game, startWave, getCtx: () => ctx, useUI };
+  // Debug handle for live inspection in dev (ctx/sim/game/useUI). In
+  // production builds import.meta.env.DEV compiles to `false`, so this is
+  // dead-code eliminated and `window.tdg` never exists — players can't
+  // mutate game state from the console.
+  if (import.meta.env.DEV) {
+    (window as any).tdg = { ctx, sim, game, startWave, getCtx: () => ctx, useUI };
+  }
 }
 
 init();

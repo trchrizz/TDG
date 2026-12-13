@@ -18,6 +18,9 @@ Ein HTML/Three.js-Singleplayer-Spiel lässt sich problemlos über Web-Wrapper au
 1. **Save-System früh abstrahieren:** Nicht hart an `localStorage` binden, sondern eine eigene Speicher-/Lade-Abstraktionsschicht bauen, um später problemlos auf Steam Cloud Saves und das native Android-Dateisystem umzustellen. — **🟡 partial**: Die Anschlussstellen stehen (`rng.state`-Serialisierung, `buildContext({ rngState })`, Resume-Test in `sim.test.ts`), aber die eigentliche Schicht fehlt — `src/save/` ist leer und `SavedRun` (`store.ts`) ist nur ein Placeholder.
 2. **Speicher & Draw-Calls im Blick behalten:** `Vector3`- und `Matrix4`-Instanzen im `requestAnimationFrame`-Loop wiederverwenden (kein `new` pro Frame) und ungenutzte Geometrien sowie Texturen konsequent mit `.dispose()` freigeben. — **✅ vorhanden**: `entitySync.ts` arbeitet mit vorallocierten tmp-Objekten (`tmpVec`, `tmpMat4`, …), Geometrie-Builder laufen one-shot (kein `new` pro Frame), und `.dispose()` ist in allen Render-Modulen konsequent belegt.
 3. **Input-Manager trennen:** Spielaktionen (z. B. Platzieren, Interagieren) sauber von der Hardware-Eingabe trennen, um Maus/Tastatur, Gamepad und Touch-Steuerung parallel abzudecken. — **🟡 partial**: `HUDHandlers`-Injektion sowie Kamera-Touch/Pointer (`camera.ts`) existieren; aber Keyboard sitzt als rohe Listener in `hud.tsx`/`main.tsx`, ein Gamepad fehlt komplett, und eine gekapselte Aktions-Schicht (Spielaktion ⇄ Hardware) steht noch nicht.
+
+#####################################
+#####################################
 4. **Build schützen:** Den Produktions-Build vor dem Verpacken über einen Bundler wie Vite laufen lassen (Minifizierung & Obfuskation aktivieren), damit der Quellcode nicht trivial auslesbar ist. — **🟡 partial**: Minifizierung läuft über den Vite-Default (esbuild), Obfuskation ist aber nicht konfiguriert. Kritisch: `main.tsx:419` setzt `window.tdg` (ctx/sim/useUI) **nicht** DEV-gegate — in Production über die Console zugreifbar; auf `import.meta.env.DEV` umstellen.
 Protection Level	Recommended Approach	Why It Works
 Baseline (Recommended)	Vite Default Minification (esbuild or terser)	Strips comments, removes whitespace, and renames local variables to single letters (a, b, c) with zero performance cost.
@@ -49,7 +52,45 @@ export default defineConfig({
     },
   },
 });
+Audit item 4 is now fully done — including the critical finding, which was real. Status:
 
+ ✅ What was already complete (this session)
+
+ - Targeted obfuscation — vite-plugin-javascript-obfuscator on src/sim/** only, render loop + Three.js excluded, stringArray + renameGlobals +
+   controlFlowFlattening@0.5, debugProtection/selfDefending off
+ - build.sourcemap: false — 0 .map files shipped
+ - minify: 'terser' + drop_console: true — installed terser (Vite 5 needs it separately); verified zero console.* in bundle
+
+ 🔴 The critical window.tdg finding — real, and now fixed
+
+ The audit's line number was stale, but the finding was valid: src/main.tsx:507 (not 419) had
+
+ ```ts
+   (window as any).tdg = { ctx, sim, game, startWave, getCtx: () => ctx, useUI };
+ ```
+
+ outside the DEV block — in production anyone could open DevTools and run window.tdg.ctx.gold = 999999, mutate the ECS via sim, or force waves. My
+ earlier grep had missed it (the line also contained requestAnimationFrame, which my filter excluded). Fixed by wrapping it in if (import.meta.env.DEV)
+ { ... } — terser dead-code-eliminates it entirely. Verified: window.tdg is gone from the production bundle (0 matches), dev still gets the handle.
+ Nothing else in the codebase read it, so no breakage.
+
+ Status vs. the recommendation table
+
+ ┌───────────────────────┬─────────────────────────────────────────────────────────────────────────────────────────┐
+ │ Approach              │ Status                                                                                  │
+ ├───────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────┤
+ │ Baseline minification │ ✅ Exceeded — terser > esbuild default                                                  │
+ ├───────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────┤
+ │ Targeted obfuscation  │ ✅ src/sim/** only, hot render loop untouched                                           │
+ ├───────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────┤
+ │ WASM core math        │ ⬜ Not done — optional next step if you want stronger protection for the procedural gen │
+ └───────────────────────┴─────────────────────────────────────────────────────────────────────────────────────────┘
+
+ One nuance on hot/cold separation: src/sim/ contains both cold logic (economy, placement, world gen) and per-tick systems (movement, projectile,
+ targeting) — those are obfuscated at the moderate 0.5 threshold per your earlier spec. If FPS profiling ever shows cost there, exclude just those two
+ files from include; happy to set that up if you want.
+#####################################
+#######################################
 
 ---
 

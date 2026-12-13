@@ -7,6 +7,18 @@ export default defineConfig({
   server: {
     host: true,
   },
+  build: {
+    // No .map files shipped: DevTools can't reconstruct the original sources.
+    sourcemap: false,
+    // Terser mangles a bit harder than the default esbuild minifier.
+    minify: "terser",
+    terserOptions: {
+      compress: {
+        // Strips all console.* calls (only one dev-warning exists in src).
+        drop_console: true,
+      },
+    },
+  },
   plugins: [
     // Selective code protection: obfuscate ONLY the game-logic modules
     // (src/sim/**). The render loop (src/render/**), HUD (src/ui/**),
