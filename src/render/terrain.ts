@@ -769,8 +769,9 @@ export function buildGroundDetail(
   for (let i = 0; i < count; i++) {
     const [x, z] = pts[i];
     grassColorAt(x, z, tint).multiplyScalar(1.05 + rand() * 0.35);
-    const onBoard = x >= 0 && x <= w && z >= 0 && z <= h;
-    const sc = onBoard ? 0.78 + rand() * 0.52 : 0.9 + rand() * 0.75;
+    // All grass renders ~25% shorter so it doesn't tower over the trees
+    const sc =
+      (x >= 0 && x <= w && z >= 0 && z <= h ? 0.78 + rand() * 0.52 : 0.9 + rand() * 0.75) * 0.75;
     tuft.add(x, heightAt(x, z) - 0.006, z, rand() * TAU, sc, tint);
   }
   tuft.finalize();

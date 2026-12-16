@@ -32,10 +32,12 @@ if (stats.gameOver || stats.lives <= 0) return;
 ```css
 #hud { transition: opacity 0.6s ease; }
 
-/* WICHTIG: #gameover wird INSIDE #hud gerendert. Würde man #hud selbst
-   ausblenden (opacity: 0), wäre der Game-Over-Screen unsichtbar. Darum nur
-   die Spiel-HUD-Kinder verstecken, #gameover ausgenommen. */
-body.cinematic #hud > :not(#gameover) {
+/* WICHTIG: Nur das Spiel-HUD ausblenden (Top/Bottom-Bar + Floating-Popover).
+   Alle Modals (#gameover, #mainmenu-overlay, #privacy-overlay) MUESSEN sichtbar
+   bleiben — das Main-Menue wird vom Game-Over-Screen geoeffnet, waehrend
+   body.cinematic noch gesetzt ist (sonst wirkt der "Menu"-Button tot). */
+body.cinematic .hud-shell,
+body.cinematic #floatpanel {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.6s ease;
@@ -45,7 +47,7 @@ body.cinematic #hud > :not(#gameover) {
 #gameover { animation: gameoverFade 0.9s ease both; }
 @keyframes gameoverFade { from { opacity: 0; } to { opacity: 1; } }
 ```
-Wenn dein HUD nicht `#hud` heißt, den Selektor anpassen (`camera.ts` erwähnt `#hud`).
+Wenn dein HUD nicht `.hud-shell` / `#floatpanel` heißt, die Selektoren anpassen.
 
 ## Einstellungen zum Feintuning
 
