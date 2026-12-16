@@ -477,7 +477,8 @@ async function init() {
 
   const tick = () => {
     const s = useUI.getState();
-    const over = ctx.lives <= 0;
+    // Game over erst, wenn die Kamerafahrt + der Einsturz durchgelaufen sind (Game.DEFEAT_UI_DELAY, 4.5 s)
+    const over = ctx.lives <= 0 && game.isDefeatSequenceDone();
     if (
       s.gold !== ctx.gold ||
       s.lives !== ctx.lives ||

@@ -32,6 +32,13 @@ export class Game {
   private maxLives = 20;
   private prevLives = 20;
   private flameOut = false;
+  // Defeat sequence: camera flies to the beacon, the tower collapses, and the game-over screen is
+  // only allowed DEFEAT_UI_DELAY seconds after the collapse began (main.tsx asks
+  // isDefeatSequenceDone() before showing it). Sim is already paused at lives <= 0.
+  private defeatT = -1;
+  private defeatDone = false;
+  /** seconds from the start of the collapse to the game-over screen (3-6 s works well) */
+  static readonly DEFEAT_UI_DELAY = 4.5;
 
   // Placement indicator: tile highlight + range ring + hover state.
   // Lives in PlacementController (Phase 2.1 extraction); created in start().
@@ -74,6 +81,7 @@ export class Game {
 
     this.particles = new FX();
     this.scene.attachFx(this.particles); // smoke + embers for campfires and the beacon tower
+    this.hookScene();
     this.threeScene.add(...this.particles.meshes);
 
     // ECS-to-render sync: enemy fleet + hp bars, projectile visuals, tower
@@ -92,6 +100,41 @@ export class Game {
   // provider closure handed to it in start().
   setContext(ctx: GameContext) {
     this.ctx = ctx;
+    this.endDefeat(); // restart: camera back, tower rebuilt, HUD visible again
+  }
+
+  /** true once the collapse has played long enough for the game-over screen to appear */
+  isDefeatSequenceDone(): boolean {
+    return this.defeatDone;
+  }
+
+  private hookScene() {
+    // every landing chunk shakes the camera a little
+    this.scene.onShrineImpact = (strength) => this.camera.addShake(strength * 0.5);
+  }
+
+  private beginDefeat() {
+    this.defeatT = 0;
+    this.defeatDone = false;
+    // no building / selecting / hovering while the beacon falls
+    this.clearPlacement();
+    this.clearSelected();
+    this.clearHover();
+    const p = this.scene.shrineWorld;
+    this.camera.setLocked(true);
+    this.camera.flyTo(p.x, p.z, { height: 1.0, distance: 7.2, pitch: 0.36, yawOffset: 0.55, duration: 1.8 });
+    this.scene.startShrineCollapse();
+    document.body.classList.add("cinematic"); // CSS hides the HUD (see DefeatSequence_Wiring.md)
+  }
+
+  private endDefeat() {
+    if (this.defeatT < 0) return;
+    this.defeatT = -1;
+    this.defeatDone = false;
+    this.camera.endCinematic();
+    this.scene?.resetShrineCollapse();
+    document.body.classList.remove("cinematic");
+    this.flameOut = false;
   }
 
   getMapId(): string {
@@ -103,6 +146,7 @@ export class Game {
   // re-attached and the camera re-focuses on the new board center.
   loadMap(_mapId: string, ctx: GameContext) {
     this.ctx = ctx;
+    this.endDefeat();
     const map = ctx.map;
     this.mapId = map.id;
     if (this.scene) {
@@ -118,6 +162,7 @@ export class Game {
     this.scene = buildScene(map);
     this.threeScene.add(this.scene.root);
     this.scene.attachFx(this.particles);
+    this.hookScene();
     this.camera.focus(map.width / 2, map.height / 2);
     this.maxLives = Math.max(1, ctx.lives);
     this.prevLives = this.maxLives;
@@ -190,6 +235,7 @@ export class Game {
     const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
     this.simTime += dt;
+    this.camera.updateCinematic(dt); // defeat flight, slow drift, shake (no-op otherwise)
 
     // 1-2-4. ECS-to-render sync (Phase 2.3 extraction): enemies + hp bars
     // (+ death-burst diffs), projectile visuals (+ impact diffs), towers
@@ -209,7 +255,7 @@ export class Game {
     const ctx = this.ctx;
     const ratio = Math.max(0, Math.min(1, ctx.lives / this.maxLives));
     const shrine = this.scene.shrine;
-    const shrinePos = this.scene.base.parent?.position;
+    const shrinePos = this.scene.shrine.group.position; // (the crystal is re-parented during the collapse)
 
     // A leak: dark rubble puff at the beacon + crack reveal happens below.
     if (ctx.lives < this.prevLives && shrinePos) {
@@ -218,6 +264,13 @@ export class Game {
     this.prevLives = ctx.lives;
 
     const lit = ratio > 0;
+    // Defeat: the last life is gone -> cinematic + collapse; relit flame (restart) ends it.
+    if (!lit && this.defeatT < 0) this.beginDefeat();
+    else if (lit && this.defeatT >= 0) this.endDefeat();
+    if (this.defeatT >= 0) {
+      this.defeatT += dt;
+      if (this.defeatT >= Game.DEFEAT_UI_DELAY) this.defeatDone = true;
+    }
     const flick = 0.85 + 0.15 * Math.sin(this.simTime * 13) + 0.06 * Math.sin(this.simTime * 29);
     for (const f of shrine.flames) f.visible = lit;
     if (lit) {
@@ -240,20 +293,18 @@ export class Game {
       shrine.crystal.position.y = shrine.crystalHomeY;
     } else if (!this.flameOut) {
       this.flameOut = true;
-      shrine.crystal.rotation.z = 0.5;
-      shrine.crystal.position.y = shrine.crystalBrokenY;
       if (shrinePos) {
         this.particles.burst(shrinePos.x, shrine.topY, shrinePos.z, 4, 0.8, 0.6, 0.62, 0.7, 24);
       }
     }
 
     // Gently rotate (and hover, while lit) the goal crystal above its shrine.
-    this.scene.base.rotation.y = this.simTime * 1.4;
+    if (!this.scene.shrineCollapsing) this.scene.base.rotation.y = this.simTime * 1.4;
     if (lit) this.scene.base.position.y = shrine.crystalHomeY + Math.sin(this.simTime * 3) * 0.04;
 
     // Occasional floating golden mote around the goal crystal (only while lit).
     if (lit && Math.random() < dt * 4) {
-      const bp = this.scene.base.parent?.position;
+      const bp = this.scene.shrine.group.position;
       if (bp) {
         const ang = Math.random() * Math.PI * 2;
         const rad = 0.06 + Math.random() * 0.14;

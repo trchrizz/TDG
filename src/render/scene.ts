@@ -14,6 +14,7 @@ import { buildRiverAndBridges } from "./river.ts";
 import { createPathTelegraph } from "./pathTelegraph.ts";
 import { createVortex, VORTEX_BEACON, VORTEX_SPAWN } from "./vortex.ts";
 import { buildBeaconTower } from "./beacon.ts";
+import { CollapseFX, type CollapseFxSink } from "./collapseFx.ts";
 import { buildRuins, ruinSites } from "./ruins.ts";
 import { Ambient, SwayInstances } from "./ambient.ts";
 import type { FxLike } from "./ambient.ts";
@@ -58,8 +59,18 @@ export interface Scene {
   setShrineState: (ratio: number) => void;
   /** pre-wave path telegraphing: true = build phase (chevrons visible), false = wave active. */
   setTelegraphActive: (active: boolean) => void;
-  /** give the ambient system the particle FX (smoke, embers). Call once after both exist. */
-  attachFx: (fx: FxLike) => void;
+  /** give the ambient system the particle FX (smoke, embers, collapse dust). Call once after both exist. */
+  attachFx: (fx: FxLike & CollapseFxSink) => void;
+  /** Defeat: the beacon tower falls apart and leaves rubble (until resetShrineCollapse). */
+  startShrineCollapse: () => void;
+  /** Restart: tower stands again, rubble gone, smoke back at the flame. */
+  resetShrineCollapse: () => void;
+  /** true while the tower is collapsing / lying in ruins (the game must not drive the crystal then) */
+  readonly shrineCollapsing: boolean;
+  /** world position of the beacon tower (camera target for the defeat flight) */
+  shrineWorld: THREE.Vector3;
+  /** called on every collapse impact with a strength 0..1.2: use it for camera shake */
+  onShrineImpact?: (strength: number) => void;
   update?: (time: number, zoomDistance?: number, dt?: number) => void;
 }
 
@@ -746,8 +757,10 @@ export function buildScene(
   for (const camp of ruins.campfires) ambient.addCampfire(camp);
   ambient.setTower(bx, tower.topY, bz);
   let ratio = 1;
+  let collapseFx: CollapseFX | null = null;
+  let smokeMoved = false;
 
-  return {
+  const sceneApi: Scene = {
     root,
     floor,
     path,
@@ -768,7 +781,20 @@ export function buildScene(
       vortex.setIntensity(r); // vortex dies with the beacon flame
     },
     setTelegraphActive: (active: boolean) => telegraph.setActive(active),
-    attachFx: (fx: FxLike) => ambient.attachFx(fx),
+    attachFx: (fx: FxLike & CollapseFxSink) => {
+      ambient.attachFx(fx);
+      collapseFx = new CollapseFX(fx);
+    },
+    startShrineCollapse: () => tower.startCollapse(),
+    resetShrineCollapse: () => {
+      tower.resetCollapse();
+      smokeMoved = false;
+      ambient.setTower(bx, tower.topY, bz);
+    },
+    get shrineCollapsing() {
+      return tower.collapsing;
+    },
+    shrineWorld: new THREE.Vector3(bx, 0, bz),
     update: (time: number, zoomDistance = 24, dt?: number) => {
       ambient.update(time); // advances the wind first
       telegraph.update(time, dt);
@@ -780,10 +806,31 @@ export function buildScene(
       mysticShrine.crystal.rotation.y = time * 1.35;
       mysticShrine.crystal.position.y = shrineCrystalBaseY + Math.sin(time * 2.4) * 0.05;
       tower.setState(ratio, time);
+      tower.updateCollapse(dt ?? 1 / 60);
+      // once the tower lies in ruins the smoke rises from the rubble, not from the vanished flame
+      if (tower.collapsing && !smokeMoved && tower.collapseTime > 2.2) {
+        ambient.setTower(bx, 0.7, bz);
+        smokeMoved = true;
+      }
       vortex.update(time);
       spawnVortex.update(time);
     },
   };
+
+  // dust + debris effects and camera shake for the collapse events
+  tower.setImpactHandler((kind, x, y, z, s) => {
+    if (kind === "brk") {
+      collapseFx?.brk(x, y, z, s);
+      sceneApi.onShrineImpact?.(s * 0.3);
+    } else if (kind === "land") {
+      collapseFx?.land(x, y, z, s);
+      sceneApi.onShrineImpact?.(s);
+    } else {
+      collapseFx?.crystal(x, y, z);
+      sceneApi.onShrineImpact?.(0.7);
+    }
+  });
+  return sceneApi;
 }
 
 // Key + fill lighting. Re-exported so game.ts can add the directional key

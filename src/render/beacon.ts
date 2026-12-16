@@ -43,6 +43,21 @@ const ROOF_HI = new THREE.Color(0xa6493a);
 const WOOD = new THREE.Color(0x5a3b22);
 const IRON = new THREE.Color(0x2b2d33);
 const DARK = new THREE.Color(0x07080b);
+const STONE_MID = new THREE.Color(0x8a8e98);
+
+// ---- collapse: the tower is built from stacked chunks (stump + 7 pieces) so it can fall apart ----
+// Chunk boundaries (tower-local y). 0 = foundation + lower shaft (stays standing as a stump),
+// 1..4 = shaft rings, 5 = balcony with merlons, 6 = lantern chamber, 7 = roof + flag.
+const CHUNK_Y = [0.6, 1.0, 1.28, 1.57, 1.85, 2.17, 2.86];
+const CHUNKS = CHUNK_Y.length + 1;
+const chunkOfY = (y: number) => {
+  let c = 0;
+  for (const t of CHUNK_Y) if (y >= t) c++;
+  return c;
+};
+
+export type CollapseEvent = "brk" | "land" | "crystal";
+export type CollapseHandler = (kind: CollapseEvent, x: number, y: number, z: number, strength: number) => void;
 
 export interface BeaconTower {
   group: THREE.Group;
@@ -55,6 +70,18 @@ export interface BeaconTower {
   topY: number;
   /** lives ratio 0..1 -> cracks, window glow, crack glow, flag. Call every frame. */
   setState: (ratio: number, time: number) => void;
+  /** true from startCollapse() until resetCollapse() */
+  readonly collapsing: boolean;
+  /** seconds since the collapse began */
+  readonly collapseTime: number;
+  /** Defeat: the tower shakes, breaks apart from the roof down and leaves a rubble pile. */
+  startCollapse: () => void;
+  /** Call every frame (dt in seconds); does nothing unless collapsing. */
+  updateCollapse: (dt: number) => void;
+  /** Restart: tower stands again, rubble gone. */
+  resetCollapse: () => void;
+  /** Receives world-space events: a chunk breaking loose, landing, and the crystal shattering. */
+  setImpactHandler: (cb: CollapseHandler) => void;
 }
 
 export function buildBeaconTower(): BeaconTower {
@@ -73,22 +100,33 @@ export function buildBeaconTower(): BeaconTower {
     return tmp;
   };
 
-  const parts: THREE.BufferGeometry[] = [];
+  const buckets: THREE.BufferGeometry[][] = Array.from({ length: CHUNKS }, () => []);
+  // `chunk` forces a piece into a chunk (door pieces stay with the stump); otherwise by height
+  const put = (g: THREE.BufferGeometry, chunk?: number) => {
+    let c = chunk;
+    if (c === undefined) {
+      g.computeBoundingBox();
+      c = chunkOfY((g.boundingBox!.min.y + g.boundingBox!.max.y) / 2);
+    }
+    buckets[c].push(g);
+  };
   const oct = (rt: number, rb: number, h: number, yc: number, segs = 1, color?: THREE.Color) => {
     const g = new THREE.CylinderGeometry(rt, rb, h, 8, segs);
     g.rotateY(Math.PI / 8); // flat faces at 0, 45, 90 ... degrees (door face = +Z)
     g.translate(0, yc, 0);
-    parts.push(
-      colorizeGeometry(g, color ? () => color : (x, y, z) => stone(x, y, z, 2.1), 0.07)
-    );
+    put(colorizeGeometry(g, color ? () => color : (x, y, z) => stone(x, y, z, 2.1), 0.07));
   };
 
   // --- body ---
   oct(0.7, 0.72, 0.1, 0.05);
   oct(0.62, 0.64, 0.1, 0.15);
-  oct(0.44, 0.52, 0.8, 0.6, 8); // lower shaft
+  // shaft in rings so the tower can break apart ring by ring (radii match shaftR())
+  oct(0.48, 0.52, 0.4, 0.4, 4); // lower shaft A: the stump that stays
+  oct(0.44, 0.48, 0.4, 0.8, 4); // lower shaft B
   oct(0.5, 0.5, 0.06, 1.0, 1, TRIM); // cornice
-  oct(0.34, 0.44, 0.85, 1.425, 8); // upper shaft
+  oct(0.4067, 0.44, 0.283, 1.1415, 3); // upper shaft 1
+  oct(0.373, 0.4067, 0.283, 1.4245, 3); // upper shaft 2
+  oct(0.34, 0.373, 0.283, 1.7075, 3); // upper shaft 3
   oct(0.52, 0.36, 0.13, 1.915, 2, TRIM); // corbels
   oct(0.55, 0.55, 0.05, 2.005, 1, TRIM); // deck
 
@@ -98,18 +136,18 @@ export function buildBeaconTower(): BeaconTower {
     const m = new THREE.BoxGeometry(0.15, 0.17, 0.09);
     m.rotateY(a);
     m.translate(Math.sin(a) * 0.5, DECK_TOP + 0.085, Math.cos(a) * 0.5);
-    parts.push(colorizeGeometry(m, (x, y, z) => stone(x, y, z, 2.6), 0.08));
+    put(colorizeGeometry(m, (x, y, z) => stone(x, y, z, 2.6), 0.08));
   }
 
   // brazier pedestal + bowl + rim
   oct(0.24, 0.26, 0.1, DECK_TOP + 0.05);
   const bowl = new THREE.CylinderGeometry(0.21, 0.12, 0.1, 10);
   bowl.translate(0, DECK_TOP + 0.15, 0);
-  parts.push(colorizeGeometry(bowl, () => IRON));
+  put(colorizeGeometry(bowl, () => IRON));
   const rim = new THREE.TorusGeometry(0.21, 0.02, 5, 10);
   rim.rotateX(Math.PI / 2);
   rim.translate(0, DECK_TOP + 0.2, 0);
-  parts.push(colorizeGeometry(rim, () => IRON));
+  put(colorizeGeometry(rim, () => IRON));
 
   // lantern pillars + ring beam
   for (let k = 0; k < 8; k++) {
@@ -117,11 +155,11 @@ export function buildBeaconTower(): BeaconTower {
     const x = Math.sin(a) * 0.37, z = Math.cos(a) * 0.37;
     const p = new THREE.CylinderGeometry(0.03, 0.036, 0.8, 6);
     p.translate(x, 2.43, z);
-    parts.push(colorizeGeometry(p, (px, py, pz) => stone(px, py, pz, 3.0), 0.06));
+    put(colorizeGeometry(p, (px, py, pz) => stone(px, py, pz, 3.0), 0.06));
     const base = new THREE.BoxGeometry(0.09, 0.05, 0.09);
     base.rotateY(a);
     base.translate(x, DECK_TOP + 0.025, z);
-    parts.push(colorizeGeometry(base, () => TRIM));
+    put(colorizeGeometry(base, () => TRIM), 6);
   }
   oct(0.42, 0.42, 0.06, 2.84, 1, TRIM);
 
@@ -129,38 +167,38 @@ export function buildBeaconTower(): BeaconTower {
   const roof = new THREE.ConeGeometry(0.6, 0.5, 8, 2);
   roof.rotateY(Math.PI / 8);
   roof.translate(0, 3.12, 0);
-  parts.push(colorizeGeometry(roof, (_x, y) => tmp.lerpColors(ROOF_LO, ROOF_HI, clamp01((y - 2.87) / 0.5)), 0.13));
+  put(colorizeGeometry(roof, (_x, y) => tmp.lerpColors(ROOF_LO, ROOF_HI, clamp01((y - 2.87) / 0.5)), 0.13));
   oct(0.6, 0.62, 0.05, 2.89, 1, ROOF_LO);
   const finial = new THREE.IcosahedronGeometry(0.05, 0);
   finial.translate(0, 3.4, 0);
-  parts.push(colorizeGeometry(finial, () => IRON));
+  put(colorizeGeometry(finial, () => IRON));
   const pole = new THREE.CylinderGeometry(0.012, 0.014, 0.4, 5);
   pole.translate(0, 3.58, 0);
-  parts.push(colorizeGeometry(pole, () => IRON));
+  put(colorizeGeometry(pole, () => IRON));
 
   // door on the +Z face: frame, lintel + keystone, dark recess, planks, steps
   {
     const a = apothem(0.4);
     const recess = new THREE.BoxGeometry(0.22, 0.36, 0.05);
     recess.translate(0, 0.38, a);
-    parts.push(colorizeGeometry(recess, () => DARK));
+    put(colorizeGeometry(recess, () => DARK), 0);
     const planks = new THREE.BoxGeometry(0.19, 0.33, 0.02);
     planks.translate(0, 0.37, a - 0.012);
-    parts.push(colorizeGeometry(planks, () => WOOD, 0.1));
+    put(colorizeGeometry(planks, () => WOOD, 0.1), 0);
     for (const s of [-1, 1]) {
       const jamb = new THREE.BoxGeometry(0.05, 0.4, 0.075);
       jamb.translate(s * 0.15, 0.4, a + 0.01);
-      parts.push(colorizeGeometry(jamb, () => TRIM, 0.06));
+      put(colorizeGeometry(jamb, () => TRIM, 0.06), 0);
     }
     const lintel = new THREE.BoxGeometry(0.36, 0.07, 0.08);
     lintel.translate(0, 0.6, a + 0.01);
-    parts.push(colorizeGeometry(lintel, () => TRIM, 0.06));
+    put(colorizeGeometry(lintel, () => TRIM, 0.06), 0);
     const key = new THREE.BoxGeometry(0.07, 0.09, 0.09);
     key.translate(0, 0.65, a + 0.012);
-    parts.push(colorizeGeometry(key, () => STONE_HI));
+    put(colorizeGeometry(key, () => STONE_HI), 0);
     const step = new THREE.BoxGeometry(0.42, 0.05, 0.17);
     step.translate(0, 0.225, 0.6);
-    parts.push(colorizeGeometry(step, (x, y, z) => stone(x, y, z, 2), 0.08));
+    put(colorizeGeometry(step, (x, y, z) => stone(x, y, z, 2), 0.08), 0);
   }
 
   // ivy on one side + fallen stones at the foot
@@ -173,28 +211,56 @@ export function buildBeaconTower(): BeaconTower {
     const b = new THREE.IcosahedronGeometry(0.05 + rand() * 0.05, 0);
     b.scale(1.2, 1, 0.7);
     b.translate(Math.sin(a) * r, y, Math.cos(a) * r);
-    parts.push(colorizeGeometry(b, () => (rand() < 0.5 ? ivy : ivy2), 0.1));
+    put(colorizeGeometry(b, () => (rand() < 0.5 ? ivy : ivy2), 0.1));
   }
   for (let i = 0; i < 4; i++) {
     const a = rand() * TAU;
     const rk = makeRock(0.35 + rand() * 0.3, rand);
     rk.translate(Math.sin(a) * (0.82 + rand() * 0.12), 0.02, Math.cos(a) * (0.82 + rand() * 0.12));
-    parts.push(rk);
+    put(rk, 0);
   }
 
-  const towerMesh = new THREE.Mesh(
-    mergeGeometries(parts, false)!,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.02 })
-  );
-  towerMesh.castShadow = true;
-  towerMesh.receiveShadow = true;
-  group.add(towerMesh);
+  // --- stone chunks: each a merged mesh inside its own pivot group, so pieces can fall independently ---
+  const stoneMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.02 });
+  interface Chunk {
+    i: number;
+    group: THREE.Group;
+    home: THREE.Vector3; // pivot at rest (tower-local)
+    radius: number; // horizontal half-extent
+    delay: number; // collapse: when it lets go (s)
+    fall: number; // collapse: fall duration (s)
+    dir: THREE.Vector3;
+    restPos: THREE.Vector3;
+    startQ: THREE.Quaternion;
+    finalQ: THREE.Quaternion;
+    state: 0 | 1 | 2; // 0 = standing, 1 = falling, 2 = landed
+  }
+  const chunks: Chunk[] = [];
+  for (let i = 0; i < CHUNKS; i++) {
+    const geo = mergeGeometries(buckets[i], false)!;
+    geo.computeBoundingBox();
+    const bb = geo.boundingBox!;
+    const c = bb.getCenter(new THREE.Vector3());
+    geo.translate(-c.x, -c.y, -c.z);
+    const mesh = new THREE.Mesh(geo, stoneMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const g = new THREE.Group();
+    g.position.copy(c);
+    g.add(mesh);
+    group.add(g);
+    chunks.push({
+      i, group: g, home: c.clone(), radius: Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) / 2,
+      delay: 0, fall: 1, dir: new THREE.Vector3(), restPos: new THREE.Vector3(),
+      startQ: new THREE.Quaternion(), finalQ: new THREE.Quaternion(), state: 0,
+    });
+  }
 
   // --- glowing windows (one mesh, animated through its material) ---
   const winBase = new THREE.Color(1.0, 0.6, 0.2);
   const windowMat = new THREE.MeshBasicMaterial({ color: winBase.clone() });
   {
-    const wins: THREE.BufferGeometry[] = [];
+    const winB: THREE.BufferGeometry[][] = Array.from({ length: CHUNKS }, () => []);
     const defs: Array<[number, number]> = [[90, 0.85], [-90, 0.85], [45, 1.3], [-45, 1.3], [135, 1.3], [-135, 1.3], [180, 0.95]];
     for (const [deg, y] of defs) {
       const phi = (deg * Math.PI) / 180;
@@ -202,13 +268,19 @@ export function buildBeaconTower(): BeaconTower {
       g.rotateY(phi);
       const r = apothem(y) + 0.012;
       g.translate(Math.sin(phi) * r, y, Math.cos(phi) * r);
-      wins.push(g);
+      const ci = chunkOfY(y);
+      winB[ci].push(g);
       const top = new THREE.BoxGeometry(0.075, 0.025, 0.035); // little arch cap
       top.rotateY(phi);
       top.translate(Math.sin(phi) * (r + 0.001), y + 0.085, Math.cos(phi) * (r + 0.001));
-      wins.push(top);
+      winB[ci].push(top);
     }
-    group.add(new THREE.Mesh(mergeGeometries(wins, false)!, windowMat));
+    for (let i = 0; i < CHUNKS; i++) {
+      if (!winB[i].length) continue;
+      const wg = mergeGeometries(winB[i], false)!;
+      wg.translate(-chunks[i].home.x, -chunks[i].home.y, -chunks[i].home.z);
+      chunks[i].group.add(new THREE.Mesh(wg, windowMat)); // falls with its chunk
+    }
   }
 
   // --- the fire inside the lantern chamber ---
@@ -248,7 +320,8 @@ export function buildBeaconTower(): BeaconTower {
   flagGeo.translate(flagLen / 2, 0, 0);
   const flag = new THREE.Mesh(flagGeo, new THREE.MeshStandardMaterial({ color: 0xb91c1c, side: THREE.DoubleSide, roughness: 0.8 }));
   flagPivot.add(flag);
-  group.add(flagPivot);
+  flagPivot.position.sub(chunks[7].home);
+  chunks[7].group.add(flagPivot);
   const flagPos = flagGeo.attributes.position as THREE.BufferAttribute;
   const flagBaseX = Float32Array.from({ length: flagPos.count }, (_, i) => flagPos.getX(i));
 
@@ -325,7 +398,9 @@ export function buildBeaconTower(): BeaconTower {
     mesh.quaternion.setFromRotationMatrix(basis);
     mesh.position.copy(n).multiplyScalar(apothem(y) + 0.008).addScaledVector(up, y).addScaledVector(t, u);
     mesh.visible = false;
-    group.add(mesh);
+    const ck = chunks[chunkOfY(mesh.position.y)];
+    mesh.position.sub(ck.home);
+    ck.group.add(mesh);
     cracks.push(mesh);
   });
 
@@ -351,6 +426,218 @@ export function buildBeaconTower(): BeaconTower {
     flagPos.needsUpdate = true;
   };
 
+  // =============================== COLLAPSE ===============================
+  // Authored (not simulated) so it is deterministic and robust: from the roof down every chunk first
+  // creaks outward, then lets go: it slides clear of the tower, falls with gravity-like easing,
+  // tips onto its side, bounces once and stays as rubble. The stump (chunk 0) remains standing.
+  const UP = new THREE.Vector3(0, 1, 0);
+  const tmpV = new THREE.Vector3();
+  const axisV = new THREE.Vector3();
+  const tipQ = new THREE.Quaternion();
+  const twistQ = new THREE.Quaternion();
+  const smooth = (a: number, b: number, x: number) => {
+    const t = clamp01((x - a) / (b - a));
+    return t * t * (3 - 2 * t);
+  };
+  let collapsing = false;
+  let collapseT = 0;
+  let crystalGoneAt = -1;
+  let handler: CollapseHandler | null = null;
+
+  // jagged broken crown on the stump (appears when the tower breaks)
+  const stumpCrown = new THREE.Group();
+  stumpCrown.visible = false;
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * TAU + rand() * 0.4;
+    const r = 0.24 + rand() * 0.2;
+    const h = 0.1 + rand() * 0.18;
+    const spike = new THREE.ConeGeometry(0.045 + rand() * 0.035, h, 4);
+    spike.rotateY(rand() * TAU);
+    spike.translate(Math.sin(a) * r, 0.58 - chunks[0].home.y + h / 2, Math.cos(a) * r);
+    const m = new THREE.Mesh(colorizeGeometry(spike, (x, y, z) => stone(x, y + chunks[0].home.y, z, 1.2), 0.1), stoneMat);
+    m.castShadow = true;
+    stumpCrown.add(m);
+  }
+  chunks[0].group.add(stumpCrown);
+
+  // flying stone chips (ballistic, one bounce, then they lie there)
+  interface Shard { mesh: THREE.Mesh; vel: THREE.Vector3; spin: THREE.Vector3; live: boolean; rest: boolean; r: number }
+  const shardGeo = colorizeGeometry(new THREE.IcosahedronGeometry(1, 0), () => STONE_MID, 0.12);
+  const shards: Shard[] = Array.from({ length: 28 }, () => {
+    const mesh = new THREE.Mesh(shardGeo, stoneMat);
+    mesh.visible = false;
+    mesh.castShadow = true;
+    group.add(mesh);
+    return { mesh, vel: new THREE.Vector3(), spin: new THREE.Vector3(), live: false, rest: false, r: 0.05 };
+  });
+  let shardCursor = 0;
+  const launch = (p: THREE.Vector3, n: number, speed: number) => {
+    for (let i = 0; i < n; i++) {
+      const sh = shards[shardCursor++ % shards.length];
+      const a = Math.random() * TAU;
+      const sp = speed * (0.5 + Math.random() * 0.7);
+      sh.r = 0.04 + Math.random() * 0.06;
+      sh.mesh.scale.setScalar(sh.r);
+      sh.mesh.position.set(p.x + (Math.random() - 0.5) * 0.2, Math.max(0.1, p.y + (Math.random() - 0.5) * 0.2), p.z + (Math.random() - 0.5) * 0.2);
+      sh.mesh.rotation.set(Math.random() * TAU, Math.random() * TAU, Math.random() * TAU);
+      sh.vel.set(Math.cos(a) * sp, 1.5 + Math.random() * 2.5, Math.sin(a) * sp);
+      sh.spin.set((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16);
+      sh.live = true;
+      sh.rest = false;
+      sh.mesh.visible = true;
+    }
+  };
+
+  // what is left of the crystal after it hits the ground
+  const crystalShardMat = new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xf59e0b, emissiveIntensity: 1.4, roughness: 0.25 });
+  const crystalShards: THREE.Mesh[] = Array.from({ length: 6 }, () => {
+    const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.05 + Math.random() * 0.04), crystalShardMat);
+    m.visible = false;
+    group.add(m);
+    return m;
+  });
+
+  const emit = (kind: CollapseEvent, local: THREE.Vector3, strength: number) => {
+    if (!handler) return;
+    group.updateWorldMatrix(true, false);
+    tmpV.copy(local);
+    group.localToWorld(tmpV);
+    handler(kind, tmpV.x, tmpV.y, tmpV.z, strength);
+  };
+
+  const startCollapse = () => {
+    if (collapsing) return;
+    collapsing = true;
+    collapseT = 0;
+    crystalGoneAt = -1;
+    const order = [7, 6, 5, 4, 3, 2, 1]; // roof first, lowest ring last
+    const delays = [0.6, 0.8, 1.0, 1.2, 1.45, 1.7, 1.95];
+    const a0 = Math.random() * TAU;
+    order.forEach((ci, k) => {
+      const ck = chunks[ci];
+      const a = a0 + k * 2.4;
+      ck.dir.set(Math.sin(a), 0, Math.cos(a));
+      const dist = 0.72 + 0.15 * k;
+      const restY = ck.radius * (ci === 7 ? 0.55 : 0.92);
+      ck.restPos.set(ck.dir.x * dist, restY, ck.dir.z * dist);
+      axisV.set(ck.dir.z, 0, -ck.dir.x); // rotating +Y about this axis tips it toward `dir`
+      tipQ.setFromAxisAngle(axisV, (ci === 7 ? 1.9 : 1.5) + (Math.random() - 0.5) * 0.4);
+      twistQ.setFromAxisAngle(UP, Math.random() * TAU);
+      ck.finalQ.copy(tipQ).multiply(twistQ);
+      ck.startQ.setFromAxisAngle(axisV, 0.07); // creaks outward before letting go
+      ck.delay = delays[k];
+      ck.fall = Math.max(0.45, Math.sqrt((2 * Math.max(0.1, ck.home.y - restY)) / 9));
+      ck.state = 0;
+    });
+    stumpCrown.visible = true;
+    chunks[6].group.attach(crystal); // the crystal rides down with the lantern
+  };
+
+  const updateCollapse = (dt: number) => {
+    if (!collapsing) return;
+    collapseT += dt;
+    const t = collapseT;
+
+    // last flare of the fire leaking out of the cracks + a warm flash as the beacon dies
+    crackGlowMat.color.setScalar(0.05 + 2.6 * (1 - smooth(0, 1.1, t)));
+    light.intensity = Math.max(light.intensity, 3.4 * (1 - smooth(0, 0.6, t)));
+
+    for (const ck of chunks) {
+      if (ck.i === 0) continue;
+      if (t < ck.delay) {
+        // shudder, and lean a little further outward right before letting go
+        const amp = 0.014 * smooth(0, 0.5, t);
+        ck.group.position.set(ck.home.x + Math.sin(t * 47 + ck.i * 3) * amp, ck.home.y, ck.home.z + Math.cos(t * 53 + ck.i * 5) * amp);
+        ck.group.quaternion.identity().slerp(ck.startQ, smooth(ck.delay - 0.45, ck.delay, t));
+        continue;
+      }
+      const v = t - ck.delay;
+      const strength = Math.min(1.2, Math.max(0.6, ck.radius * 1.7));
+      if (ck.state === 0) {
+        ck.state = 1;
+        emit("brk", ck.home, strength);
+        launch(ck.home, 4, 2.2);
+      }
+      if (v < ck.fall) {
+        const u = v / ck.fall;
+        const eo = 1 - (1 - u) * (1 - u); // slides clear of the tower first...
+        const ei = u * u; // ...then drops
+        ck.group.position.set(
+          ck.home.x + (ck.restPos.x - ck.home.x) * eo,
+          ck.home.y + (ck.restPos.y - ck.home.y) * ei,
+          ck.home.z + (ck.restPos.z - ck.home.z) * eo
+        );
+        ck.group.quaternion.copy(ck.startQ).slerp(ck.finalQ, u * u * (3 - 2 * u));
+      } else {
+        if (ck.state === 1) {
+          ck.state = 2;
+          tmpV.set(ck.restPos.x, 0.05, ck.restPos.z);
+          emit("land", tmpV, strength);
+          launch(ck.restPos, 3, 3);
+          if (ck.i === 6 && crystalGoneAt < 0) {
+            crystalGoneAt = t;
+            crystal.visible = false;
+            crystalShards.forEach((m, i) => {
+              const a = (i / crystalShards.length) * TAU;
+              m.position.set(ck.restPos.x + Math.cos(a) * 0.22, 0.05, ck.restPos.z + Math.sin(a) * 0.22);
+              m.rotation.set(Math.random() * TAU, Math.random() * TAU, Math.random() * TAU);
+              m.visible = true;
+            });
+            emit("crystal", ck.restPos, 1);
+          }
+        }
+        const b = v - ck.fall;
+        ck.group.position.set(ck.restPos.x, ck.restPos.y + 0.1 * ck.radius * Math.abs(Math.sin(b * 10)) * Math.exp(-b * 8), ck.restPos.z);
+        ck.group.quaternion.copy(ck.finalQ);
+      }
+    }
+
+    if (crystalGoneAt >= 0) crystalShardMat.emissiveIntensity = 1.4 * Math.exp(-(t - crystalGoneAt) * 0.5);
+
+    for (const sh of shards) {
+      if (!sh.live || sh.rest) continue;
+      sh.vel.y -= 9.8 * dt;
+      sh.mesh.position.addScaledVector(sh.vel, dt);
+      sh.mesh.rotation.x += sh.spin.x * dt;
+      sh.mesh.rotation.y += sh.spin.y * dt;
+      sh.mesh.rotation.z += sh.spin.z * dt;
+      if (sh.mesh.position.y < sh.r * 0.7) {
+        sh.mesh.position.y = sh.r * 0.7;
+        if (sh.vel.y < -0.8) {
+          sh.vel.y *= -0.3;
+          sh.vel.x *= 0.55;
+          sh.vel.z *= 0.55;
+          sh.spin.multiplyScalar(0.6);
+        } else {
+          sh.rest = true;
+          sh.vel.set(0, 0, 0);
+        }
+      }
+    }
+  };
+
+  const resetCollapse = () => {
+    collapsing = false;
+    collapseT = 0;
+    crystalGoneAt = -1;
+    for (const ck of chunks) {
+      ck.state = 0;
+      ck.group.position.copy(ck.home);
+      ck.group.quaternion.identity();
+    }
+    stumpCrown.visible = false;
+    for (const sh of shards) {
+      sh.live = false;
+      sh.rest = false;
+      sh.mesh.visible = false;
+    }
+    for (const m of crystalShards) m.visible = false;
+    group.attach(crystal);
+    crystal.position.set(0, CRYSTAL_HOME_Y, 0);
+    crystal.rotation.set(0, 0, 0);
+    crystal.visible = true;
+  };
+
   return {
     group,
     crystal,
@@ -361,5 +648,17 @@ export function buildBeaconTower(): BeaconTower {
     crystalBrokenY: CRYSTAL_BROKEN_Y,
     topY: FLAME_TOP_Y,
     setState,
+    get collapsing() {
+      return collapsing;
+    },
+    get collapseTime() {
+      return collapseT;
+    },
+    startCollapse,
+    updateCollapse,
+    resetCollapse,
+    setImpactHandler: (cb: CollapseHandler) => {
+      handler = cb;
+    },
   };
 }

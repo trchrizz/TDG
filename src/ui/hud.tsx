@@ -147,7 +147,7 @@ export function HUD() {
   const selectedBuilding = ui.selectedBuilding;
   const buildMenu = ui.buildMenu;
   const floatOpen = Boolean(selected || selectedBuilding || buildMenu);
-  const showNextWave = stats.betweenWaves && !stats.gameOver;
+  const showNextWave = stats.betweenWaves && !stats.gameOver && stats.lives > 0;
   const towers = Object.values(TOWER_DEFS);
   const buildings = BUILDING_LIST;
 
@@ -181,7 +181,7 @@ export function HUD() {
         e.preventDefault();
         confirmBuild();
       } else if (e.key === " " || e.code === "Space") {
-        if (s.betweenWaves && !s.gameOver) {
+        if (s.betweenWaves && !s.gameOver && s.lives > 0) {
           e.preventDefault();
           startWave();
         }
