@@ -36,6 +36,9 @@ export class CameraController {
   private cine: { t: number; dur: number; from: View; to: View } | null = null;
   private saved: View | null = null;
   private arrived = false;
+  // Slow orbit/push-in while holding after the flight arrived. settle() stops it
+  // (e.g. once the game-over screen is due, so the view freezes behind the modal).
+  private hold = true;
   private shakeAmt = 0;
   private shakeT = 0;
 
@@ -71,6 +74,7 @@ export class CameraController {
   ) {
     if (!this.saved) this.saved = this.view();
     this.arrived = false;
+    this.hold = true;
     const to: View = {
       x,
       y: o.height ?? 0.9,
@@ -85,6 +89,11 @@ export class CameraController {
   /** Camera shake, 0..1 (adds up, decays on its own). */
   addShake(a: number) {
     this.shakeAmt = Math.min(1, this.shakeAmt + a);
+  }
+
+  /** Stop the slow hold orbit/push-in and freeze the current view (game-over screen). */
+  settle() {
+    this.hold = false;
   }
 
   /** Once per frame (dt seconds). Cheap when nothing is going on. */
@@ -105,7 +114,7 @@ export class CameraController {
         this.arrived = true;
       }
       dirty = true;
-    } else if (this.locked && this.arrived) {
+    } else if (this.locked && this.arrived && this.hold) {
       // hold: a slow orbit and push-in so the picture is never static
       this.yaw += dt * 0.045;
       this.distance = Math.max(5.2, this.distance - dt * 0.22);
@@ -126,6 +135,7 @@ export class CameraController {
   endCinematic() {
     this.cine = null;
     this.arrived = false;
+    this.hold = true;
     this.shakeAmt = 0;
     this.locked = false;
     if (this.saved) {

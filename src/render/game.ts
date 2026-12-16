@@ -37,8 +37,13 @@ export class Game {
   // isDefeatSequenceDone() before showing it). Sim is already paused at lives <= 0.
   private defeatT = -1;
   private defeatDone = false;
-  /** seconds from the start of the collapse to the game-over screen (3-6 s works well) */
-  static readonly DEFEAT_UI_DELAY = 4.5;
+  /** seconds from defeat start until the tower begins to collapse. Gives the camera time to fly
+   *  in from across the map, so the player sees the intact tower topple (not a half-built ruin). */
+  static readonly DEFEAT_COLLAPSE_DELAY = 2.5;
+  /** seconds from defeat start to the game-over screen. Leaves time for the collapse plus the
+   *  smoke rising from the rubble (ambient smoke moves to the ruins at collapseT > 2.2) before it
+   *  fades in. */
+  static readonly DEFEAT_UI_DELAY = 6.5;
 
   // Placement indicator: tile highlight + range ring + hover state.
   // Lives in PlacementController (Phase 2.1 extraction); created in start().
@@ -123,7 +128,8 @@ export class Game {
     const p = this.scene.shrineWorld;
     this.camera.setLocked(true);
     this.camera.flyTo(p.x, p.z, { height: 1.0, distance: 7.2, pitch: 0.36, yawOffset: 0.55, duration: 1.8 });
-    this.scene.startShrineCollapse();
+    // NOTE: the collapse is NOT started here — it is deferred by DEFEAT_COLLAPSE_DELAY in
+    // renderFrame() so the camera has arrived first (see below).
     document.body.classList.add("cinematic"); // CSS hides the HUD (see DefeatSequence_Wiring.md)
   }
 
@@ -269,7 +275,16 @@ export class Game {
     else if (lit && this.defeatT >= 0) this.endDefeat();
     if (this.defeatT >= 0) {
       this.defeatT += dt;
-      if (this.defeatT >= Game.DEFEAT_UI_DELAY) this.defeatDone = true;
+      // Start the collapse only DEFEAT_COLLAPSE_DELAY after the defeat: the camera needs time to
+      // fly in from across the map, so the player watches the intact tower fall instead of
+      // arriving to a half-collapsed ruin. `shrineCollapsing` guards against re-triggering.
+      if (this.defeatT >= Game.DEFEAT_COLLAPSE_DELAY && !this.scene.shrineCollapsing) {
+        this.scene.startShrineCollapse();
+      }
+      if (this.defeatT >= Game.DEFEAT_UI_DELAY && !this.defeatDone) {
+        this.defeatDone = true;
+        this.camera.settle(); // end screen is due: freeze the camera behind it
+      }
     }
     const flick = 0.85 + 0.15 * Math.sin(this.simTime * 13) + 0.06 * Math.sin(this.simTime * 29);
     for (const f of shrine.flames) f.visible = lit;

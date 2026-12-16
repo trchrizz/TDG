@@ -11,7 +11,7 @@ const over = ctx.lives <= 0;
 ```
 Nachher (`game` = deine Game-Instanz):
 ```ts
-// Game over erst, wenn die Kamerafahrt + der Einsturz durchgelaufen sind (Game.DEFEAT_UI_DELAY, 4.5 s)
+// Game over erst, wenn die Kamerafahrt + der Einsturz durchgelaufen sind (Game.DEFEAT_UI_DELAY, 6.5 s)
 const over = ctx.lives <= 0 && game.isDefeatSequenceDone();
 ```
 `setStats(..., over)` bleibt wie es ist: es feuert nur bei Änderung, also genau einmal nach der Verzögerung.
@@ -31,7 +31,15 @@ if (stats.gameOver || stats.lives <= 0) return;
 `Game` setzt während der Sequenz `document.body.classList.add("cinematic")`:
 ```css
 #hud { transition: opacity 0.6s ease; }
-body.cinematic #hud { opacity: 0; pointer-events: none; }
+
+/* WICHTIG: #gameover wird INSIDE #hud gerendert. Würde man #hud selbst
+   ausblenden (opacity: 0), wäre der Game-Over-Screen unsichtbar. Darum nur
+   die Spiel-HUD-Kinder verstecken, #gameover ausgenommen. */
+body.cinematic #hud > :not(#gameover) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.6s ease;
+}
 
 /* Game-Over-Screen weich einblenden (optional) */
 #gameover { animation: gameoverFade 0.9s ease both; }
@@ -43,11 +51,15 @@ Wenn dein HUD nicht `#hud` heißt, den Selektor anpassen (`camera.ts` erwähnt `
 
 | Wert | Datei | Standard |
 |---|---|---|
-| Zeit bis zum Game-Over-Screen (3-6 s) | `game.ts` `Game.DEFEAT_UI_DELAY` | 4.5 |
+| Verzögerung, bis der Turm beginnt einzustürzen | `game.ts` `Game.DEFEAT_COLLAPSE_DELAY` | 2.5 |
+| Zeit bis zum Game-Over-Screen | `game.ts` `Game.DEFEAT_UI_DELAY` | 6.5 |
 | Kamera: Abstand / Neigung / Seitenwinkel / Dauer | `game.ts` `beginDefeat()` | 7.2 / 0.36 / 0.55 / 1.8 s |
 | Wann welches Teil abbricht | `beacon.ts` `startCollapse()` `delays` | Dach 0.6 s ... letzter Ring 1.95 s |
 | Kamera-Wackeln pro Aufprall | `game.ts` `hookScene()` | Stärke × 0.5 |
+| Kamera-Hold-Drift endet | `game.ts` ruft `camera.settle()` bei `defeatDone` | bei 6.5 s |
 
-Ablauf (Sekunden ab Verlust): 0-1.8 Kamerafahrt · 0.6 Dach löst sich · 1.5 Kristall zerplatzt ·
-2.4 letzter Ring liegt · danach Rauch aus dem Trümmerhaufen · 4.5 Game-Over-Screen.
+Ablauf (Sekunden ab Verlust): 0–1.8 Kamerafahrt · 1.8–2.5 kurze Pause (Turm steht noch intakt) ·
+2.5 Turm beginnt einzustürzen (relativ dazu: 0.6 Dach löst sich · 1.5 Kristall zerplatzt ·
+~2.4 letzter Ring liegt) · ab ~2.2 (relativ zum Einsturz) steigt der Rauch aus dem Trümmerhaufen ·
+6.5 Game-Over-Screen (Kamera hält an, `settle()`).
 Neustart: `game.setContext(...)` bzw. `loadMap(...)` beenden die Sequenz (Kamera zurück, Turm steht wieder, HUD sichtbar).

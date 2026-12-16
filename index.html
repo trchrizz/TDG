@@ -61,10 +61,13 @@
         transition: opacity 0.6s ease;
       }
 
-      /* Defeat cinematic: game.ts setzt body.cinematic waehrend der Kamerafahrt/Einsturz */
-      body.cinematic #hud {
+      /* Defeat cinematic: game.ts setzt body.cinematic waehrend der Kamerafahrt/Einsturz.
+         Nur das Spiel-HUD ausblenden — #gameover wird INSIDE #hud gerendert und muss
+         sonst mit versteckt. Darum alle Kinder bis auf #gameover ausblenden. */
+      body.cinematic #hud > :not(#gameover) {
         opacity: 0;
         pointer-events: none;
+        transition: opacity 0.6s ease;
       }
 
       .hud-shell {
