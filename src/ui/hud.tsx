@@ -841,7 +841,7 @@ export function HUD() {
                 names or email addresses.
               </p>
               <p>
-                Responsible for this website: Chrizz<br />
+                Responsible for this website: Christopher Kendler<br />
                 Email: <a href="mailto:trsatoshi@gmail.com">trsatoshi@gmail.com</a>
               </p>
 
@@ -884,11 +884,11 @@ export function HUD() {
                 browser). This processing is based on our legitimate interest in the statistical analysis and
                 improvement of this hobby project (Art. 6(1)(f) GDPR). More details can be found in the{" "}
                 <a
-                  href="https://vercel.com/legal/privacy-policy#web-analytics"
+                  href="https://vercel.com/docs/analytics"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  Vercel Analytics Privacy Documentation
+                  Vercel Web Analytics Documentation
                 </a>
                 .
               </p>
@@ -906,6 +906,40 @@ export function HUD() {
                 violates data protection law, you can lodge a complaint with the Austrian Data Protection Authority
                 (Österreichische Datenschutzbehörde, Barichgasse 40–42, 1030 Vienna,{" "}
                 <a href="mailto:dsb@dsb.gv.at">dsb@dsb.gv.at</a>).
+              </p>
+
+              <h3>6. Disclosure (Offenlegung gemäß § 25 Mediengesetz)</h3>
+              <p>
+                This website is a purely private, non-commercial hobby project (Kleines Medium ohne
+                Gewinnerzielungsabsicht).
+              </p>
+              <p>
+                Media Owner &amp; Operator (Medieninhaber): Christopher Kendler
+                <br />
+                Location (Wohnort): Bischofshofen, Austria
+                <br />
+                Contact: <a href="mailto:trsatoshi@gmail.com">trsatoshi@gmail.com</a>
+                <br />
+                Purpose (Blattlinie): Non-commercial private browser game project.
+              </p>
+
+              <h3>7. Copyright &amp; Third-Party Assets</h3>
+              <p>
+                All code, game mechanics, and original content are created by the operator unless stated
+                otherwise. Third-party 3D models, textures, icons, and audio used in this hobby project are
+                sourced under CC0 (Public Domain) or compatible open licenses.
+              </p>
+              <p>
+                If you believe any asset was included in error or infringes upon your copyright, please contact{" "}
+                <a href="mailto:trsatoshi@gmail.com">trsatoshi@gmail.com</a> and it will be removed
+                immediately.
+              </p>
+              <p>
+                Open-source software notices and third-party licenses can be viewed{" "}
+                <a href="/third-party-licenses.txt" target="_blank" rel="noopener noreferrer">
+                  here
+                </a>
+                .
               </p>
             </div>
           </div>

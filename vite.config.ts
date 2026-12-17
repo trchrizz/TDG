@@ -1,8 +1,25 @@
+import fs from "node:fs";
+import path from "node:path";
 import { defineConfig } from "vite";
 import obfuscator from "vite-plugin-javascript-obfuscator";
+import license from "rollup-plugin-license";
 
 // Fast, extensible tower-defense game.
 // Headless fixed-timestep sim + Three.js render layer.
+
+// Third-party license notices (MIT/OFL compliance).
+// Canonical copy: public/third-party-licenses.txt — the Vite dev server
+// serves it at /third-party-licenses.txt, and every build copies public/
+// into dist/ (linked from the in-game Privacy modal, Section 7).
+// Because Vite copies publicDir BEFORE rollup hooks run, a file written
+// into public/ during the build only lands in dist/ on the NEXT build —
+// so the hook below also copies it into the current dist/. A third copy is
+// archived in Legal/ for the repo.
+const LICENSE_OUTPUT = path.join(__dirname, "public", "third-party-licenses.txt");
+const DIST_LICENSES = path.join(__dirname, "dist", "third-party-licenses.txt");
+const LEGAL_ARCHIVE = path.join(__dirname, "Legal", "third-party-licenses.txt");
+const ROBOTO_OFL = path.join(__dirname, "public", "fonts", "Roboto", "OFL.txt");
+
 export default defineConfig({
   server: {
     host: true,
@@ -36,7 +53,6 @@ export default defineConfig({
     obfuscator({
       // Build only: dev server stays fast, debuggable, and HMR keeps working.
       apply: "build",
-
       // Game logic only. RegExp (not a string glob) so matching is stable
       // across Windows forward/back slashes. Add src/data/** here if you
       // also want the tower/building definition tables hidden.
@@ -78,5 +94,63 @@ export default defineConfig({
         compact: true,
       },
     }),
+
+    // --- Third-party license notices (MIT/Apache/OFL compliance) ----------
+    // Scans every package actually bundled into the website (Three.js,
+    // Preact, Zustand + transitive deps) and writes their full license texts
+    // to dist/third-party-licenses.txt on every `npm run build`. The Roboto
+    // variable fonts are NOT npm modules, so their SIL OFL 1.1 text is
+    // appended manually from public/fonts/Roboto/OFL.txt.
+    license({
+      thirdParty: {
+        includePrivate: false,
+        output: {
+          file: LICENSE_OUTPUT,
+          template(dependencies: Array<{ text(): string }>) {
+            const thick = "=".repeat(70);
+            const thin = "-".repeat(70);
+            const ofl = fs.readFileSync(ROBOTO_OFL, "utf-8").trim();
+            const header = [
+              thick,
+              "TDG - Third-Party Software Notices",
+              thick,
+              "Generated automatically at build time (rollup-plugin-license).",
+              "Lists every open-source package bundled into this website,",
+              "together with its full license text.",
+              "",
+            ].join("\n");
+            const blocks = dependencies.map((d) => d.text()).join(`\n\n${thin}\n\n`);
+            const roboto = [
+              thin,
+              "",
+              "Name: Roboto (variable fonts, Google Fonts)",
+              "License: SIL Open Font License 1.1",
+              "Description: Font family used for the game UI. Self-hosted from",
+              "this project (no external font CDN).",
+              "Homepage: https://fonts.google.com/specimen/Roboto",
+              "License Text:",
+              "===",
+              "",
+              ofl,
+            ].join("\n");
+            return `${header}\n${blocks}\n\n${roboto}\n`;
+          },
+        },
+      },
+    }),
+
+    // Archive the generated notices and make sure they land in the current
+    // dist/ (the publicDir→dist copy happens before rollup hooks run, so a
+    // file generated into public/ during this build would otherwise only
+    // reach dist/ on the next build).
+    {
+      name: "archive-licenses-to-legal",
+      closeBundle() {
+        if (fs.existsSync(LICENSE_OUTPUT)) {
+          fs.copyFileSync(LICENSE_OUTPUT, LEGAL_ARCHIVE);
+          fs.copyFileSync(LICENSE_OUTPUT, DIST_LICENSES);
+        }
+      },
+    },
   ],
 });
