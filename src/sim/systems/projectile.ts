@@ -21,6 +21,7 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
     if (!e.has(Enemy) || !e.has(Position)) return;
     const pos = e.get(Position);
     ctx.deathEvents.push({
+      id: e.id,
       x: pos.x,
       z: pos.y,
       defId: e.get(Enemy).defId,

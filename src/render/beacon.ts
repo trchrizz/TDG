@@ -82,6 +82,8 @@ export interface BeaconTower {
   resetCollapse: () => void;
   /** Receives world-space events: a chunk breaking loose, landing, and the crystal shattering. */
   setImpactHandler: (cb: CollapseHandler) => void;
+  /** Victory celebration 0..1: a pillar of golden light rises from the flame into the sky. */
+  setCelebrate: (v: number, time: number) => void;
 }
 
 export function buildBeaconTower(): BeaconTower {
@@ -311,6 +313,34 @@ export function buildBeaconTower(): BeaconTower {
   const light = new THREE.PointLight(0xffa640, 1.8, 5.5, 1.5);
   light.position.set(0, 2.45, 0);
   group.add(light);
+
+  // --- victory: a pillar of light from the flame into the sky (additive, vertex-color fade) ---
+  const lightColumn = (rt: number, rb: number, h: number, tint: THREE.Color) => {
+    const g = new THREE.CylinderGeometry(rt, rb, h, 14, 8, true);
+    const p = g.attributes.position;
+    const col = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const t = clamp01((p.getY(i) + h / 2) / h); // 0 at the base, 1 at the top
+      const k = Math.pow(1 - t, 1.4); // additive: fading to black = fading out
+      col[i * 3] = tint.r * k;
+      col[i * 3 + 1] = tint.g * k;
+      col[i * 3 + 2] = tint.b * k;
+    }
+    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    return g;
+  };
+  const columnMat = () =>
+    new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+      side: THREE.DoubleSide, fog: false,
+    });
+  const pillarOuterMat = columnMat();
+  const pillarInnerMat = columnMat();
+  const pillarOuter = new THREE.Mesh(lightColumn(0.1, 0.3, 16, new THREE.Color(1.0, 0.8, 0.45)), pillarOuterMat);
+  const pillarInner = new THREE.Mesh(lightColumn(0.04, 0.12, 16, new THREE.Color(1.0, 0.95, 0.85)), pillarInnerMat);
+  pillarOuter.position.y = pillarInner.position.y = FLAME_TOP_Y + 8;
+  pillarOuter.visible = pillarInner.visible = false;
+  group.add(pillarOuter, pillarInner);
 
   // --- flag in the wind ---
   const flagPivot = new THREE.Group();
@@ -638,6 +668,18 @@ export function buildBeaconTower(): BeaconTower {
     crystal.visible = true;
   };
 
+  const setCelebrate = (v: number, time: number) => {
+    const on = v > 0.01;
+    pillarOuter.visible = pillarInner.visible = on && !collapsing;
+    if (!on) return;
+    const pulse = 0.85 + 0.15 * Math.sin(time * 9);
+    pillarOuterMat.color.setScalar(v * pulse);
+    pillarInnerMat.color.setScalar(v * (0.9 + 0.1 * Math.sin(time * 13)));
+    const w = 1 + 0.12 * Math.sin(time * 5);
+    pillarOuter.scale.set(w, 1, w);
+    pillarInner.scale.set(w, 1, w);
+  };
+
   return {
     group,
     crystal,
@@ -660,5 +702,6 @@ export function buildBeaconTower(): BeaconTower {
     setImpactHandler: (cb: CollapseHandler) => {
       handler = cb;
     },
+    setCelebrate,
   };
 }

@@ -93,6 +93,7 @@ export function applyHit(
     if (wasAlive && hp.current <= 0 && ctx && target.has(Position)) {
       const pos = target.get(Position);
       ctx.deathEvents.push({
+        id: target.id,
         x: pos.x,
         z: pos.y,
         defId: en.defId,

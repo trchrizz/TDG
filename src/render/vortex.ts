@@ -35,6 +35,8 @@ export interface Vortex {
   update: (time: number) => void;
   /** 0..1 fade (mirrors the shrine lives ratio); 0 hides it entirely. */
   setIntensity: (ratio: number) => void;
+  /** 0..1: the spell pinches together to a point, spins up and brightens (victory: the cave is sealed). */
+  setPull: (pull: number) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -188,24 +190,31 @@ export function createVortex(palette: VortexPalette = VORTEX_BEACON): Vortex {
   }
 
   let intensity = 1;
+  let pull = 0;
 
   return {
     mesh: group,
     update(time) {
       circleUniforms.uTime.value = time;
-      circleUniforms.uIntensity.value = intensity;
+      const boost = intensity * (1 + pull * 2.5);
+      circleUniforms.uIntensity.value = boost;
       for (const u of rayUniforms) {
         u.uTime.value = time;
-        u.uIntensity.value = intensity;
+        u.uIntensity.value = boost;
       }
-      // The whole spell breathes: rays grow/shrink slightly, circle rotates.
-      const s = 1 + 0.06 * Math.sin(time * 1.7);
-      group.scale.set(s, 1 + 0.12 * Math.sin(time * 1.7 + 1.2), s);
-      group.rotation.y = time * 0.15;
+      // The whole spell breathes: rays grow/shrink slightly, circle rotates. While pulled it pinches
+      // to a point (xz), the rays stretch tall and it spins up.
+      const k = Math.max(0.02, 1 - pull * pull);
+      const s = (1 + 0.06 * Math.sin(time * 1.7)) * k;
+      group.scale.set(s, (1 + 0.12 * Math.sin(time * 1.7 + 1.2)) * (1 + pull * 1.2), s);
+      group.rotation.y = time * 0.15 + pull * pull * 9;
       group.visible = intensity > 0.01;
     },
     setIntensity(ratio) {
       intensity = Math.max(0, Math.min(1, ratio));
+    },
+    setPull(p) {
+      pull = Math.max(0, Math.min(1, p));
     },
   };
 }

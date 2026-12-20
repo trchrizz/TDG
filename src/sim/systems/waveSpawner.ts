@@ -1,7 +1,7 @@
 // Wave spawning: emit enemies on schedule and detect wave completion.
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
-import type { GameContext } from "../context.ts";
+import { MILESTONE_EVERY, type GameContext } from "../context.ts";
 import { ENEMY_DEFS, HitElement, mapRoutes, type EnemyDef, type RouteName } from "../../data/types.ts";
 import {
   enemyWaveHpMult,
@@ -108,5 +108,17 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
     ctx.betweenWaves = true;
     ctx.waveGroups = [];
     ctx.onWaveCleared();
+    // Stage 2: the final wave is cleared -> the run is won. The sim pauses (runner.ts); the render
+    // layer plays kill-cam -> cave collapse -> beacon celebration.
+    if (ctx.waveIndex >= ctx.victoryWave) {
+      ctx.victory = true;
+      ctx.onVictory();
+      return;
+    }
+    // Stage 1: every MILESTONE_EVERY-th wave is a celebration; the run goes on.
+    if (ctx.waveIndex % MILESTONE_EVERY === 0) {
+      ctx.milestoneWave = ctx.waveIndex;
+      ctx.milestoneSeq++;
+    }
   }
 }

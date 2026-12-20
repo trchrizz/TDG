@@ -1,7 +1,8 @@
-# Frost Tower Rework — Frost Damage + Freezing over Time
+# Frost Tower Rework — Frost Damage + Freezing over Time (v2, review-incorporated)
 
-> Seed: `Docs/todo.md` — *"should we add ice damage? from ice tower like fire damage? but only to those which get slowed"*
-> Mirror target: the burn system (Campfire ember, Plan v2 2c) — direct hit + DoT, per-source stacking, refresh-on-hit.
+> Seed: `Docs/todo.md` — *"should we add ice damage? from ice tower like fire damage? but only to those which get slowed"* (todo.md is now empty; the question is answered below — this plan is the answer.)
+> Mirror target: the burn system (Campfire ember, Plan v2 2c) — direct hit + DoT, refresh-on-hit.
+> **v2 revision:** incorporates the architecture review (single-slot `Status` contradiction, Step-3 pseudocode bugs, balance surprises). All open questions are **decided** (§ Decisions), all review fixes are mapped (§ Review fix log) and folded into the steps. Facts below were verified against the repo on the revision date — see Step 0.
 
 ## What changes vs. today
 
@@ -9,54 +10,112 @@
 |---|---|---|
 | Frost tower damage | 3 direct, pure physical (popup already ice-tinted) | 3 direct **frost** damage + **Frostbite DoT** (frost damage over time) |
 | Slow | ×0.5 for 1.5 s (only effect) | unchanged — but now the *gateway* for freezing |
-| Freezing | does not exist | **Freeze meter** fills while Frostbite ticks on a slowed enemy → at 100 % the enemy is **FROZEN** (hard stop) for 1.2 s |
-| Thaw | – | after a freeze: 4 s thaw window — Frostbite still damages, but the meter does not grow (no perma-lock) |
-| `immuneChance` (runner 25 %, tank 50 %, boss 75 %) | declared in `EnemyDef`, **never wired** | finally used: roll on the freeze *trigger* only (v1 scope) |
-| `statusResistance` (tank 0.5, +1.5 %/wave after w8, cap 0.85) | scales slow factor; **burn DPS ignores it** (quirk) | frostbite DPS **and** meter rate are reduced by resistance (intentional divergence from burn — see §7) |
-| Status slots | one `Status` component per enemy (slow XOR burn) | freeze lives in a **separate `Freeze` component** → burn + slow + freeze can coexist ( prerequisite for the Steam/Shatter reactions in `Map und Element Design.md`) |
+| Freezing | does not exist | **Freeze meter** fills while Frostbite ticks on a slowed enemy → at 100 % a roll against `immuneChance` → **FROZEN** (hard stop) for 1.2 s |
+| Thaw | – | after a freeze: 4 s thaw window — Frostbite still damages, but the meter does not grow (no perma-lock). The same window doubles as a **resist lockout** after a failed freeze roll |
+| `immuneChance` (runner 25 %, tank 50 %, boss 75 %) | declared in `EnemyDef`, **never wired** | finally used: rolled on the freeze *trigger* only (v1 scope), with a visible resist cue |
+| `statusResistance` (tank 0.5, +1.5 %/wave after w8, cap 0.85 — `scaling.ts`) | scales slow factor; **burn DPS ignores it** (quirk) | frostbite DPS **and** meter rate are reduced at tick time; the meter penalty is **capped at 50 %** so late bosses stay rare-freezable instead of near-unfreezable |
+| Status slots | **one `Status` component per enemy — slow XOR burn; they clobber each other** (verified: `applyHit`/`applyStatus` overwrite) | **split into three independent slots**: `Status` (burn only) + new `Slow` + new `Freeze` → burn + slow + freeze genuinely coexist (prerequisite for the Steam/Shatter reactions in `Map und Element Design.md`) |
+
+## Decisions (the old "open questions", answered)
+
+1. **Freeze trigger shape → meter-over-time.** The literal "freezing over time" reading: frostbite on a slowed enemy fills a meter; at 100 % a roll lands a hard freeze. The escalating-slow variant was rejected: it never truly stops an enemy (no hard crowd control, which is the frost tower's identity), it has no payoff state for the Shatter/Steam synergies, and it would still need the `Slow`/`Freeze` split anyway.
+2. **Direct damage → keep 3.** Frost is the *control* tower; its total Lv1 output (~4.2 single-target DPS: 3 direct + 1.2 sustained) stays far below cannon (10) while the freeze is the payoff, not the damage. Note the `Status` split makes mixed fire+frost comps strictly better (frost no longer wipes campfire burn), so a nerf here is less necessary than before. If playtesting shows it overperforms, dropping to 2 is a one-line change in `TOWER_DEFS.frost.payload.damage`.
+3. **`immuneChance` scope → freeze trigger only (v1).** Wiring immunity for burn/slow too would change existing wave balance (runners would start resisting campfire burn) and needs its own playtest pass. Explicitly out of scope; listed under v2 below.
+4. **Frozen duration → fixed 1.2 s.** Project convention: status effects don't scale with tier (the slow factor doesn't scale either — `Scaling and Stats.md` §1.4 flags this as a known weakness). Frost's upgrade path is instead: frostbite DPS scales with the tower's cumulative `damageMultiplier` (Lv1 1.2 → Lv2 1.44 → Lv3 2.016), plus range/cooldown. Per-tier freeze duration (+0.2 s/level) is a rejected v2 candidate — it breaks the convention and the freeze is already a discrete payoff event.
 
 ## Mechanics (final rules)
 
 1. **Frost hit** (frost tower projectile lands):
-   - direct frost damage (unchanged number for v1), popup = `HitElement.ICE` (already the case),
-   - applies/refreshes **Slow** (existing pipeline, untouched),
-   - applies/refreshes **Frostbite** *only if the enemy is currently slowed* (`Status.kind === "slow" && remaining > 0`) — the todo's "only to those which get slowed" rule. The frost tower always slows on the same hit, so this is self-consistent today; the explicit check matters once other frost sources exist (e.g. bomber Shatter).
+   - direct frost damage (3 at Lv1), popup = `HitElement.ICE` (already the case; render maps it to `DamageType.FROST` — verified aligned in `entitySync.ts`),
+   - applies/refreshes **Slow** (new `Slow` component, see Step 2 — no longer shares a slot with burn),
+   - applies/refreshes **Frostbite** *only if the enemy is currently slowed* (`Slow.remaining > 0`, regardless of factor — a factor-0 slow still counts; see test 9). The frost tower always slows on the same hit, so this is self-consistent today; the explicit check matters once other frost sources exist (e.g. bomber Shatter). **Call order matters:** slow must be applied before `applyFrostbite` in both `applyHit` and `projectile.applyStatus` (Step 5).
 2. **Frostbite DoT** (mirrors burn):
-   - `dps` frost damage per second, `duration` refreshed on every hit,
-   - ticks do **not** bump `hitSeq` → render bundles them into the 0.3 s DoT popup accumulator (exactly like burn ticks),
-   - v1: single source (tower `sourceId = 0`) → no per-source stacking; refresh = `dps = max(cur, new)`, `remaining = max(cur, duration)`. Per-source stacking (`sources[3]`, max 3) is a copy of `applyBurnStatus` and stays a v2 option if ice NPCs ever ship.
+   - `damagePerSecond` frost damage per second, `remaining` refreshed on every hit (`dps = max(cur, new)`, `remaining = max(cur, duration)`),
+   - ticks do **not** bump `hitSeq` → render bundles them via the HP-delta path into a 0.3 s DoT popup accumulator (exactly like burn ticks, but a **separate** `frostDotAcc` so fire and frost never mix colors),
+   - **resistance is applied at tick time**, not at hit time: `effectiveDps = damagePerSecond * (1 - statusResistance)` — dynamic resistance changes work cleanly and raw dps stays comparable on refresh,
+   - the final tick is clamped (`tickDt = min(dt, remaining)`) so the expiry frame doesn't over-deal damage,
+   - v1: single source (tower `sourceId = 0`) → no per-source stacking; per-source stacking is a v2 option if ice NPCs ever ship.
 3. **Freeze meter** ("freezing over time"):
-   - while Frostbite is active **and** the enemy is slowed **and** `thawFor <= 0`: `meter += FROST_RULES.meterPerSecond * dt`,
-   - meter decays to 0 when Frostbite expires (no freezing in the background),
-   - at `meter >= 1`: roll `immuneChance` (deterministic via `ctx.rng`); on success → **FROZEN**.
+   - while Frostbite is active **and** the enemy is slowed **and** `frozenFor <= 0` **and** `thawFor <= 0`: `meter += FROST_RULES.meterPerSecond * dt * meterResFactor`, where `meterResFactor = 1 - min(statusResistance, FROST_RULES.meterResistCap)` (**meter penalty capped at 50 %** — see balance note),
+   - if slow expires while frostbite is still running, the meter **pauses** (holds its value — no decay constant); it **hard-resets to 0** when frostbite fully expires (no freezing in the background),
+   - at `meter >= 1`: roll `ctx.rng.next() >= enemy.immuneChance` (rng is `[0,1)` — verified in `rng.ts`: immuneChance 0 always freezes, 1 never does). On success → **FROZEN**. On failure → meter resets to 0 **and** `thawFor = max(thawFor, FROST_RULES.resistLockout)` + `resistSeq++` (render cue) — no silent resets.
 4. **FROZEN state**:
-   - enemy is hard-stopped (`vel = 0`, no waypoint progress — same branch shape as `engagedNpcId` in `movement.ts`), walk cycle stops (render already supports "stopped enemies stop walking"),
+   - enemy is hard-stopped (`vel = 0`, no waypoint progress, no blocker probe — same branch shape as `engagedNpcId` in `movement.ts`), walk cycle stops (fleet already handles stopped enemies — verify in render pass),
    - Frostbite keeps ticking while frozen (it is damage, not movement),
-   - meter resets to 0, `frozenFor = FROST_RULES.frozenDuration`, `thawFor = FROST_RULES.thawDuration` start counting down at freeze end.
-5. **Thaw window**: during `thawFor > 0` Frostbite can still be applied/refreshed (damage stays) but the meter does not grow. Prevents boss perma-freeze loops with stacked frost towers.
+   - meter was already reset to 0 at the trigger roll, `frozenFor = FROST_RULES.frozenDuration` counts down immediately; **`thawFor` starts counting when `frozenFor` reaches 0** (else-if ordering in Step 4 prevents a double-decrement on the unfreeze frame).
+5. **Thaw window**: during `thawFor > 0` Frostbite can still be applied/refreshed (damage stays) but the meter does not grow. Prevents boss perma-freeze loops with stacked frost towers. `thawFor` is also the resist-lockout window after a failed roll (same "meter does not grow" semantics, `max()` when both could apply — they can't overlap in practice since rolls only happen at `thawFor <= 0`).
 6. **Resistance/immunity**:
-   - `frostDps_effective = dps * (1 - statusResistance)`, meter rate scaled by the same factor,
+   - frostbite DPS: full `statusResistance` applies at tick time,
+   - meter rate: `statusResistance` applies but **capped at 50 % reduction** (`meterResistCap`) — without the cap, a wave-20 boss (res 0.85) needs ~24 s per fill + a 25 % roll ≈ 95 s average to first freeze, i.e. effectively unfreezable, which contradicts the design intent that freeze is the frost tower's payoff. With the cap: ~7.1 s fill + roll ≈ 28.6 s average — rare but real,
    - `immuneChance` rolls **only** on the freeze trigger (v1). Wiring it for burn/slow too is a separate balance change — explicitly out of scope.
+7. **Coexistence (the architectural fix)**: burn lives in `Status` (burn-only after the split), slow lives in `Slow`, frostbite/freeze/meter live in `Freeze`. Fire and frost never clobber each other; a campfire-burned enemy can be frostbitten and frozen, and vice versa. This is what makes the future Steam (burn+frostbite → mist) and Shatter (frost+bomber → bonus damage) reactions from `Map und Element Design.md` possible without further refactors.
 
 ### v1 numbers (baseline, tune after playtest)
 
 | Constant | Value | Note |
 |---|---|---|
 | Frost direct damage | 3 (unchanged) | popup already ICE |
-| Frostbite DPS | 1.2 | scales with tower `damageMultiplier` like burn does (Campfire v2) |
+| Frostbite DPS | 1.2 | scales with tower `damageMultiplier` like burn does (Campfire v2): Lv1 1.2 / Lv2 1.44 / Lv3 2.016 |
 | Frostbite duration | 2.5 s | refreshed on hit; tower cd is 1.0 s → near-permanent uptime on one target |
-| Meter rate | 0.28 /s | ≈ 3.6 s of continuous frostbite → first freeze |
+| Meter rate | 0.28 /s | ≈ 3.6 s of continuous frostbite → first freeze roll (res 0) |
+| `meterResistCap` | 0.5 | meter-rate resistance penalty capped at 50 % (DPS keeps full resistance) |
 | Frozen duration | 1.2 s | fixed (project convention: status effects don't scale with tier) |
 | Thaw window | 4.0 s | fixed |
+| Resist lockout | 1.5 s | meter pause after a **failed** freeze roll (feedback + no instant re-roll) |
 
 DPS comparison: frost tower Lv1 ≈ 3 direct + ~1.2 sustained ≈ 4.2 single-target DPS at cd 1.0 (vs. campfire ember 6 + 2 dps × 3 s). Frost stays the *control* tower; the freeze is the payoff, not the damage.
 
+### Freeze timing table (with the meter-resist cap)
+
+| Target | statusRes | immuneChance | meter factor | time to fill | roll success | expected time to first freeze |
+|---|---|---|---|---|---|---|
+| Base enemy | 0 % | 0 % | 1.00 | 3.57 s | 100 % | 3.6 s (~13.7 % freeze uptime per cycle) |
+| Runner | 0 % | 25 % | 1.00 | 3.57 s | 75 % | 4.8 s |
+| Tank | 50 % | 50 % | 0.50 (cap) | 7.14 s | 50 % | 14.3 s |
+| Boss (early, res 0) | 0 % | 75 % | 1.00 | 3.57 s | 25 % | 14.3 s |
+| Boss (late, res cap 0.85) | 85 % | 75 % | 0.50 (cap) | 7.14 s | 25 % | 28.6 s (~4 % uptime — rare but achievable) |
+
+Cycle = fill + 1.2 s frozen + 4.0 s thaw. **Stacking note:** the meter is purely time-based, so two or three frost towers do **not** fill it faster than one — they only guarantee 100 % slow/frostbite uptime on a target (which one tower already achieves at cd 1.0 < slow 1.5 s). Hit-based meter growth ("+0.02 per frost hit") is a v2 knob if playtesting shows freezes feel unearned in multi-tower setups; the thaw window stays regardless as safety for future second frost sources.
+
+## Review fix log (traceability)
+
+| # | Review finding | Resolution | Where |
+|---|---|---|---|
+| 1 | single-slot `Status`: slow XOR burn breaks burn+slow+freeze coexistence (frost wipes campfire burn and vice versa; meter gate flips off) | **Split `Slow` out of `Status`**; `Status` becomes burn-only; `Freeze` stays separate | Step 2 |
+| 2 | Step-3 pseudocode never decrements `remaining` → frostbite never expires | `fz.remaining -= tickDt` in the system | Step 4 |
+| 3 | missing `statusResistance` on the HP tick (§6 said it, pseudocode didn't) | applied at **tick time** (`effDps = dps * (1 - res)`), not at hit time | Step 4 |
+| 4 | ambiguous meter decay ("decays to 0" vs. no decay logic) | **hard reset** when frostbite expires; **pause** (hold) while slow is merely inactive — no new decay constant | Mechanics §3, Step 4 |
+| 5 | double-tick of `thawFor` on the unfreeze frame | `else if` ordering | Step 4 |
+| 6 | §4 wording "thawFor starts counting down at freeze end" | reworded: frozenFor counts down immediately; thawFor starts when frozenFor reaches 0 | Mechanics §4 |
+| 7 | hit call-order trap: `applyFrostbite` requires an active slow → slow must land first | slow branch runs before `applyFrostbite` in both `applyHit` and `projectile.applyStatus` | Step 5 |
+| 8 | popup accumulator collision: one `dotAcc` would mix fire/frost ticks | separate `frostDotAcc` + `frostbiteNow` set, mirrored flush logic | Step 8 |
+| 9 | snapshot `frostbiteDps` raw-vs-effective ambiguity | documented: snapshot carries **raw** dps (aura on/off + bundling key only); popup amounts always come from the HP delta (`drop = prevHp - hp`, verified), so raw is safe; wave resistance caps at 0.85 so the aura never fully lies | Step 7 |
+| 10 | naming mismatch `damagePerSecond` (def) vs `dps` (component) | standardized on **`damagePerSecond`** everywhere (def, Tower, Projectile, Freeze) — matches the burn payload naming | Steps 1, 3 |
+| 11 | `HitElement.ICE` vs `DamageType.FROST` alignment | verified aligned: `entitySync` maps `hitElement === ICE → DamageType.FROST`; no change needed | Step 0 |
+| 12 | multi-tower stacking doesn't speed up freezing | documented as inherent to a time-based meter; hit-based growth listed as v2 knob | Numbers §stacking note |
+| 13 | failed `immuneChance` rolls feel broken (silent meter reset, instant re-roll) | resist lockout (`thawFor = max(thawFor, 1.5 s)`) + `resistSeq` bump → render ICE spark cue | Steps 3, 4, 8 |
+| 14 | high resistance double-punishes late-wave freezing (~95 s per freeze on capped bosses) | `meterResistCap = 0.5` (DPS keeps full resistance) | Mechanics §6, numbers |
+| 15 | frost tower targeting (glued to frozen/thawing enemies) not flagged | added to Out of scope / v2 | Out of scope |
+| 16 | five "verify against the repo" items | all verified — see Step 0 | Step 0 |
+
 ## Implementation steps
+
+### Step 0 — Verified against the repo (no longer open items)
+
+The review's five verification questions, answered from the code:
+
+1. **Burn-vs-slow overwrite:** confirmed real. `Status` is one slot (`world.ts` — `kind: "slow" | "burn"`); `applyHit`'s slow branch and `projectile.applyStatus` both `add(Status, …)`, overwriting a burn; `applyBurnStatus` only refreshes when `cur.kind === "burn"` and otherwise overwrites with burn. → Fixed by the Step-2 split.
+2. **DoT kill credit:** burn already kills via a raw `Health.current -= dps * dt` in the early-tick status system (`world.ts`) with no `hitSeq` bump, and cleanup/wave counters handle it in production. The frost system uses the exact same decrement path, so kill credit/despawn/rewards carry over. Insurance test 10 below anyway.
+3. **What `continue` skips in `movement.ts`:** below the `engagedNpcId` branch there is only the blocker probe, the slow-factor read and the waypoint walk loop — nothing else (no rotation/bounds/separation). A frozen enemy skipping all of it is correct. Engagement note: freezing does **not** clear `engagedNpcId`; a frozen enemy that was melee-binding an NPC stays bound and resumes melee after thaw (the engaged branch takes over again).
+4. **RNG range:** `ctx.rng.next()` returns `[0, 1)` (mulberry32, `rng.ts`) → `next() >= immuneChance` freezes deterministically at immuneChance 0, never at 1.
+5. **`dotAcc` logic in `entitySync.ts`:** popups accumulate the **HP delta** (`drop = prevHp - hp`), gated on `e.status?.kind === "burn" && damagePerSecond > 0` — they do *not* reconstruct from `dps * dt`. Raw snapshot dps is therefore only an on/off signal; exact popup amounts are immune to resistance. Also: no save serialization of components exists (`src/save/` is empty; only rng state is serializable), so the Step-2 component split has no migration constraints.
+
+Remaining watch items (render-only, check during Step 8): the enemy fleet must visibly stop its walk cycle for a frozen enemy (positions stop changing, so it should follow automatically); `particles.frostAura` currently takes no intensity argument — it needs an optional one.
 
 ### Step 1 — Data (`src/data/types.ts`)
 
 ```ts
-// TowerDef payload (frost only):
+// TowerDef payload (frost only) — frostbite is an optional sibling of `status`:
 payload: {
   type: "projectile", damage: 3, speed: 28,
   status: { type: "slow", factor: 0.5, duration: 1.5 },   // unchanged
@@ -66,126 +125,230 @@ payload: {
 // Global rules (single source of truth, next to HitElement):
 export const FROST_RULES = Object.freeze({
   meterPerSecond: 0.28,
+  meterResistCap: 0.5,    // meter-rate resistance penalty caps at 50 %
   frozenDuration: 1.2,
   thawDuration: 4.0,
+  resistLockout: 1.5,     // meter pause after a FAILED freeze roll
 });
 ```
 
-`StatusEffect` union stays `slow | burn` — frostbite is **not** a Status kind (single-slot problem, see §3).
+`SnapshotEnemy` gains (full list in Step 7): `frozen`, `freezeMeter`, `frostbiteDamagePerSecond`, `freezeResistSeq`, `slow`.
 
-### Step 2 — Sim components (`src/sim/world.ts`)
+Naming: **`damagePerSecond` everywhere** — def payload, Tower/Projectile components and the Freeze component (fixes the review's `dps` vs `damagePerSecond` mismatch; matches the existing burn payload naming).
+
+### Step 2 — Split `Slow` out of `Status` (`src/sim/world.ts`) — the architectural fix
+
+The single-slot `Status` makes burn and slow clobber each other, which breaks both the "only to those which get slowed" rule under mixed fire+frost compositions and the future Steam/Shatter reactions. Fix:
+
+```ts
+Slow: world.defineComponent<{
+  factor: number;      // slow strength (0..1), resistance already applied
+  remaining: number;   // s left
+}>("Slow");
+```
+
+- `Status` becomes **burn-only**: keep the `kind` field but narrow its type to the literal `"burn"` so TypeScript rejects any slow write while every existing burn reader (`applyBurnStatus`, snapshot, `entitySync`, campfire tests asserting `kind === "burn"`) keeps compiling unchanged. Minimal diff, zero runtime change for fire.
+- Early-tick systems (`defineEarlyTickSystems`): the existing status system stays (burn tick + delete on expiry); add a symmetric `Slow` tick (`remaining -= dt`, delete at `<= 0`, no damage).
+- Call sites to redirect from `Status` to `Slow` (complete list, verified by grep):
+  - `attack.ts` `applyHit`: the non-burn (slow) branch writes/refreshes the `Slow` component instead of `Status` (same refresh semantics: `factor = max(cur.factor, factor)`, `remaining = max(cur.remaining, duration)`).
+  - `projectile.ts` `applyStatus`: same change in its local slow branch.
+  - `movement.ts`: slow speed read (`s.kind === "slow"` → `e.has(Slow)`).
+  - `snapshot.ts`: build the new `SnapshotEnemy.slow` field from `Slow`; `status` stays burn-only.
+  - `entitySync.ts`: frost aura (`e.status?.kind === "slow"` → `e.slow`), status-icon/aura branching where it tests `kind === "slow"`.
+  - `DebugPanel.tsx`: enemy/status display where it tests `kind === "slow"`.
+- `elementOfStatus` is untouched — it reads the **payload** (`status.type`), not the component, so frost direct hits still attribute `HitElement.ICE`.
+- Result: `Status` (burn) + `Slow` + `Freeze` are three independent slots → full coexistence (Mechanics §7).
+
+### Step 3 — Sim components (`src/sim/world.ts`)
 
 ```ts
 Freeze: world.defineComponent<{
-  dps: number;          // active frostbite dps (0 = none)
-  remaining: number;    // frostbite time left (refresh on hit)
-  meter: number;        // 0..1 freeze progress
-  frozenFor: number;    // s until unfreeze (> 0 = FROZEN)
-  thawFor: number;      // s of no-meter-growth window
+  damagePerSecond: number; // RAW frostbite dps (resistance applied at tick time)
+  remaining: number;       // frostbite time left (refresh on hit)
+  meter: number;           // 0..1 freeze progress
+  frozenFor: number;       // s until unfreeze (> 0 = FROZEN)
+  thawFor: number;         // s window with no meter growth (post-freeze thaw
+                           //   AND post-resist lockout — max() semantics)
+  resistSeq: number;       // bumped on a FAILED freeze roll (render cue)
 }>("Freeze");
 ```
 
-- `towerStats()`: pass `frostbite` through, `damagePerSecond * damageMultiplier` (same as `npcStats().burn`).
-- Add `Freeze` to `SimComponents`.
-- Countdown timers instead of absolute timestamps — there is no sim clock in `GameContext` and adding one is not worth it for two decrements.
+- `towerStats()`: pass `frostbite` through, scaled by the **cumulative** `damageMultiplier` (track the running multiplier in the existing tier loop, same one that scales `damage`):
+  ```ts
+  frostbite: payload.frostbite
+    ? { damagePerSecond: payload.frostbite.damagePerSecond * dmgMult,
+        duration: payload.frostbite.duration }
+    : undefined,
+  ```
+  (Lv1 1.2 / Lv2 1.44 / Lv3 2.016 — mirrors how campfire burn scales, test 8.)
+- `Tower` and `Projectile` components gain `frostbite?: { damagePerSecond: number; duration: number }` (set from `towerStats` in `registerAttack`; towers keep `sourceId = 0`).
+- Add `Freeze` and `Slow` to `SimComponents`.
+- Countdown timers instead of absolute timestamps — there is no sim clock in `GameContext` and adding one is not worth it for a few decrements.
 
-### Step 3 — New system `src/sim/systems/frost.ts`
+### Step 4 — New system `src/sim/systems/frost.ts`
 
-`registerFrost(world, c)`, registered in `systems/index.ts` **after** `projectile`, **before** `cleanup`:
+`registerFrost(world, c)`, registered in `systems/index.ts` **after `projectile`, before `waveSpawner`/`cleanup`** (hits applied this frame get their first tick the same frame; cleanup still sees frozen/DoT-dead enemies):
 
+```ts
+// query: [Freeze, Health, Enemy, Movable], without: [Dead]
+for (const e of entities) {
+  const fz = e.get(Freeze);
+  const hp = e.get(Health);
+  const en = e.get(Enemy);
+  const res = Math.min(1, Math.max(0, en.statusResistance));
+
+  // --- frozen / thaw timers (else-if: no double-decrement on the
+  //     unfreeze frame; thawFor starts ONLY when frozenFor reaches 0) ---
+  if (fz.frozenFor > 0) {
+    fz.frozenFor = Math.max(0, fz.frozenFor - dt);
+    if (fz.frozenFor === 0) fz.thawFor = FROST_RULES.thawDuration;
+  } else if (fz.thawFor > 0) {
+    fz.thawFor = Math.max(0, fz.thawFor - dt);
+  }
+
+  // --- frostbite DoT: clamped final tick, resistance at TICK time,
+  //     no hitSeq bump (render bundles via HP delta) ---
+  if (fz.remaining > 0) {
+    const tickDt = Math.min(dt, fz.remaining);
+    fz.remaining -= tickDt;
+    const effDps = fz.damagePerSecond * (1 - res);
+    if (effDps > 0) hp.current -= effDps * tickDt;
+
+    // --- freeze meter: grows only while slowed, not frozen, not thawing ---
+    const slowActive = e.has(Slow) && e.get(Slow).remaining > 0;
+    if (slowActive && fz.frozenFor <= 0 && fz.thawFor <= 0) {
+      const meterRes = 1 - Math.min(res, FROST_RULES.meterResistCap);
+      fz.meter += FROST_RULES.meterPerSecond * tickDt * meterRes;
+      if (fz.meter >= 1) {
+        fz.meter = 0; // hard reset either way
+        if (ctx.rng.next() >= en.immuneChance) {
+          fz.frozenFor = FROST_RULES.frozenDuration;
+        } else {
+          // Failed roll: resist lockout + render cue (no silent reset).
+          fz.thawFor = Math.max(fz.thawFor, FROST_RULES.resistLockout);
+          fz.resistSeq++;
+        }
+      }
+    }
+    // slow inactive while frostbite runs → meter PAUSES (holds), no decay.
+  } else if (fz.meter > 0) {
+    fz.meter = 0; // hard reset on frostbite expiry (no decay constant)
+  }
+
+  // --- full cleanup, no ghost component ---
+  if (fz.remaining <= 0 && fz.meter <= 0 && fz.frozenFor <= 0 && fz.thawFor <= 0) {
+    e.delete(Freeze);
+  }
+}
 ```
-query: [Freeze, Health, Enemy, Movable], without: [Dead]
-per entity:
-  if frozenFor > 0:
-    frozenFor -= dt; if it just hit 0 → thawFor = FROST_RULES.thawDuration
-    (frostbite keeps ticking while frozen)
-  if thawFor > 0: thawFor -= dt
-  if remaining > 0:
-    hp -= dps * dt                       // frost DoT tick (no hitSeq bump)
-    if (Status slow active) && thawFor <= 0 && frozenFor <= 0:
-      meter += meterPerSecond * dt * (1 - statusResistance)
-      if meter >= 1 && !frozen:
-        meter = 0
-        if (rng.next() >= enemy.immuneChance):  // freeze trigger roll
-          frozenFor = FROST_RULES.frozenDuration
-  if remaining <= 0 && meter <= 0 && frozenFor <= 0 && thawFor <= 0:
-    delete Freeze                        // full cleanup, no ghost component
+
+Notes:
+- `Health.current` is the field (not `.hp` — the review pseudocode had it wrong).
+- Death-by-DoT: same raw decrement path as the burn early-tick system → existing cleanup/HP<=0 handling (rewards, despawn, wave counters) applies unchanged; insurance test 10.
+- A frozen enemy keeps taking frostbite damage and keeps its `Freeze` component; the meter gate (`frozenFor <= 0`) blocks growth while frozen.
+
+### Step 5 — Application (`attack.ts` + `projectile.ts`)
+
+Shared helper `applyFrostbite(c, target, damagePerSecond, duration)` (next to `applyBurnStatus` in `attack.ts`, used by both `applyHit` and `projectile.resolveImpact`):
+
+```ts
+export function applyFrostbite(c: SimComponents, target: any, damagePerSecond: number, duration: number) {
+  const { Freeze, Slow, Health, Dead } = c;
+  if (!target || target.has(Dead) || !target.has(Health)) return;
+  // "only to those which get slowed" rule (todo seed): slow must be active.
+  // factor-0 slow (res 1.0) still counts — remaining > 0 regardless of factor.
+  if (!target.has(Slow) || target.get(Slow).remaining <= 0) return;
+  if (target.has(Freeze)) {
+    const cur = target.get(Freeze);
+    cur.damagePerSecond = Math.max(cur.damagePerSecond, damagePerSecond);
+    cur.remaining = Math.max(cur.remaining, duration);
+    return;
+  }
+  target.add(Freeze, { damagePerSecond, remaining: duration, meter: 0, frozenFor: 0, thawFor: 0, resistSeq: 0 });
+}
 ```
 
-Death-by-DoT: the existing cleanup/HP<=0 path handles it (same as burn).
+Wiring — **slow first, frostbite second** (the call-order trap from the review; the frostbite guard requires an active slow, so the same hit must land slow before frostbite is attempted):
 
-### Step 4 — Application (`attack.ts` + `projectile.ts`)
+- `applyHit` (attack.ts): extend the signature with an optional trailing `frostbite?: { damagePerSecond: number; duration: number }`. The slow branch (Step 2) runs first, then `if (frostbite) applyFrostbite(...)` before the `return`. The beam branch in `registerAttack` passes `t.frostbite` (no frost beam exists today, but the wiring stays generic).
+- `projectile.ts` `resolveImpact`: after `applyStatus(...)` (which applies slow/burn) in **both** the AOE-splash and single-target branches, call `if (proj.frostbite) applyFrostbite(c, e, proj.frostbite.damagePerSecond, proj.frostbite.duration)`.
+- `registerAttack`: projectile spawn carries `frostbite: t.frostbite` (towers keep `sourceId = 0`).
+- `elementOfStatus`: unchanged — non-burn payload already maps to `HitElement.ICE`.
 
-- `Tower` component + `Projectile` component: carry `frostbite?: { dps, duration }` (set from `towerStats` in `registerAttack`; towers keep `sourceId = 0`).
-- Shared helper `applyFrostbite(c, target, dps, duration)` (next to `applyBurnStatus` in `attack.ts`, used by both `applyHit` and `projectile.applyStatus`):
-  - guard: target has `Status` slow with `remaining > 0` (the "only slowed" rule) and is alive;
-  - existing `Freeze`: `dps = max(cur.dps, dps)`, `remaining = max(cur.remaining, duration)`;
-  - else `add(Freeze, { dps, remaining: duration, meter: 0, frozenFor: 0, thawFor: 0 })`.
-- `elementOfStatus`: unchanged — non-burn already maps to `HitElement.ICE`.
+### Step 6 — Movement (`movement.ts`)
 
-### Step 5 — Movement (`movement.ts`)
-
-In the per-enemy loop, before the blocker probe:
+In the per-enemy loop, **at the very top** (before the `engagedNpcId` branch / blocker probe):
 
 ```ts
 const fz = e.has(Freeze) ? e.get(Freeze) : null;
 if (fz && fz.frozenFor > 0) { vel.dx = 0; vel.dy = 0; continue; }  // hard stop
 ```
 
-Same shape as the `engagedNpcId` branch; frozen enemies neither walk nor get blocked-probed.
+Same shape as the `engagedNpcId` branch. Consequences (verified against the loop body): frozen enemies neither walk nor get blocker-probed; an existing `engagedNpcId` is preserved and melee resumes after thaw; the slow-factor read below switches to the `Slow` component (Step 2).
 
-### Step 6 — Snapshot (`snapshot.ts` + `types.ts`)
+### Step 7 — Snapshot (`snapshot.ts` + `types.ts`)
 
 `SnapshotEnemy` gains:
 
 ```ts
-frozen: boolean;        // fz.frozenFor > 0
-freezeMeter: number;    // 0..1 (for tint intensity / optional pip UI)
-frostbiteDps: number;   // > 0 = frostbite active (render bundling + aura)
+frozen: boolean;              // fz.frozenFor > 0
+freezeMeter: number;          // 0..1 (tint intensity / optional pip UI)
+frostbiteDamagePerSecond: number; // RAW dps; > 0 = frostbite active.
+                                  // Aura/bundling on-off signal ONLY — popup
+                                  // amounts come from the HP delta, so raw is
+                                  // safe even under resistance (cap 0.85).
+freezeResistSeq: number;      // bumped on a FAILED freeze roll (render cue)
+slow: { factor: number; remaining: number } | null; // from the new Slow comp
 ```
 
-### Step 7 — Render (`src/render/`)
+`snapshot.ts` fills these from `Freeze` + `Slow`; the existing `status` field stays burn-only.
+
+### Step 8 — Render (`src/render/`)
 
 - `entitySync.ts`:
-  - **Frozen**: ice-block overlay — one instanced icosahedron/crystal mesh (reuse `makeCrystalMaterial(0x9ad4ff)` from the frost tower), scaled to the enemy's `hpBarY`, placed at the body; walk cycle stops automatically (fleet already handles stopped enemies); tint lerp to pale blue-white at full meter.
-  - **Meter feedback**: `particles.frostAura` intensity scales with `freezeMeter` (today: on/off for slow); optional: small frost pips over the HP bar at 2/3 and 100 % meter (skip for v1 if budget-tight).
-  - **DoT popups**: extend the `burningNow`/`dotAcc` bundling branch to frostbite ticks (`frostbiteDps > 0`) — bundled popup uses `DamageType.FROST` (already exists in `damagePopups.ts`).
-- `shotfx.ts`: `hit()` status union gains `"frostbite"` → reuse `ICE0/ICE1` spark colors.
-- `damagePopups.ts`: **no change** (FROST type + frost shimmer shader already done).
+  - **Frozen**: ice-block overlay — one instanced icosahedron/crystal mesh (`makeCrystalMaterial(0x9ad4ff)` — already imported in entitySync for `this.frostMaterial`), scaled to the enemy's `hpBarY`, placed at the body; walk cycle stops automatically (positions stop changing — verify fleet behavior per Step 0 watch item); tint lerp to pale blue-white at full meter.
+  - **Meter feedback**: `particles.frostAura` intensity scales with `freezeMeter` (today: on/off, keyed on `status.kind === "slow"` → re-key to `e.slow` + optional intensity arg, default 1); optional: small frost pips over the HP bar at 2/3 and 100 % meter (skip for v1 if budget-tight).
+  - **DoT popups**: mirror the `burningNow`/`dotAcc` bundling with a **separate** `frostDotAcc` map + `frostbiteNow` set, gated on `e.frostbiteDamagePerSecond > 0` (never on `status`), bundled popup uses `DamageType.FROST`. An enemy with burn + frostbite gets two independent accumulators → two correctly-colored popups (fixes the review's collision point). `flushDotPopups` gets the mirrored branch (keep sub-1 residue while `frostbiteNow`, flush once when gone).
+  - **Resist cue**: diff `freezeResistSeq` per enemy (same pattern as `meleeSeq`) → ICE spark burst at the enemy (e.g. `shotFx.hit(..., "frostbite")`) so a failed freeze roll is visible instead of a silent meter reset.
+- `shotfx.ts`: `hit()` status union gains `"frostbite"` → reuse `ICE0/ICE1` spark colors (identical to `"slow"` today).
+- `damagePopups.ts`: **no change** (FROST type + frost shimmer shader already done; ICE→FROST mapping verified aligned).
 - Frost tower mesh/bolt visuals: **no change**.
 
-### Step 8 — UI / Debug
+### Step 9 — UI / Debug
 
-- `DebugPanel.tsx`: tower payload line gains the frostbite branch (`dps/s ×duration`); enemy table column for freeze meter (nice-to-have).
+- `DebugPanel.tsx`: tower payload line (currently the `payload.status` ternary at ~line 199) gains a frostbite suffix (`frostbite {dps}/s ×{duration}s`); enemy table column for freeze meter (nice-to-have).
 - Tower float panel: add a "Frostbite" row when the def has one.
 
-### Step 9 — Tests (`src/sim/sim.test.ts`, mirror the campfire burn tests at ~line 649)
+### Step 10 — Tests (`src/sim/sim.test.ts`, mirror the campfire burn tests at ~line 649; helpers: `createSim`, `buildContext`, `placeBuilding`, `spawnTestEnemy`, `step`, `upgradeBuilding`)
 
-1. frost hit → slow **and** `Freeze` component present (dps/duration correct, Lv1 = 1.2 × 1.0 after `damageMultiplier`).
+1. frost hit → `Slow` **and** `Freeze` present (`damagePerSecond`/`remaining` correct; Lv1 = 1.2 × 1.0 after `damageMultiplier`).
 2. frostbite ticks damage without bumping `hitSeq` (hp drops, seq unchanged).
-3. meter grows only while slowed + thaw window elapsed; freeze triggers at meter ≥ 1 (seeded rng, immuneChance 0 target).
+3. meter grows only while slowed + no thaw/frozen window; freeze triggers at meter ≥ 1 (seeded rng, immuneChance 0 target).
 4. frozen enemy does not move over N frames (position identical), unfreezes after `frozenDuration`, then `thawFor` blocks meter growth; after thaw the meter can grow again.
-5. tank (`statusResistance 0.5`): frostbite dps and meter rate halved.
-6. `immuneChance` roll: seeded rng makes a boss (0.75) skip the freeze deterministically.
-7. burn + frostbite coexist: `Status.kind === "burn"` **and** `Freeze` on the same enemy simultaneously.
-8. frost tower upgrades scale frostbite dps (cumulative `damageMultiplier`, per `Scaling and Stats.md` §1).
-9. frostbite is NOT applied when the slow has expired (edge: slow wiped by resistance 1.0 → `factor 0` → still "slowed"? — decide: `remaining > 0` counts regardless of factor; document in test).
+5. tank (`statusResistance 0.5`): frostbite dps and meter rate halved (meter factor 0.5).
+6. `immuneChance` roll: seeded rng makes a boss (0.75) skip the freeze deterministically; `resistSeq` bumps; meter paused for `resistLockout` afterwards.
+7. **coexistence regression (the Step-2 fix):** burn + slow + freeze on the same enemy simultaneously (`Status.kind === "burn"` AND `Slow` AND `Freeze`); fire-then-frost and frost-then-fire orders both keep all three.
+8. frost tower upgrades scale frostbite dps (cumulative `damageMultiplier`: Lv2 1.44, Lv3 2.016; per `Scaling and Stats.md` §1).
+9. frostbite is NOT applied when the slow has expired; edge: factor-0 slow (resistance 1.0 injected — waves cap at 0.85) still counts as slowed (`remaining > 0` regardless of factor), and `effDps === 0` produces no popup noise (hp delta is 0 → nothing bundles).
+10. DoT kill credit (insurance): an enemy killed purely by frostbite ticks is despawned by cleanup with rewards/wave progress (same path as burn).
+11. campfire regression: existing burn tests (lines ~649–706) pass unchanged; a frost hit no longer wipes a burn `Status` and vice versa.
 
-### Step 10 — Docs & cleanup
+### Step 11 — Docs & cleanup
 
-- `Docs/Scaling and Stats.md`: update the Frost row (frostbite dps/duration, freeze rules).
-- `Docs/todo.md`: remove the ice-damage question (answered).
+- `Docs/Scaling and Stats.md` §1.4 Frost: update the row (frostbite dps/duration with tier scaling, freeze rules, meter-resist cap, resist lockout); replace the "slow does not scale at all" note if the playtest changes that.
+- `Docs/todo.md`: already empty — the seed ice-damage question is answered by this plan; nothing to remove.
 - Move this file to `Docs/Done/` when implemented.
 
-## Open questions (decide before implementing)
+## Out of scope / v2 candidates
 
-1. **Freeze trigger shape** — meter-over-time (recommended, literal "freezing over time", culminates in a hard freeze) vs. the simpler *escalating slow* variant (frostbite ticks raise the slow factor 0.5 → 0.95, no separate frozen state)? The meter version needs the new component + render overlay; the escalating variant reuses the existing slow tint/aura almost for free but never truly stops an enemy.
-2. **Direct damage** — keep 3 (recommended v1, total DPS goes up ~40 % on the tower) or drop to 2 to compensate for the DoT?
-3. **`immuneChance` scope** — freeze trigger only (recommended v1) vs. all statuses (burn/slow immunity too — changes existing wave balance, needs its own playtest pass).
-4. **Frozen duration scaling** — fixed 1.2 s (project convention: status effects don't scale with tier) vs. +0.2 s per tower level (makes Lv3 frost feel like a true upgrade path).
+- **Per-source frostbite stacking** (`sources[3]`, max 3) — copy of `applyBurnStatus`; needed only if ice NPCs / a second frost source ship. The "only slowed" guard already anticipates it.
+- **`immuneChance` for burn/slow too** — changes existing wave balance; own playtest pass (Decision 3).
+- **Per-tier frozen duration** (+0.2 s/level) — rejected for v1 by convention (Decision 4); revisit only if frost's upgrade path feels flat.
+- **Hit-based meter growth** (e.g. +0.02 per frost hit) — makes multi-tower setups freeze faster; v1 meter is purely time-based (see stacking note).
+- **Frost tower targeting** — once an enemy is frozen/thawing, a tower glued to it instead of retargeting an active runner wastes its control value. Flag explicitly for the playtest; candidate: deprioritize `frozen` targets in `targeting.ts` for `closest`/`first` modes.
 
 ## Future synergies (out of scope, from `Map und Element Design.md`)
 
 - **Shatter** (Frost + Bomber): bomber hits on a FROZEN enemy deal bonus damage / armor break — natural follow-up once `frozen` is a visible state.
-- **Steam cloud** (Frost + Fire): enemy with burn + frostbite simultaneously → short slowing mist. Needs the coexistence this plan's separate `Freeze` component guarantees.
+- **Steam cloud** (Frost + Fire): enemy with burn + frostbite simultaneously → short slowing mist. Needs the coexistence this plan's separate `Status`/`Slow`/`Freeze` slots guarantee (Step 2).
 - **Ice NPCs / second frost source**: enables per-source stacking (copy `applyBurnStatus`), the "only slowed" guard already anticipates it.

@@ -36,9 +36,9 @@ function frame(now: number) {
   if (!running || !sim || !simCtx) return;
   rafId = requestAnimationFrame(frame);
 
-  // Pause simulation ticks once lives reach 0, but keep rendering so the
-  // beacon shatter particles, camera controls, and UI stay responsive.
-  if (simCtx.lives <= 0) {
+  // Pause simulation ticks once lives reach 0 (defeat) or the final wave is cleared (victory),
+  // but keep rendering so the beacon shatter / victory sequence, camera and UI stay responsive.
+  if (simCtx.lives <= 0 || simCtx.victory) {
     last = now;
     acc = 0;
     render();

@@ -78,7 +78,7 @@ Note: slow strength is mitigated by enemy `statusResistance` (effective slow =
 | Item | Effect | Cap |
 |---|---|---|
 | Crit Chip (`critChip`) | +10 percentage points crit chance | 100% chance |
-| Crit Core (`critCore`) | +0.1 crit multiplier | +100% boost (×2.0 base → ×3.0 max) |
+| Crit Core (`critCore`) | +0.1 crit multiplier | +100% boost, +1.0 absolute cap → tower max **×2.1** (base ×1.1; "×2.0 → ×3.0" only describes a hypothetical ×2.0-base tower — see Final Plan §1.5 note) |
 
 ---
 
@@ -264,5 +264,124 @@ outposts) within the radius; revived NPCs come back at 60% max HP.
 
 ######################################################
 
-Suggestions:
-Your numbers are already very clean for Waves 1–8, but running the math through Wave 20 reveals five structural bottlenecks—most notably a steep HP-vs-gold divergence after Wave 10 and upgrade curves where spamming Lv1 towers beats upgrading to Lv3.1. Fix the Wave 10–20 HP Wall & Lv3 Upgrade EfficiencyBetween Wave 1 and Wave 20, total wave HP increases by 294× (208 HP $\to$ 61,213 HP), while wave gold income increases by only 14.6× (110g $\to$ 1,608g). At the same time, upgrading towers reduces DPS per gold invested:TowerLv1 DPS/gLv2 DPS/gLv3 DPS/gIssueCannon0.200 (10.0 / 50g)0.124 (15.6 / 125g)0.106 (29.3 / 275g)3× Lv1 Cannons (150g) deal 30 DPS vs. 1× Lv3 (275g) at 29.3 DPSSniper0.202 (18.2 / 90g)0.141 (29.6 / 210g)0.126 (59.3 / 470g)Upgrading costs 5.2× base gold for only 3.26× DPSBomber0.056 (4.44 / 80g)0.036 (6.42 / 180g)0.031 (11.67 / 380g)Needs 4+ tightly clumped targets per shot just to match CannonFrost0.043 (3.00 / 70g)0.027 (4.24 / 160g)0.022 (7.41 / 340g)Slow (×0.5, 1.5s) does not scale at all with levelSoften the super-linear HP kicker (spawnEnemy): Delay the kick from Wave 7 to Wave 9 and lower the exponent from 1.6 to 1.35:1 + (w - 1) * 0.15 + Math.max(0, w - 8) ** 1.35 * 0.08Wave 10 hpMult: 3.54 $\to$ 2.55 (Boss: 1,532 HP instead of 2,126)Wave 15 hpMult: 7.28 $\to$ 4.21 (Boss: 2,524 HP instead of 4,366)Wave 20 hpMult: 12.22 $\to$ 6.14 (Boss: 3,685 HP instead of 7,335, while Endless Wave 30 still hits 10.54×)Reward tall upgrades (Lv3): Bump Lv3 damage multipliers (Cannon 1.60 $\to$ 1.85, Sniper 1.80 $\to$ 2.05, Bomber 1.60 $\to$ 1.90) so slot-constrained Lv3 towers compete with Lv1 spam.Give Frost & Bomber upgrade utility: Scale Frost's slow factor by tier (×0.50 $\to$ ×0.42 $\to$ ×0.35, or add a 0.9 splash radius at Lv3), and increase Bomber's base damage from 8 $\to$ 10 (or scale splash radius 1.6 $\to$ 1.85 $\to$ 2.1).2. Smooth the Wave 6 Boss & Wave 20 Triple-Modifier PileupWave 5 $\to$ Wave 6 Back-to-Back Spike: Wave 5 already introduces a Heavy wave (4 Tanks), and Wave 6 immediately drops the first Boss (10 beacon damage = instant loss if leaked) plus 3 Tanks. Move the first Boss to Wave 7 (1 + floor((w - 7) / 4)), giving players one breather wave after the Wave 5 tank test to spend their 90g bonus.Wave 20 Collision (w % 5 === 0 AND w % 4 === 0): Because 20 is divisible by both 4 and 5, Wave 20 simultaneously triggers Heavy Tanks (16) + Runner Rush (21 extra runners) + 4 Bosses. Skip the Runner Rush on Heavy waves (w % 4 === 0 && w % 5 !== 0), or treat Wave 20 as a scripted climax wave (e.g., 1 Mega-Boss at 2.5× HP + 2 regular Bosses) for a memorable mobile/stream finale.3. Prevent Blocker One-Shots & Give Lv1 Campfire Its IdentityBoss Crits One-Shot Garrison NPCs: Enemies have fixed melee damage (Boss: 25), which is great, except Bosses have 25% crit chance at ×2.5 multiplier (62.5 damage). That instantly one-shots a Lv1 Raider (45 HP) and two-shots a Lv3 Guard (144 HP). Lower Boss crit to 15% chance / ×1.75 multiplier (43.75 dmg) and Runner crit to ×1.5.Scale Blocker HP Harder at Lv3: Raising Guard Lv3 HP multiplier from ×1.8 (144 HP) to ×2.2 (176 HP) and Raider Lv3 HP from ×1.9 (85.5 HP) to ×2.3 (103.5 HP) keeps melee frontlines viable through Waves 15–20 when paired with Campfire healing.Turn on Lv1 Campfire Warmth: Currently Lv1 Campfire (90g) has no warmth heal (–), making it a 5.75 DPS tower (0.064 DPS/g). Give Lv1 a gentle 1.5%/s warmth heal (1.5% $\to$ 3% $\to$ 4.5% + revive) so players immediately see and understand the building's core synergy at Lv1.4. Make Base Crits Readable & Wire Unused Enemy ModifiersBump Base Crit (3% / ×1.1 $\to$ 5% / ×1.5): At ×1.1, a 12 damage Cannon shot crits for 13.2 (13), which is visually indistinguishable from normal hits. A ×1.5 base crit makes crit popups immediately noticeable on Wave 1 while keeping critChip and critCore rewarding.Wire chanceGoldMulti & Boss Item Drops First: You already have chanceGoldMulti and probItem* defined in ENEMY_DEFS (including 100% on Bosses). Wiring just Gold-Multi enemies (+50% gold reward + golden tint) and guaranteed Boss item drops injects ~15–25% extra late-game gold and item scaling into Waves 10–20 without touching core wave formulas.5. Wave 1–20 Arc Comparison (Current vs. Adjusted)MilestoneCurrent Wave HPAdjusted Wave HPCurrent Gold EarnedPacing FeelWave 1208208110gFast, crisp opener (~14s at x1, ~5s at x3)Wave 5 (Heavy)1,1941,168292gFirst Tank armor check (4 Tanks)Wave 7 (First Boss)~1,850~2,150~445gClean mini-boss climax after 1 wave to prepWave 10 (Heavy + Boss)8,7256,340686gDemands Lv2 upgrades + Frost/Campfire synergyWave 15 (Heavy + Bosses)26,26415,4901,047gFull board online; Lv3 power spikes shineWave 20 (Finale)61,213~27,800~1,420gHard, dramatic climax without hitting a math wall
+# Final Plan — Scaling & Stats Adjustments
+
+Merges the **initial suggestion** (5 blocks at the bottom of `Scaling and Stats.md`)
+with the **critical review** (verdicts, math corrections, design blind spots),
+plus **code-verified facts** checked against the live repo:
+
+| Check | Result |
+|---|---|
+| Slow formula (§1.4 "inverted?") | **Code is correct, doc wording is confusing.** `attack.ts:113` / `projectile.ts:139` compute slow *amount* = `factor × (1 − resistance)`; `movement.ts:68` then applies `speed ×= max(0.1, 1 − amount)`. Grunt (res 0) → 0.5× speed; Tank (res 0.5) → 0.75× speed. Resistant enemies resist the slow correctly; 10% speed floor exists. No code change, doc fix only. |
+| Crit cap (§1.5 "×2.0 → ×3.0"?) | **Tower max is ×2.1, not ×3.0.** Base is 3% / ×1.1 (`types.ts`), and `applyCritItem` (`build.ts:155`) caps the *bonus* at +1.0 absolute. The "×2.0 → ×3.0" line describes the generic mechanism, not the actual towers. Doc §1.5 is wrong for towers. |
+| Enemy melee crits | **Not wired.** `registerBlockerCombat` Phase 3 (`buildings.ts:459`) calls `applyHit(..., meleeDamage, null, false, ctx)` — no crit roll. `types.ts:84` confirms "wired later". So "Boss crits one-shot garrisons" is **not a live problem** — the nerf is a data-only pre-fix. |
+| Wave formulas | Live in `src/data/scaling.ts`: `wavePlan` (rush `w%4===0`, heavy `w%5===0`, boss `w≥6: 1+floor((w−6)/4)`), `enemyWaveHpMult` (`1 + (w−1)·0.16 + max(0,w−6)^1.6·0.12`). Wave 20 collision confirmed. |
+
+---
+
+## Guiding principles (how the review changed the approach)
+
+1. **Towers persist across waves.** Comparing single-wave HP (294×) against
+   single-wave gold (14.6×) is the review's biggest catch: by wave 20 the player
+   has ~12,300g cumulative ≈ ~1,440 DPS at 0.12 DPS/g — enough to clear 61k HP
+   in ~42.5s *before* AoE, slows, burn, crits. **No HP halving.**
+2. **Raw DPS/g ignores range-area and slot value.** Lv1 *should* win on raw
+   DPS/g (Cannon area ×1.90, Sniper ×2.25 by Lv3); upgrading compresses DPS +
+   uptime into scarce tiles. Marginal DPS/g already improves Lv2→Lv3
+   (Cannon 0.074→0.091, Sniper 0.096→0.114). Don't flatten this curve.
+3. **Don't stack six buffs at once.** Clean no-regret pass → wire content →
+   playtest → *then* touch curves with real clear-time data.
+4. **Respect existing conventions.** Fixed splash radii; Frost slow stays ×0.5
+   (the Frostbite DoT + Freeze rework owns Frost's upgrade payoff).
+
+---
+
+## Phase 0 — Doc consistency fixes (no gameplay change)
+
+- **§1.4 slow wording:** state the two-step math (slow amount → `1 − amount`
+  speed multiplier, 10% floor). Tank = 0.75× speed, not "slower than Grunts".
+- **§1.5 critCore cap:** correct to "bonus +1.0 absolute → tower max ×2.1"
+  (×3.0 only applies to a hypothetical ×2.0-base tower).
+- **Note that enemy `critChance`/`critBoost` are currently unused** (melee
+  crits unwired), so §2.1's crit rows are future-facing data.
+
+## Phase 1 — No-regret pass (ship together, low risk)
+
+| # | Change | Where | Detail |
+|---|---|---|---|
+| 1 | **Wave 20 rush/heavy collision fix** | `wavePlan`, `scaling.ts:82` | Rush condition `w % 4 === 0` → `w % 4 === 0 && w % 5 !== 0`. Also fixes w = 40, 60, … |
+| 2 | **First Boss W6 → W7** | `wavePlan`, `scaling.ts:104–107` | Gate `w ≥ 7`, count `1 + floor((w − 7) / 4)`. Breather wave after Wave 5's tank check. **Side effect:** Wave 10 now has **1** boss, not 2 (the review caught that the initial suggestion's Wave-10 HP figure still counted 2). |
+| 3 | **Tower base crit 3%/×1.1 → 5%/×1.5** | `types.ts` (4 tower defs) | Makes crits readable from Wave 1 (12 × 1.5 = 18 pops). Consequence: critCore max becomes **×2.5** (cap is +1.0 absolute) — see open question Q7. |
+| 4 | **Enemy crit data pre-fix** | `types.ts` ENEMY_DEFS | Boss 25%/×2.5 → **15%/×1.75**; Runner ×2.0 → ×1.5. Data-only until melee crits are wired; prevents future one-shots on Lv1 Raider (45 HP) / Fire Thrower (55 HP). Note: two Boss crits (125) still leave a Lv3 Guard (144) alive at 19 HP — three-shot, fine. |
+| 5 | **Lv1 Campfire warmth heal** | `buildingStats` / campfire tiers | Add 1.5%/s at Lv1 so the core synergy is visible immediately. This is onboarding, not a power buff — Campfire is already strong at Lv2–3 (0.098 DPS/g at Lv2; Lv3 ≈ 30 DPS + 4%/s heal + revives). **Verify radius 1.5 actually reaches adjacent blocker tiles before shipping** (Q8). |
+| 6 | **Cannon vs Bomber identity** | tower defs / splash config | Shrink Cannon splash **0.8 → 0.45** or remove it; optionally bump Bomber base dmg 8 → 10. Rationale: Bomber's 3.2-tile blast already clips 4–5 grunts at Wave-1 spacing (0.88 tiles); Cannon's built-in splash is what eats Bomber's lunch. **Do NOT** scale Bomber radius (breaks fixed-radius convention). |
+
+## Phase 2 — Wire unused modifiers (content, no formula changes)
+
+- **`chanceGoldMulti`** (+50% gold + golden tint) — natural late-game gold
+  scaling for Waves 10–20 without touching wave formulas.
+- **Boss item drops** (`probItem*` 50/50/25/100%) — guaranteed drops.
+- **`immuneChance` wiring** — coordinate with the Frost rework so the Freeze
+  roll doesn't double-dip against `statusResistance` (review's warning).
+- Combined effect: ~15–25% extra late-game gold/items.
+
+## Phase 3 — Playtest gate (Waves 10–20)
+
+Only after Phases 1–2 ship **and** the Frost rework (Frostbite DoT 1.2 DPS
+scaling with damageMultiplier + Freeze meter 1.2s hard stop) is in. Collect:
+end-of-wave clear times, gold surplus/deficit, leaks/deaths per wave.
+Tuning requires four numbers currently missing from the doc: **starting gold,
+beacon max HP, typical path length, buildable slot count** (+ intended victory
+wave) — see Q1–Q4.
+
+## Phase 4 — Data-driven curve tuning (only if playtest shows a real wall)
+
+- **HP exponent:** 1.6 → **1.45 or 1.4** — *not* the initial suggestion's
+  1.35 + coefficient drop to 0.08, and *not* a 50% cut (that premise was
+  flawed, see principle 1). Delay kick w−6 → w−8 only if data shows Waves 7–9
+  are already the problem.
+- **Lv3 damage bumps** (Cannon 1.60→1.85, Sniper 1.80→2.05, Bomber 1.60→1.90):
+  tune cautiously, only if slot-constrained Lv3 *still* loses to Lv1 spam
+  after Phases 1–3 (principle 2).
+- **Guard/Raider Lv3 HP buffs** (×1.8→×2.2, ×1.9→×2.3): **hold.** Review:
+  widening Lv3 widens the awkward Lv2 Guard gap (115g, still 1 blocker)
+  instead of smoothing it. Reconsider only if melee frontlines die in
+  Waves 15–20 during playtest.
+
+## Dropped / on hold (from the initial suggestion)
+
+| Dropped item | Why |
+|---|---|
+| Halve Wave 20 HP (12.22× → 6.14×) | Flawed premise (persistent towers). Soften later with data, never halve blind. |
+| Frost slow ×0.50→×0.35 + Lv3 splash 0.9 | Clashes with Frostbite DoT + Freeze rework; turns one 340g tower into an AoE root machine that invalidates Bomber. Slow stays ×0.5. |
+| Bomber splash radius scaling (1.6→1.85→2.1) | Breaks fixed-radius convention; Cannon splash shrink fixes the role overlap instead. |
+| Wave 20 scripted Mega-Boss climax | Optional alternative to the simple rush-skip — decision pending (Q5). |
+
+## Corrected reference numbers (replace initial suggestion §5 where wrong)
+
+- **Wave 7** (with W7-first-Boss): ~2,443–2,481 HP, ~406–413g — *not* ~2,150 / ~445.
+- **Wave 10** (1 boss after the shift): ~4,750 HP — *not* 6,340 (which still counted 2 bosses).
+- **Wave 20 gold:** 1,608g with the 21 rush runners — the initial §5's ~1,420g silently subtracted them (21 × 9 = 189g) while keeping their HP.
+- **Boss crit vs Lv3 Guard:** three crits to kill (125 < 144), not two — but still one-shots Lv1 Raider/Thrower, so the data pre-fix stands.
+
+---
+
+## Open questions
+
+**Missing data (needed before Phase 4 tuning):**
+1. Starting gold? (needed for Wave 1–5 economy feel)
+2. Beacon max HP? (needed to grade "Boss leak = 10 dmg" severity)
+3. Typical map path length + buildable slot count? (needed for DPS-coverage math)
+4. Intended victory wave — and is Wave 30+ meant to be endless, or is there a cap?
+
+**Design decisions:**
+5. Wave 20 treatment: simple rush-skip (Phase 1 #1) vs scripted Mega-Boss climax (2.5× HP + 2 regular bosses)?
+6. Cannon splash: shrink to 0.45 or remove entirely? Bomber dmg 8→10 now or defer?
+7. Base crit ×1.5: does the critCore cap stay "+1.0 absolute" (→ ×2.5 max) or become relative? Do NPC garrison crits (3%/×1.1, "same starts as towers" per `types.ts:171`) move to 5%/×1.5 too?
+8. Lv1 Campfire: does warmth radius 1.5 actually reach adjacent Guard/Outpost tiles? Heal curve 1.5→3→4.5%/s or 1.5→3→4%/s?
+9. Guard Post Lv2 awkwardness (115g for still 1 blocker): cost/HP tweak, or accept as an upgrade-tease tier?
+
+**Sequencing / dependencies:**
+10. When do enemy melee crits get wired? The Boss crit nerf (Phase 1 #4) is inert until then — does wiring ride along with Phase 2's modifier work?
+11. Frost rework timeline: is Frostbite DoT + Freeze already scheduled? Phase 2's `immuneChance` wiring and Phase 3's playtest gate both depend on it.
+12. After the rush-skip fix, w = 40/60/… still get heavy tanks + bosses with no rush — confirm that's the intended pacing, or do multiples of 20 need their own treatment?

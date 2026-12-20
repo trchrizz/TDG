@@ -258,3 +258,127 @@ Call saveRun() at the end of every wave and inside document.addEventListener("vi
 Call clearRun() on victory or defeat so completed matches don't prompt to resume.
 
 Call saveMeta() immediately on level completion, star gain, or upgrade purchase.
+
+
+addition improvement suggestion:
+
+The core architecture is solid—splitting meta vs. active_run, keeping saves deterministic and tiny (~2–4 KB), and routing through a 3-method async SaveDriver is the right pattern for Web + Android APK. However, there are several real bugs in both snippets and one gameplay-breaking trigger bug in the checklist that you should fix before implementing.
+
+1. Bugs in src/save/driver.ts
+Stale-mirror rollback bug (defeats the mirror's purpose): Suppose set() writes v2 to localStorage, then the browser kills the tab before IndexedDB finishes tx.oncomplete (or IDB fails). Next launch, get() reads IDB first, gets val !== undefined (the older v1 save), and silently drops v2. Same thing on remove() if localStorage.removeItem() succeeds and IDB fails—the cleared run resurrects.
+
+Fix: Stamp every write with a monotonic revision/timestamp (e.g. a small wrapper { rev, value }), read both IDB and localStorage on get(), and return whichever has the higher rev (using a { rev, deleted: true } tombstone on remove() instead of deleting the key outright—or skip IDB entirely while payloads stay ~4 KB, since localStorage handles 2–4 KB reliably on its own).
+
+Permanently rejected dbPromise: If indexedDB.open() rejects once (transient lock, blocked upgrade, private mode hiccup), dbPromise stays rejected for the entire session. Reset dbPromise = null inside onerror, and handle onblocked plus db.onversionchange = () => { db.close(); dbPromise = null; }.
+
+Missing tx.onabort: In set() and remove(), an aborted IDB transaction (e.g., quota error) doesn't always reject via tx.onerror alone, which can leave the returned Promise hanging. Reject on tx.onabort too.
+
+Silent total write failure: set() swallows errors from both localStorage and IndexedDB and resolves cleanly, so the game thinks progress saved even when storage is completely blocked. Track whether at least one backend succeeded and throw if both failed so the UI can warn the player.
+
+No per-key write serialization: Rapid calls (saveRun() → clearRun() on victory, or back-to-back upgrade purchases) run concurrently. If an older write resolves after a newer one (or after remove()), it silently overwrites newer progress or resurrects a cleared run. Add a small per-key promise queue.
+
+Unstable Capacitor detection & SSR/test safety:
+
+Accessing window, navigator, indexedDB, and localStorage directly throws ReferenceError if a Vitest/Node unit test ever imports saveManager.ts. Guard typeof window === "undefined".
+
+Probing window.Capacitor.Plugins.Preferences only works once the native bridge has injected it and @capacitor/preferences is synced (npx cap sync android). Once you add the package, preferring import { Preferences } from "@capacitor/preferences" (when Capacitor.isNativePlatform()) avoids fragile duck-typing and gives real TS types.
+
+2. Bugs in src/save/saveManager.ts
+Shallow merge in migrateMeta() wipes new nested fields:
+
+TypeScript
+return { ...DEFAULT_META, ...(raw.data as Partial<MetaSave>) };
+If v2 adds settings.showDamageNumbers or settings.language, loading a v1 save replaces the whole settings object with the v1 object, making new fields undefined. Merge nested objects explicitly (settings: { ...DEFAULT_META.settings, ...raw.settings }) and sanitize field types/ranges (Array.isArray, clamping volumes 0..1).
+
+No future-version guard: If a user rolls back or loads a v2 save on a v1 build, migrateMeta() silently loads it as v1—and the next saveMeta() overwrites the v2 save, destroying new fields. Check parsed.version > CURRENT_VERSION and refuse to load/overwrite it.
+
+Corrupted saves get silently wiped: If JSON.parse() fails once, loadMeta() returns DEFAULT_META; the next volume tweak or wave finish overwrites the raw save forever. Back up the raw broken string under a separate key (e.g. td_meta_save_corrupt) or return a status flag so the UI can warn the user before overwriting.
+
+exportMetaCode() / importMetaCode() hardening:
+
+Standard Base64 (+, /, =) breaks easily in chat apps/URLs, and .trim() won't strip line breaks inserted in the middle of a pasted code. Strip all whitespace (code.replace(/\s+/g, "")) and consider Base64URL + a short prefix/checksum (TD1:<payload>.<checksum>) plus a max input length check (e.g., 64 KB).
+
+!parsed.data allows parsed.data to be an array ([]), number, or string. Verify typeof parsed.data === "object" && parsed.data !== null && !Array.isArray(parsed.data) and Number.isInteger(parsed.version) && parsed.version >= 1.
+
+Device-local settings on import: Importing a transfer code from PC → phone will overwrite mobile highQuality: false and phone audio volumes with PC settings. Consider letting import preserve local settings by default.
+
+Stale export: exportMetaCode() reads from disk via loadMeta() rather than taking the live in-memory meta, so unsaved changes wouldn't be included.
+
+Compatibility & TS details:
+
+structuredClone() works on modern Chrome/WebView, but older Android WebViews can lack it—a small manual clone helper (cloneDefaultMeta()) removes that risk completely.
+
+Check your .ts import extensions ("./driver.ts", "../data/types.ts"): they require allowImportingTsExtensions in tsconfig.json and may conflict with the rest of src/ if it uses extensionless imports.
+
+3. Critical Gameplay Bug: Mid-Wave visibilitychange Saves
+Your RunSnapshot only stores between-wave state (mapId, wave, gold, lives, rngState, towers[]—no active enemies, projectiles, or DoTs). Yet the checklist says:
+
+Call saveRun() at the end of every wave and inside document.addEventListener("visibilitychange", ...) (plus Capacitor's appStateChange).
+
+If you snapshot the live simulation on visibilitychange mid-wave, the player saves mid-wave gold/lives/towers with the current wave number—replaying the wave on resume either dupes gold/upgrades or double-penalizes lost lives.
+
+Fix: Maintain an immutable lastSafeCheckpoint: RunSnapshot | null (captured strictly at wave end / clean prep phase). On visibilitychange / appStateChange, only flush that clean checkpoint (if dirty)—and clear both the checkpoint and dirty flag on clearRun() so a subsequent background event doesn't re-write a completed run. Note also that async IDB writes started inside visibilitychange are frequently killed on tab close before completing; saving immediately at every wave end (and prep-phase build/sell) is your real safety net, with the localStorage mirror helping during sudden kills.
+
+4. Missing Fields in RunSnapshot & MetaSave
+mapSeed / generation seed: If your maps support procedural/shareable ?seed= URLs, mapId alone can't recreate the map.
+
+balanceVersion / rulesVersion: A single rngState (rngState >>> 0) only resumes deterministically if the sim makes the exact same RNG calls in the exact same order. Changing a wave table or enemy mechanic breaks rngState resume—version-check it (and notify the player once if an old run is intentionally discarded on update).
+
+Tower determinism details: Placement order (if targeting tie-breaks depend on insertion order), upgrade branch/path (if any), and separate rngState streams if mapgen and combat use different RNGs.
+
+settings.language: Keep the chosen i18next language inside MetaSave.settings (or sync explicitly) so it transfers with the save code instead of splitting across two storage keys.
+
+No migrateRun(): Returning null when parsed.version !== CURRENT_VERSION is reasonable for ephemeral active runs—just state that explicitly and show a one-time notice instead of silently dropping an unfinished run.
+
+5. Packaging Checklist Corrections
+Typos: "your Three.js/Preact code" (confirm whether you meant React), and @capacitor/preferences nstall the haptic feedback plugin for Capacitor.
+
+Capacitor androidScheme: 'https': Good to pin explicitly in capacitor.config.ts—just note changing it after launch orphans WebView storage (while native Preferences survives scheme changes).
+
+SharedPreferences reality check: @capacitor/preferences survives Android "Clear Cache", not "Clear Storage / Clear Data" or uninstalls unless Android Auto Backup succeeds (which is best-effort, requires cloud backup enabled, and is disabled if android:allowBackup="false"). Keep the transfer code as your real backup/cross-device path. Also keep SharedPreferences payloads small (<100 KB total), since Android loads the XML file into memory on first read—switch to @capacitor/filesystem if you ever add replays or big snapshots.
+
+Double-firing on Android: Backgrounding fires both visibilitychange and appStateChange({ isActive: false }). Your per-key write queue + dirty flag keeps that harmless.
+
+6. Tightened Core Fixes
+TypeScript
+// 1. Per-key write queue + revision-aware mirror helper (driver.ts)
+interface StoredEntry {
+  rev: number;
+  value: string | null; // null = tombstone from remove()
+}
+
+export function createSerializedDriver(inner: SaveDriver): SaveDriver {
+  const queues = new Map<string, Promise<unknown>>();
+  const enqueue = <T>(key: string, task: () => Promise<T>): Promise<T> => {
+    const prev = queues.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    queues.set(key, next.finally(() => {
+      if (queues.get(key) === next) queues.delete(key);
+    }));
+    return next;
+  };
+  return {
+    get: (key) => enqueue(key, () => inner.get(key)),
+    set: (key, value) => enqueue(key, () => inner.set(key, value)),
+    remove: (key) => enqueue(key, () => inner.remove(key)),
+  };
+}
+
+// 2. IDB open helper that recovers from errors & version changes
+const openDb = () => {
+  if (!dbPromise) {
+    dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(storeName);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        resolve(db);
+      };
+      req.onerror = () => { dbPromise = null; reject(req.error); };
+      req.onblocked = () => { dbPromise = null; reject(new Error("IDB blocked")); };
+    });
+  }
+  return dbPromise;
+};
+(Note: in set() and remove(), store JSON.stringify({ rev: ++lastRevOrNow, value }) in both backends—using Math.max(Date.now(), lastRev + 1) so same-millisecond writes stay ordered—compare rev on get(), attach tx.onabort, and throw if both backends fail. On importMetaCode, reject parsed.version > CURRENT_VERSION, strip whitespace with code.replace(/\s+/g, ""), validate plain object shape, and deep-merge settings.)

@@ -813,6 +813,9 @@ export interface SnapshotProjectile {
 // snapshot drains them, letting the render spawn the popup at the enemy's
 // last position (what was on screen when it died).
 export interface SnapshotDeath {
+  // Entity-ID des Getöteten (eindeutig pro Run — Recyling nur bei world.clear).
+  // Der Render/Tests matchen Deaths damit über die ID statt über Position.
+  id: number;
   x: number;
   z: number;
   defId: string;

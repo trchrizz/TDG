@@ -15,10 +15,11 @@ import { ENEMY_DEFS, CAMPFIRE_LAYOUT, type RouteName } from "../data/types.ts";
 
 const DT = 1 / 60;
 // Fixed seed for all test contexts: the seed-driven flora scatter must not
-// drop obstacles onto the tiles the tests build on (verified free for 19).
+// drop obstacles onto the tiles the tests build on. Verified free with this
+// seed for every build tile used below: (5,5), (6,5), (7,5), (9,5), (12,12).
 const TEST_SEED = 12;
+// 600 frames at DT = 1/60 → 10 simulated seconds.
 const FRAMES = 600;
- // 6 simulated seconds
 
 test("init map, place one tower, tick 600 frames", () => {
   const sim = createSim();
@@ -51,15 +52,19 @@ test("init map, place one tower, tick 600 frames", () => {
     }
     if (tower.get(sim.comps.Tower).targetId != null) sawTargeting = true;
     if (sim.world.query(sim.comps.Projectile).length > 0) sawProjectile = true;
-    // Kill rewards are the only source of gold gain in the sim (cleanup.ts),
-    // so rising gold proves the tower actually killed something.
-    if (ctx.gold > goldAfterBuild) sawKill = true;
+    // Kill rewards are the only source of gold gain in the sim (cleanup.ts).
+    // deathEvents accumulates here (buildSnapshot is never called, so nothing
+    // splices it) and proves a kill directly — a future wave-clear bonus would
+    // also raise gold without a single kill, which the gold check alone could
+    // not tell apart.
+    if (ctx.deathEvents.length > 0) sawKill = true;
   }
 
   assert.ok(sawEnemy, "no enemies spawned during the wave");
   assert.ok(sawTargeting, "tower never acquired a target");
   assert.ok(sawProjectile, "tower never fired a projectile");
   assert.ok(sawKill, "tower never killed an enemy");
+  assert.ok(ctx.gold > goldAfterBuild, "kill rewards were paid");
 });
 
 test("world.clear bumps generation and recycles entity IDs", () => {
@@ -168,7 +173,9 @@ function spawnTestEnemy(
     waypointIndex: 0,
     reward: def.reward,
     damage: def.damage,
-    statusResistance: 0,
+    // From the def (tank carries 0.5) — a hardcoded 0 would silently mask
+    // statusResistance scaling in tests (see Frost-baseline, FrostPlan.md).
+    statusResistance: def.statusResistance ?? 0,
     speed: speedOverride ?? def.speed * 0.5,
     engagedNpcId: null,
     meleeTimer: 0,
@@ -213,7 +220,7 @@ test("guard placement rules: needs adjacent free path tile, ground only", () => 
   const r3 = placeBuilding(sim, ctx, 6, 5, "guard");
   assert.equal(r3.ok, true, `valid placement failed: ${r3.reason}`);
   assert.equal(sim.blockers.size, 1, "blocker tile must be reserved");
-  assert.equal(sim.blockers.get(126), r3.entity.id, "blocker tile = S neighbor (6,6)=126");
+  assert.equal(sim.blockers.get(126), r3.entity!.id, "blocker tile = S neighbor (6,6)=126");
 });
 
 test("guard blocks enemies on a STRAIGHT segment; engage cap = 1", () => {
@@ -231,7 +238,7 @@ test("guard blocks enemies on a STRAIGHT segment; engage cap = 1", () => {
   const e3 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
 
   // 14s: Bind bei ~9.1s (6 Tiles südlich + 4 Tiles östlich), danach
-  // ~5s Melee (≈20 dmg < 80 HP — Guard überlebt).
+  // ~5s Melee (≈30 dmg < 80 HP — Guard überlebt).
   step(sim, ctx, 840);
 
   const en1 = e1.get(sim.comps.Enemy);
@@ -257,11 +264,17 @@ test("tower kill frees the bind: next enemy binds (no ghost-lock)", () => {
 
   // Feind 1 bindet und wird vom Cannon getötet (2 Treffer à 12 >= 20 HP).
   // cleanup purge't tote Entities pro Tick → has(Health) wird false.
+  // e1Bound wird mitgelesen: ohne diese Prüfung könnte der Test fälschlich
+  // grün laufen, falls der Cannon e1 schon VOR dem Bind töten sollte — dann
+  // würde die Bind-Freigabe nie ausprobiert.
   let e1Dead = false;
+  let e1Bound = false;
   for (let frame = 0; frame < 1200 && !e1Dead; frame++) {
     sim.world.step(DT, ctx);
+    if (e1.has(sim.comps.Enemy) && e1.get(sim.comps.Enemy).engagedNpcId != null) e1Bound = true;
     if (!e1.has(sim.comps.Health) || e1.get(sim.comps.Health).current <= 0) e1Dead = true;
   }
+  assert.ok(e1Bound, "enemy must bind the guard before the cannon kills it");
   assert.ok(e1Dead, "cannon must kill the bound enemy");
 
   // Erst NACH dem Tod einen zweiten Feind spawnen. Der Guard muss wieder
@@ -313,7 +326,7 @@ test("pre-wave: no double spawn at wave 1; refill only from wave 2 on", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
   placeBuilding(sim, ctx, 6, 5, "guard");
-  const b = buildingAt(sim, 6, 5);
+  const b = buildingAt(sim, 6, 5)!;
   assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "garrison spawns immediately at placement");
 
   startWave(ctx);
@@ -359,7 +372,7 @@ test("mid-wave restart: no phantom revive / double spawn before wave 1", () => {
   startWave(ctx2);
   step(sim, ctx2, 5);
 
-  const b = buildingAt(sim, 6, 5);
+  const b = buildingAt(sim, 6, 5)!;
   assert.equal(b.get(sim.comps.Building).npcIds.length, 1, "no double spawn after restart");
   assert.equal(sim.blockers.size, 1, "registry holds exactly the new guard's tile");
   assert.equal(sim.blockers.get(b.get(sim.comps.Building).blockerTileIdx), b.id, "registry entry points at the new building");
@@ -369,7 +382,7 @@ test("upgrade revives instantly and adds the Lv3 second guard", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
   placeBuilding(sim, ctx, 6, 5, "guard");
-  const b = buildingAt(sim, 6, 5);
+  const b = buildingAt(sim, 6, 5)!;
   const guard = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
 
   // Wächter töten (Slot leer), dann Upgrade mitten in der "Phase".
@@ -408,7 +421,7 @@ test("Lv3: two enemies bind two guards; guard death rebinds; sell clears registr
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
   placeBuilding(sim, ctx, 6, 5, "guard");
-  const b = buildingAt(sim, 6, 5);
+  const b = buildingAt(sim, 6, 5)!;
   upgradeBuilding(sim, ctx, b);
   upgradeBuilding(sim, ctx, b);
   const ids = b.get(sim.comps.Building).npcIds.slice();
@@ -423,8 +436,13 @@ test("Lv3: two enemies bind two guards; guard death rebinds; sell clears registr
   assert.equal(e2.get(sim.comps.Enemy).engagedNpcId, guardB.id, "enemy 2 binds guard B");
 
   // Break-Hysterese: der gebundene Feind darf nicht aus eigenem Willen
-  // loslassen (er steht fest, Distanz << 1.35).
+  // loslassen (er steht fest, Distanz << 1.35). 2 s weitersteppen — die
+  // Hysterese muss auch zum späteren Zeitpunkt halten, nicht nur direkt
+  // nach dem Bind (beide Gegner melee'n weiter; Lv3-Guards mit 144 HP
+  // überleben 2 s × 2 Treffer à 6 dmg locker).
+  step(sim, ctx, 120);
   assert.equal(e1.get(sim.comps.Enemy).engagedNpcId, guardA.id, "bound enemy stays bound (hysteresis)");
+  assert.equal(e2.get(sim.comps.Enemy).engagedNpcId, guardB.id, "bound enemy 2 stays bound (hysteresis)");
 
   // Wächter A töten → Feind 1 muss zu Wächter B rebinden.
   guardA.get(sim.comps.Health).current = 0;
@@ -435,6 +453,8 @@ test("Lv3: two enemies bind two guards; guard death rebinds; sell clears registr
     rebindFrames++;
   }
   assert.equal(e1.get(sim.comps.Enemy).engagedNpcId, guardB.id, "orphaned enemy rebinds the free guard");
+  // Rebind darf e2 nicht verdrängen: guardB trägt jetzt 2 von maxEngaged 2.
+  assert.equal(e2.get(sim.comps.Enemy).engagedNpcId, guardB.id, "enemy 2 stays bound to guard B after the rebind");
   assert.equal(sim.blockers.size, 1, "registry survives guard death until sell");
 
   // Sell: Registry leer, Garnison weg.
@@ -474,7 +494,7 @@ test("outpost raiders chase within leash and return home", () => {
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
   const res = placeBuilding(sim, ctx, 6, 5, "outpost");
   assert.equal(res.ok, true);
-  const b = buildingAt(sim, 6, 5);
+  const b = buildingAt(sim, 6, 5)!;
   assert.equal(b.get(sim.comps.Building).npcIds.length, 2, "outpost garrison = 2");
   const raider = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
   const raiderPos = raider.get(sim.comps.Position);
@@ -484,7 +504,7 @@ test("outpost raiders chase within leash and return home", () => {
   assert.ok(Math.abs(raiderPos.x - homeX) < 1e-6 && Math.abs(raiderPos.y - homeY) < 1e-6);
 
   const enemy = spawnTestEnemy(sim, ctx, "grunt", "mid");
-  // 10s: Feind marschiert bis in die Leash-Zone, Raider schlägt 3x.
+  // 12s: Feind marschiert bis in die Leash-Zone, Raider schlägt 3x.
   // (Der Raider TÖTET ihn ggf. — Distanz deshalb pro Frame mitlesen.)
   let minDistToHome = Infinity;
   let maxChase = 0;
@@ -603,8 +623,10 @@ test("killing direct hit logs a snapshot death event (rev9b)", () => {
       assert.ok(d.damage > 0, "death event carries the killing damage");
       assert.equal(typeof d.crit, "boolean");
       // The killed entity must already be gone — that is exactly why the
-      // render needs this event instead of a hitSeq diff.
-      assert.ok(!snap.enemies.some((e) => e.defId === d.defId && Math.abs(e.x - d.x) < 0.001), "corpse still in snapshot");
+      // render needs this event instead of a hitSeq diff. Matched by entity
+      // ID (unique per run), not defId+x: two living same-type enemies could
+      // share an x coordinate and false-fail a position match.
+      assert.ok(!snap.enemies.some((en) => en.id === d.id), "corpse still in snapshot");
       deathCount++;
     }
   }
@@ -676,6 +698,15 @@ test("campfire burn: 1 source stays 1x; 3 sources stack to 3x (cap)", () => {
   const sim1 = createSim();
   const ctx1 = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
   placeBuilding(sim1, ctx1, 6, 5, "campfire");
+  // Der 100000-HP-Grunt melee't den Lv1-Werfer (55 HP) 9 s lang mit
+  // 6 dmg / 1.0 s ≈ 54 dmg — nur 1 HP Restmargin ohne Crit. current UND
+  // max hochsetzen (wie im Aggro-Test), damit kein Seed-Shift / Crit / eine
+  // spätere Lv1-Wärme-Heilung (rechnet Math.min(max, ...)) den Werfer
+  // vor dem Ende der Messung killt.
+  const thrower1 = sim1.world
+    .getEntity(buildingAt(sim1, 6, 5)!.get(sim1.comps.Building).npcIds[0])!;
+  thrower1.get(sim1.comps.Health).current = 100000;
+  thrower1.get(sim1.comps.Health).max = 100000;
   const e1 = spawnTestEnemy(sim1, ctx1, "grunt", "mid", 100000, 0.2);
   e1.get(sim1.comps.Position).x = 6.5;
   e1.get(sim1.comps.Position).y = 6.5;
@@ -863,8 +894,11 @@ test("aggro: ember bindet; zwei Grunts melee'n denselben Werfer; sein Tod befrei
   const b = buildingAt(sim, 6, 5)!;
   const thrower = sim.world.getEntity(b.get(sim.comps.Building).npcIds[0])!;
   // Der Werfer muss die Messung überleben (2 Grunts × 6 dmg/s) — HP rauf.
+  // current UND max: eine Lv1-Wärme-Heilung rechnet Math.min(max, ...),
+  // würde den Werfer sonst auf 55 zurückschneiden und er stirbt mid-test.
   const th = thrower.get(sim.comps.Health);
   th.current = 100000;
+  th.max = 100000;
 
   // e1 steht in Reichweite und wird zuerst geworfen (bindet + friert ein).
   // e2 kriecht langsam von Westen nach und wird irgendwann NäHER als der
@@ -918,7 +952,7 @@ test("aggro: ohne Treffer kein Bind — Werfer deckt die short-Route nie", () =>
     buildingAt(sim, 6, 5)!.get(sim.comps.Building).npcIds[0]
   )!;
 
-  // Die short-Route führt an col 8 südlich am Campfire vorbei — nächster Punkt
+  // Die short-Route führt östlich an col 8 am Campfire vorbei — nächster Punkt
   // (8.5, ~5.5) ist ≥ 1.62 Tiles vom Werfer entfernt > Reichweite 1.5. Der
   // Feind wird nie getroffen und bindet daher nie (Retaliation-only).
   const e = spawnTestEnemy(sim, ctx, "grunt", "short");
@@ -947,4 +981,80 @@ test("campfire: sell refunds full investment between waves", () => {
   assert.equal(ctx.gold, goldBefore + 315, "100% refund between waves (90+75+150)");
   assert.equal(buildingAt(sim, 6, 5), null);
   assert.equal(sim.world.query(sim.comps.Npc).length, 0, "garrison removed on sell");
+});
+
+// --- Frost slow baseline (pre-rework) ----------------------------------------
+// Fixiert den IST-Zustand, bevor die Frost-Rework (Docs/FrostPlan.md) den
+// Slow in einen eigenen Slow-Component aufspaltet und Frostbite/Freeze
+// dazukommen: der Frost-Turm wirkt heute NUR über den Slow (×0.5 für 1.5 s),
+// gemildert durch statusResistance (effektiv = factor × (1 − res)). Gemessen
+// wird end-to-end durch den echten Turm (towerStats → Projectile.status →
+// applyStatus), nicht direkt über applyHit — so ist auch die Projektil-
+// Pipeline abgedeckt.
+
+/**
+ * Läuft einen Feind-Typ gegen einen echten Frost-Turm (7,5) und prüft:
+ * - erster Treffer applied kind "slow", duration 1.5 s,
+ *   factor = 0.5 × (1 − statusResistance),
+ * - die gemessene Bewegung über 60 Frames entspricht speed × (1 − factor) ±2 %.
+ */
+function assertFrostSlow(defId: string, expectedFactor: number) {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  assert.equal(placeTower(sim, ctx, 7, 5, "frost").ok, true, "frost tower placement");
+
+  // Ostwärts auf row 6, beim Spawn schon in Reichweite: (6.0, 6.5) ist
+  // hypot(1.5, 1.0) = 1.80 < 2.2 vom Turmzentrum (7.5, 5.5) entfernt;
+  // waypointIndex 2 = Ostlauf entlang row 6 (wie die Campfire-Tests).
+  const e = spawnTestEnemy(sim, ctx, defId, "mid", 100000);
+  e.get(sim.comps.Position).x = 6.0;
+  e.get(sim.comps.Position).y = 6.5;
+  e.get(sim.comps.Enemy).waypointIndex = 2;
+
+  const baseSpeed = ENEMY_DEFS[defId].speed * 0.5; // spawnTestEnemy halbiert die def-Speed
+  assert.ok(Math.abs(e.get(sim.comps.Enemy).speed - baseSpeed) < 1e-9);
+
+  // 1) Ersten Treffer abwarten (Slow wird im Projectile-System applied).
+  let hitFrame = -1;
+  for (let f = 0; f < 300; f++) {
+    sim.world.step(DT, ctx);
+    if (e.has(sim.comps.Status)) { hitFrame = f; break; }
+  }
+  assert.ok(hitFrame >= 0, `${defId}: frost tower must land a hit within 300 frames`);
+  const st = e.get(sim.comps.Status);
+  assert.equal(st.kind, "slow", "frost payload applies slow — its only pre-rework effect");
+  // Detektion im selben Frame wie der Treffer → keine Decay-Drift; 1.5 s.
+  assert.ok(
+    st.remaining > 1.5 - 5 * DT && st.remaining <= 1.5 + 1e-9,
+    `${defId}: slow duration ~1.5 s (got ${st.remaining})`
+  );
+  assert.ok(
+    Math.abs(st.factor - expectedFactor) < 1e-9,
+    `${defId}: slow factor must be 0.5 × (1 − res) = ${expectedFactor} (got ${st.factor})`
+  );
+
+  // 2) Gedämpfte Geschwindigkeit messen. Ein Frame wird verworfen: der Slow
+  //    landet im Projectile-System NACH dem movement-System, die erste
+  //    verlangsamte Verschiebung sitzt einen Frame später (Velocity-Lag).
+  //    Danach 60 Frames reiner Slow — die 1.0 s cd des Turms refresht den
+  //    1.5 s Slow innerhalb des Fensters, also läuft er durchgehend.
+  step(sim, ctx, 1);
+  const x0 = e.get(sim.comps.Position).x;
+  step(sim, ctx, 60);
+  const dx = e.get(sim.comps.Position).x - x0;
+  const expectedDx = 60 * DT * baseSpeed * (1 - expectedFactor);
+  assert.ok(
+    Math.abs(dx - expectedDx) <= expectedDx * 0.02,
+    `${defId}: slowed dx ${dx.toFixed(4)} vs expected ${expectedDx.toFixed(4)}`
+  );
+}
+
+test("frost baseline (pre-rework): slow ×0.5 / 1.5 s; tank's 0.5 resistance halves the factor", () => {
+  // Grunt (res 0): voller Factor 0.5 → läuft mit 50 % Speed.
+  assertFrostSlow("grunt", 0.5);
+  // Tank (res 0.5): Factor 0.25 → läuft mit 75 % Speed. Wäre die
+  // Resistenz-Formel invertiert, würde der Tank STÄRKER gebremst (Factor
+  // 0.75) und der Test würde fehlschlagen — die Baseline pinnt die Richtung,
+  // bevor FrostPlan.md den Slow in einen eigenen Component aufspaltet.
+  assertFrostSlow("tank", 0.25);
 });

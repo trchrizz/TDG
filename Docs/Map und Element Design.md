@@ -68,4 +68,94 @@ B. river.ts (Lava, Eis, Sumpf oder Kristallwasser)In buildRiverAndBridges(map) e
 
 
 ##############################################
-Alle acht Elementar-Welten behalten die 16×12-Grid-Struktur, den zentralen Graben mit zwei Brücken, den Beacon-Turm sowie die beiden Rand-Landmarks (Camp links, Ruinen rechts) deiner Basis-Map bei, übersetzen aber Terrain-Palette, Flüssigkeits-Shader, Weg-Chevrons und Umgebungs-Props konsequent in das jeweilige Element:1. Wasser — Küsten-Archipel & LaguneArena & Wege: Helle Sandstein-Tiles (#E8DEC8) mit leuchtenden Aqua-Chevrons (#38BDF8) auf einer befestigten Inselplattform mit Treibholz-Docks und Ufermauern.Graben & Brücken: Türkisfarbene Lagunenkanäle und Gezeitentümpel, überspannt von Holzstegen.Landmarks: Leuchtturm als Beacon, Meeresgrotte als Spawn, Fischerpier mit Ruderboot links sowie versunkene Marmorsäulen mit Aquamarin-Kristallen rechts.2. Feuer — Vulkan-Caldera & MagmastromArena & Wege: Dunkle Asche- und Riss-Obsidian-Tiles (#2D292E) mit glühenden Bernstein-Chevrons (#FB923C), eingefasst von Eisen-Stein-Barrikaden.Graben & Brücken: Hell glühender Lavafluss mit massiven schwarzen Basaltbrücken vor rauchigen Vulkankegeln.Landmarks: Flammenschalen-Turm als Beacon, Magma-Kaverne als Spawn, Waffenschmiede mit Glutbecken links sowie verkohlte Ruinen und Feuerkristalle rechts.3. Erde — Terrassen-Canyon & MegalithenArena & Wege: Moosbewachsene Lehm- und Kopfstein-Tiles (#7C8456 / #C9B99A) mit smaragdgrünen Chevrons (#4ADE80) hinter wuchtigen Megalith-Steinmauern.Graben & Brücken: Tiefe trockene Felsschlucht mit Holz-Stein-Brücken vor gestuften Ocker- und Terrakotta-Tafelbergen.Landmarks: Runen-Monolith als Beacon, schweres Steintor als Spawn, Steinbruch-Camp mit Loren links sowie bemooste Steinkreise mit Smaragdkristallen rechts.4. Wind — Schwebendes Wolken-ArchipelArena & Wege: Sonnenbeschienene Hochland-Wiese auf einer schwebenden Felsinsel, weiße Kalkstein-Pfade (#F1F5F9) mit himmelblauen Chevrons (#7DD3FC) und Windfahnen-Zäunen.Graben & Brücken: Offene Himmelsschlucht mit wirbelnden Luftströmungen, überbrückt von Hängebrücken aus Seil und Holz.Landmarks: Windrad-Leuchtturm als Beacon, wolkenumkränzter Felsbogen als Spawn sowie zwei kleine Satelliteninseln für Luftschiff-Dock (links) und Windspiel-Ruinen (rechts).5. Eis — Gletschertal & FrostklippenArena & Wege: Festgetretener Schnee (#DCEEF8) mit dunkelblaugrauen Schiefer-Pfaden (#5B7083) und eisblauen Chevrons (#67E8F9).Graben & Brücken: Zugefrorener Gletscherfluss mit hellen Eisrissen und vereisten Holzbrücken vor spitzen, transluzenten Eisbergen.Landmarks: Eiskristall-Turm als Beacon, Eishöhle als Spawn, Arktis-Expeditionszelt links sowie eingeschneite Frost-Obelisken rechts.6. Blitz — Sturmhochland & Tesla-SpulenArena & Wege: Dunkler Sturmschiefer (#334155) mit kupferbeschlagenen Leiterzäunen, Kohle-Pfaden und elektrisch blauen Chevrons (#38BDF8) im Dämmerlicht.Graben & Brücken: Knisternder Cyan-Energieriss mit Metallfachwerk-Brücken und magnetisierten Fulgurit-Kristallen.Landmarks: Tesla-Spulen-Turm als Beacon, stromgeladene Felskaverne als Spawn, Wetterforschungs-Camp mit Blitzableitern links sowie unter Spannung stehende Monolithen rechts.7. Licht — Himmlisches Marmor-SanktuariumArena & Wege: Elfenbein-Marmor und sonniges Goldgras (#D6C87A) mit weiß-goldenen Balustraden, Creme-Sandstein-Pfaden und leuchtenden Gold-Chevrons (#FACC15).Graben & Brücken: Schimmernder gold-türkiser Quellfluss mit geschwungenen weißen Marmorbögen vor Alabaster-Terrassen.Landmarks: Sonnenprismen-Turm als Beacon, goldenes Tempelportal als Spawn, Pilger-Pavillon links sowie weiße Kolonnaden mit schwebenden Lichtkristallen rechts.8. Dunkelheit — Schattenkluft & LeerenkristalleArena & Wege: Dunkler Violett-Schiefer (#272235) mit schmiedeeisernen Spitzenzäunen, aschgrauen Pfaden (#94A3B8) und neon-violetten Chevrons (#C084FC).Graben & Brücken: Tiefviolett leuchtender Leerenriss (#9333EA) mit dunklen Steinbrücken vor zerklüfteten Obsidiangipfeln und violettem Bodennebel.Landmarks: Schattenflammen-Turm als Beacon, dunkle Abgrundkaverne als Spawn, okkultes Laternenlager links sowie zerbrochene Schattenrunen-Monolithen rechts.Für die technische Umsetzung im Spiel reicht ein Theme-Config-Objekt pro Welt (groundColor, pathColor, chevronEmissive, riverColor, fogColor, ambientLight, propSet), da Layout, Grid-Koordinaten und Wegfindung auf allen acht Maps identisch bleiben
+Alle acht Elementar-Welten behalten die 20×20-Grid-Struktur, den zentralen Graben mit zwei Brücken, den Beacon-Turm sowie die beiden Rand-Landmarks (Camp links, Ruinen rechts) deiner Basis-Map bei, übersetzen aber Terrain-Palette, Flüssigkeits-Shader, Weg-Chevrons und Umgebungs-Props konsequent in das jeweilige Element:1. Wasser — Küsten-Archipel & LaguneArena & Wege: Helle Sandstein-Tiles (#E8DEC8) mit leuchtenden Aqua-Chevrons (#38BDF8) auf einer befestigten Inselplattform mit Treibholz-Docks und Ufermauern.Graben & Brücken: Türkisfarbene Lagunenkanäle und Gezeitentümpel, überspannt von Holzstegen.Landmarks: Leuchtturm als Beacon, Meeresgrotte als Spawn, Fischerpier mit Ruderboot links sowie versunkene Marmorsäulen mit Aquamarin-Kristallen rechts.2. Feuer — Vulkan-Caldera & MagmastromArena & Wege: Dunkle Asche- und Riss-Obsidian-Tiles (#2D292E) mit glühenden Bernstein-Chevrons (#FB923C), eingefasst von Eisen-Stein-Barrikaden.Graben & Brücken: Hell glühender Lavafluss mit massiven schwarzen Basaltbrücken vor rauchigen Vulkankegeln.Landmarks: Flammenschalen-Turm als Beacon, Magma-Kaverne als Spawn, Waffenschmiede mit Glutbecken links sowie verkohlte Ruinen und Feuerkristalle rechts.3. Erde — Terrassen-Canyon & MegalithenArena & Wege: Moosbewachsene Lehm- und Kopfstein-Tiles (#7C8456 / #C9B99A) mit smaragdgrünen Chevrons (#4ADE80) hinter wuchtigen Megalith-Steinmauern.Graben & Brücken: Tiefe trockene Felsschlucht mit Holz-Stein-Brücken vor gestuften Ocker- und Terrakotta-Tafelbergen.Landmarks: Runen-Monolith als Beacon, schweres Steintor als Spawn, Steinbruch-Camp mit Loren links sowie bemooste Steinkreise mit Smaragdkristallen rechts.4. Wind — Schwebendes Wolken-ArchipelArena & Wege: Sonnenbeschienene Hochland-Wiese auf einer schwebenden Felsinsel, weiße Kalkstein-Pfade (#F1F5F9) mit himmelblauen Chevrons (#7DD3FC) und Windfahnen-Zäunen.Graben & Brücken: Offene Himmelsschlucht mit wirbelnden Luftströmungen, überbrückt von Hängebrücken aus Seil und Holz.Landmarks: Windrad-Leuchtturm als Beacon, wolkenumkränzter Felsbogen als Spawn sowie zwei kleine Satelliteninseln für Luftschiff-Dock (links) und Windspiel-Ruinen (rechts).5. Eis — Gletschertal & FrostklippenArena & Wege: Festgetretener Schnee (#DCEEF8) mit dunkelblaugrauen Schiefer-Pfaden (#5B7083) und eisblauen Chevrons (#67E8F9).Graben & Brücken: Zugefrorener Gletscherfluss mit hellen Eisrissen und vereisten Holzbrücken vor spitzen, transluzenten Eisbergen.Landmarks: Eiskristall-Turm als Beacon, Eishöhle als Spawn, Arktis-Expeditionszelt links sowie eingeschneite Frost-Obelisken rechts.6. Blitz — Sturmhochland & Tesla-SpulenArena & Wege: Dunkler Sturmschiefer (#334155) mit kupferbeschlagenen Leiterzäunen, Kohle-Pfaden und elektrisch blauen Chevrons (#38BDF8) im Dämmerlicht.Graben & Brücken: Knisternder Cyan-Energieriss mit Metallfachwerk-Brücken und magnetisierten Fulgurit-Kristallen.Landmarks: Tesla-Spulen-Turm als Beacon, stromgeladene Felskaverne als Spawn, Wetterforschungs-Camp mit Blitzableitern links sowie unter Spannung stehende Monolithen rechts.7. Licht — Himmlisches Marmor-SanktuariumArena & Wege: Elfenbein-Marmor und sonniges Goldgras (#D6C87A) mit weiß-goldenen Balustraden, Creme-Sandstein-Pfaden und leuchtenden Gold-Chevrons (#FACC15).Graben & Brücken: Schimmernder gold-türkiser Quellfluss mit geschwungenen weißen Marmorbögen vor Alabaster-Terrassen.Landmarks: Sonnenprismen-Turm als Beacon, goldenes Tempelportal als Spawn, Pilger-Pavillon links sowie weiße Kolonnaden mit schwebenden Lichtkristallen rechts.8. Dunkelheit — Schattenkluft & LeerenkristalleArena & Wege: Dunkler Violett-Schiefer (#272235) mit schmiedeeisernen Spitzenzäunen, aschgrauen Pfaden (#94A3B8) und neon-violetten Chevrons (#C084FC).Graben & Brücken: Tiefviolett leuchtender Leerenriss (#9333EA) mit dunklen Steinbrücken vor zerklüfteten Obsidiangipfeln und violettem Bodennebel.Landmarks: Schattenflammen-Turm als Beacon, dunkle Abgrundkaverne als Spawn, okkultes Laternenlager links sowie zerbrochene Schattenrunen-Monolithen rechts.Für die technische Umsetzung im Spiel reicht ein Theme-Config-Objekt pro Welt (groundColor, pathColor, chevronEmissive, riverColor, fogColor, ambientLight, propSet), da Layout, Grid-Koordinaten und Wegfindung auf allen acht Maps identisch bleiben
+
+
+
+
+
+
+
+
+
+additions / rework:
+
+Definitiv keine 8 Ordner mit kopiertem Code. Wenn du später einen Bug fixt, einen neuen Turm baust oder etwas an der Kamera drehst, müsstest du das sonst 8× pflegen.Die saubere Lösung (passend zu deiner Architektur data → sim → snapshot → render) ist datengetrieben: 1 gemeinsame Engine, aber 8 reine Konfigurations-Objekte – getrennt in Layout (Gameplay) und BiomeTheme (Optik).1. Empfohlene Ordnerstruktursrc/data/
+├── types.ts               # Bestehende Typen + BiomeTheme, MapDef, WorldDef
+├── themes.ts              # Die 8+ Element-Paletten (Farben, Licht, Nebel, Prop-Kit, Backdrop)
+├── maps/
+│   ├── plain-01.ts        # Basis-Map (nur Koordinaten, Routen, Flusslauf, Props-Zonen)
+│   ├── water-01.ts        # Eigener Verlauf, Spawn, Beacon, Kanal
+│   ├── fire-01.ts         # Diagonaler Lavagraben, eigene 3 Routen
+│   ├── earth-01.ts
+│   ├── wind-01.ts
+│   ├── ice-01.ts
+│   ├── lightning-01.ts
+│   ├── light-01.ts
+│   └── dark-01.ts
+└── worlds.ts              # WORLD_LIST: verknüpft MapDef + BiomeTheme für Menü & Loader
+
+src/render/
+├── environment.ts         # (Neu oder gebündelt aus mountains/procedural): baut 1 Map aus WorldDef
+├── meshes.ts              # Wiederverwendbare Prop-Factories pro Element (z. B. tree, crystal, bridge)
+└── ...                    # Alles andere (enemies, npcs, entitySync, towers, placement) bleibt 1×!
+Dein Simulations-, Kampf-, Wellen-, Turm-, NPC- und UI-Code wird dabei kein einziges Mal dupliziert.2. Trennung in BiomeTheme und MapDefSo musst du nie Code anfassen, wenn du eine neue Welt baust – nur noch Werte eintragen:TypeScriptexport type BackdropMode = "mountains" | "ocean" | "sky-islands";
+
+export interface BiomeTheme {
+  id: string;
+  displayName: string;
+  accent: string;                  // UI-Swatch im World-Select-Menü
+
+  // Farben (Terrain, Wege, Graben)
+  groundColors: [string, string];  // Variation für die Grid-Tiles
+  pathColor: string;
+  chevronColor: string;
+  chevronEmissive: string;
+  liquid: {
+    color: string;
+    emissive: string;
+    emissiveIntensity: number;     // > 0 für Lava, Energieriss, Leerenfluss
+    flowSpeed: number;
+    kind: "water" | "lava" | "ice" | "chasm" | "wind" | "energy" | "void";
+  };
+
+  // Beleuchtung & Atmosphäre
+  skyColor: string;
+  fogColor: string;
+  fogDensity: number;
+  sunColor: string;
+  sunIntensity: number;
+  hemiSkyColor: string;
+  hemiGroundColor: string;
+
+  // Architektur & Welt-Stil (einmalig als Factories registriert)
+  backdropMode: BackdropMode;      // mountains | ocean (Wasser) | sky-islands (Wind)
+  propKit: "meadow" | "water" | "fire" | "earth" | "wind" | "ice" | "lightning" | "light" | "dark";
+  fenceStyle: "wood" | "stone" | "iron" | "marble" | "copper" | "banner";
+  bridgeStyle: "wood" | "stone" | "metal" | "marble" | "rope";
+  ambientParticle?: "none" | "ash" | "snow" | "embers" | "sparks" | "leaves" | "motes" | "void";
+}
+
+export interface MapDef {
+  id: string;
+  width: number;                   // z. B. 16
+  height: number;                  // z. B. 12
+  spawn: { col: number; row: number };
+  beacon: { col: number; row: number };
+  routes: {
+    short: number[];               // Tile-Indizes (Eckpunkte wie bisher)
+    medium: number[];
+    long: number[];
+  };
+  // Statt fest verdrahtetem Graben: Stützpunkte (läuft auch diagonal / gedreht)
+  riverPath: Array<{ x: number; z: number }>;
+  // Optional: explizite Stellen für die 2 Deko-Landmarks (Camp/Schmiede, Ruinen)
+  landmarks: Array<{ kind: "camp" | "ruins"; x: number; z: number; rotY?: number }>;
+}
+
+export interface WorldDef {
+  id: string;
+  mapId: string;
+  themeId: string;
+}
+Tipp zu diagonalen Gräben: Das logische Grid bleibt einfach orthogonal (20×20). Dein Fluss/Lava-/Windgraben wird in riverPath aber als freie 2D-Punktfolge definiert und wie bisher als glattes Mesh/Band über die Karte gelegt – so sind diagonale, geschwungene oder umgekehrte Gräben möglich, ohne die Tile-Logik umzubauen. Brücken setzt der Environment-Builder einfach automatisch dort, wo ein Weg-Tile den Graben schneidet (oder optional über ein bridges-Array in MapDef).3. Wie der Renderer das umschaltet (ohne 8× Code)Farben & Licht aus theme statt hartcodiert: Alles, was aktuell fest im Code steht (Wiesenfarbe, Pfadfarbe, Chevron-Emissive, Wasserfarbe, Nebel, Sonnenlicht), wird beim Erzeugen über theme.* gelesen.Einmalige Factory-Map für Props (propKit):80 % sind nur Umfärbungen: Nadelbaum → Schneebaum (Eis), verkohlter Baum (Feuer), Goldlaub (Licht), verdrehter Baum (Dunkelheit). Das ist dasselbe Mesh mit anderen Vertex-Farben aus theme.Nur wenige echte Sonderformen: Palme (Wasser), Kristallspitze (Eis/Feuer/Blitz/Dunkelheit/Licht), Windrad (Wind), Tesla-Spule (Blitz). Die kommen einmalig als kleine Builder-Funktionen in src/render/meshes.ts und werden über PROP_FACTORIES[theme.propKit] gewählt.Sonderfall backdropMode (für Wasser & Wind):"mountains" → dein bestehender Gebirgsring aus src/render/mountains.ts (nur mit theme-Farben: Basalt, Gletscher, Terrakotta, Obsidian, Alabaster)."ocean" → flache Wasser-Ebene + Strandinseln/Felsbögen statt Tal."sky-islands" → kein Boden/Berg außerhalb der Arena, sondern verjüngte Insel-Unterseite + Low-Poly-Wolken + schwebende Felsinseln.Dadurch deckt eine einzige switch (theme.backdropMode)-Weiche alle 8 Designs inklusive deiner Spezial-Welten sauber ab.Live-Wechsel im Hauptmenü (loadWorld(worldId)):Wird im Menü (onSelectWorld(worldId)) eine andere Welt gewählt:Alte Environment-Gruppe (envGroup: Terrain, Graben, Brücken, Zäune, Props, Backdrop, Spawn-Tor, Beacon-Sockel) aus der Szene entfernen und per .traverse(...) alle geometry/material sauber per .dispose() freigeben.Neue envGroup aus WorldDef (bestehend aus MapDef + BiomeTheme) aufbauen.Nebel, Licht und scene.background auf theme aktualisieren.Die komplette Spiel-Logik (sim, Türme, NPCs, Gegner, Placement, Kamera) bleibt unangetastet – auch findBlockerTile und blockerTileIdx funktionieren mit jeder Route und jedem Spawn/Beacon sofort weiter, solange Spawn- und Beacon-Meshes ihre Position aus map.spawn / map.beacon lesen.Deterministische Deko über deinen ?seed=: Bäume, Felsen, Kristalle und Blumen kannst du im Environment-Builder über deinen Seed (hash(seed, worldId, col, row)) platzieren – dann sehen sogar neue Seeds pro Map automatisch leicht anders aus, bei 0 Zeilen Extra-Code.Empfohlene Reihenfolge (damit du schnell Ergebnisse siehst)Schritt 1 (Fundament): BiomeTheme, MapDef, WorldDef in src/data/types.ts + alle 8 Themes in src/data/themes.ts + die bestehende Basis-Map als maps/plain-01.ts herauslösen.Schritt 2 (Sichtbarer Durchbruch): Environment-Builder auf theme + loadWorld(worldId) umstellen und ins World-Select-Menü (WORLD_LIST) hängen. Ab hier kannst du bereits alle 8 Element-Looks live im Menü umschalten.Schritt 3 (Layouts variieren): Nacheinander die 8 eigenen src/data/maps/<element>-01.ts anlegen (andere spawn/beacon-Positionen, neue short/medium/long-Routen, diagonale riverPath-Verläufe).Schritt 4 (Element-Polish): Eigene backdropMode-Varianten für "ocean" (Wasser) und "sky-islands" (Wind), die speziellen Beacon-/Spawn-Tops und die ambienten Partikel (Asche, Schnee, Funken, Wolken) ergänzen.Direkt-Prompt für deine lokale KIRefactore das Map- und Biome-System datengetrieben, sodass wir 8 Elementar-Welten (Wasser, Feuer, Erde, Wind, Eis, Blitz, Licht, Dunkelheit) plus die Basis-Map ohne Code-Duplikation über eine gemeinsame Engine betreiben können:src/data/types.ts: Ergänze BackdropMode ("mountains" | "ocean" | "sky-islands"), BiomeTheme, MapDef (width, height, spawn, beacon, routes: { short, medium, long }, riverPath, landmarks) und WorldDef.src/data/themes.ts: Definiere die Basis-Palette (meadow) und die 8 Element-Themes (water, fire, earth, wind, ice, lightning, light, dark) mit Farben, liquid-Config, Nebel/Licht, backdropMode, propKit, fenceStyle, bridgeStyle und ambientParticle.src/data/maps/plain-01.ts & src/data/worlds.ts: Extrahiere die bestehende Map-Definition nach plain-01.ts und exportiere WORLD_LIST (anfangs alle 8 Element-Welten auf der bestehenden plain-01-Geometrie, damit sofort alle 8 Themes testbar sind – spätere Schritt-für-Schritt-Ergänzung um eigene maps/<element>-01.ts mit eigenen Routen, Spawns, Beacons und diagonalen riverPath-Verläufen).Renderer & main.tsx: Ersetze hartcodierte Terrain-/Pfad-/Chevron-/Fluss-/Licht-/Nebel-Farben sowie feste Spawn-/Beacon-Positionen durch Werte aus der aktiven WorldDef. Kapsele Terrain, Graben, Brücken, Zäune, Props und Backdrop in einer austauschbaren envGroup mit sauberem .dispose() beim Weltwechsel und verdrahte loadWorld(worldId) an onSelectWorld im Hauptmenü. Prüfe danach mit npx tsc --noEmit und npm test

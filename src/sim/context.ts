@@ -6,6 +6,13 @@ import { wavePlan, waveClearBonusFor } from "../data/scaling.ts";
 import { computeRiverCells } from "../data/river.ts";
 import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
 
+// --- Victory (two stages) ---------------------------------------------------
+// Stage 1: every MILESTONE_EVERY-th cleared wave is a celebration; the run goes on.
+export const MILESTONE_EVERY = 10;
+// Stage 2: clearing this wave WINS the run: `victory` flips, the sim pauses (runner.ts) and
+// the render layer plays the victory sequence (kill-cam, cave collapse, beacon celebration).
+export const VICTORY_WAVE = 30;
+
 export interface GameContext {
   map: MapDef;
   // World-space size derived from the map grid.
@@ -26,6 +33,12 @@ export interface GameContext {
   deathEvents: SnapshotDeath[];
   lives: number;
   waveIndex: number;
+  // Victory state (waveSpawner.endWave). `victory` is derived like `lives <= 0` for defeat.
+  victory: boolean;
+  victoryWave: number;
+  // Bumped every time a milestone wave is cleared; the render diffs it to start the celebration.
+  milestoneSeq: number;
+  milestoneWave: number;
   // Active wave schedule.
   waveGroups: {
     defId: string;
@@ -49,11 +62,12 @@ export interface GameContext {
   onCritItemsChange: (items: Record<string, number>) => void;
   onLivesChange: (lives: number) => void;
   onWaveCleared: () => void;
+  onVictory: () => void;
 }
 
 export function buildContext(
   mapId: string,
-  opts: { gold?: number; lives?: number; seed?: number; rngState?: number } = {}
+  opts: { gold?: number; lives?: number; seed?: number; rngState?: number; victoryWave?: number } = {}
 ): GameContext {
   const baseMap = MAPS[mapId];
   if (!baseMap) throw new Error(`Unknown map: ${mapId}`);
@@ -92,6 +106,10 @@ export function buildContext(
     deathEvents: [],
     lives: opts.lives ?? 20,
     waveIndex: 0,
+    victory: false,
+    victoryWave: opts.victoryWave ?? VICTORY_WAVE,
+    milestoneSeq: 0,
+    milestoneWave: 0,
     waveGroups: [],
     waveActive: false,
     betweenWaves: true,
@@ -103,6 +121,7 @@ export function buildContext(
     onCritItemsChange: () => {},
     onLivesChange: () => {},
     onWaveCleared: () => {},
+    onVictory: () => {},
   };
 }
 
