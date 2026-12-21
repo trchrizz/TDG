@@ -703,7 +703,7 @@ export const TOWER_LAYOUT: Record<string, { lift: number; recoilBack: number; sp
 // --- upgrade attachments ---------------------------------------------------------------
 //
 // Level reads at a glance: Lv2 = polished GOLD trim, Lv3 = radiant PLATINUM with
-// extra weapons / crowns (rendered with an emissive material). They ride on the
+// extra weapons / crowns (rendered with a bright metallic material). They ride on the
 // turret transform (so on frost they spin and bob with the crystal).
 
 function spikeCrown(parts: G[], n: number, rad: number, y: number, r: number, h: number, color: number) {
@@ -736,6 +736,7 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
         }
         spikeCrown(P, 3, 0.1, 0.96, 0.03, 0.16, K.plat);
         P.push(paint(T(cone(0.04, 0.22, 4), 0, 1.04, 0), K.core, 0));
+        P.push(paint(T(ringY(0.36, 0.025, 20), 0, 0.615), K.ironDk, 0)); // dark skirt so the plat ring separates from grey stone
         P.push(paint(T(ringY(0.33, 0.03, 20), 0, 0.65), K.plat, 0.06));
       }
       break;
@@ -850,13 +851,13 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
         leg.translate(0, 0.31, 0);
         leg.rotateX(-0.363);
         leg.rotateY(a);
-        P.push(paint(T(leg, Math.sin(a) * 0.22, 0.02, Math.cos(a) * 0.22), tier === 1 ? K.ironDk : K.platDim, 0.06));
+        P.push(paint(T(leg, Math.sin(a) * 0.22, 0.02, Math.cos(a) * 0.22), K.ironDk, 0.06));
       }
       P.push(paint(T(sph(0.025, 5, 4), 0, 0.62), metal, 0));
       P.push(paint(T(cyl(0.004, 0.004, 0.1, 4), 0, 0.565), K.ironDk, 0));
       const pot = sph(0.085, 8, 6);
       pot.scale(1, 0.85, 1);
-      P.push(paint(T(pot, 0, 0.47), tier === 1 ? K.ironDk : K.platDim, 0.06));
+      P.push(paint(T(pot, 0, 0.47), K.ironDk, 0.06));
       P.push(paint(T(ringY(0.078, 0.012, 12), 0, 0.525), metal, 0.05));
       if (tier === 1) {
         P.push(paint(T(ringY(0.25, 0.022, 16), 0, 0.05), K.gold, 0.08)); // gold ring round the pit
@@ -872,6 +873,11 @@ export function buildTierMesh(recipe: string, tier: number): G | null {
         for (let i = 0; i < 3; i++) {
           const a = CAMPFIRE_LAYOUT.slotAngles[i] + PI / 3;
           P.push(paint(T(octa(0.034, 1, 1.9, 1), Math.sin(a) * 0.3, 0.1, Math.cos(a) * 0.3), K.core, 0));
+        }
+        for (const a of CAMPFIRE_LAYOUT.slotAngles) {
+          for (const s of [-1, 1]) {
+            P.push(paint(T(sph(0.03, 5, 4), Math.sin(a) * 0.5 + Math.cos(a) * s * 0.16, 0.1, Math.cos(a) * 0.5 - Math.sin(a) * s * 0.16), K.plat, 0)); // silver bench ends
+          }
         }
         P.push(flag(paint(T(new THREE.BoxGeometry(0.2, 0.022, 0.015, 4, 1, 1), px + 0.1, 0.77, pz), K.plat, 0), px, pz, 0.2));
         // feather totem at 30 degrees: the sign that fallen friends rise again

@@ -120,3 +120,78 @@ Optional polish: Alias type RGB = [number, number, number] for the repeated colo
 types.ts
 
 If you want, share how your damage / applyHit function applies hits right now, and I can sketch the exact minimal element + statusImmunities diff across types.ts, attack.ts, and snapshot.ts.
+
+
+1 - moved  already done as bugfix
+
+2. What's missing across these three files for Elements + Immunitiestypes_2.ts:Add Element, StatusKind, ELEMENT_MATRIX, and elementMultiplier(atk, def) (replacing or mapping cleanly into HitElement, which currently mixes PHYSICAL, BURN, and ICE).Add element?: Element on Payload, NpcDef, and EnemyDef, plus statusImmunities?: StatusKind[] on EnemyDef, and make statusResistance: number required.Add hitEffectiveness?: -1 | 0 | 1 on SnapshotEnemy and SnapshotDeath if popups will show strong/weak cues, and consider thawing: boolean on SnapshotEnemy if UI/render needs to distinguish freezeMeter === 0 (untouched) from thaw/resist lockout.Narrow SnapshotEnemy.status.kind to "burn" (and drop factor).   attack.ts:Stop deriving hitElement from elementOfStatus(status) inside applyHit—accept an explicit element?: Element so non-DoT elemental hits (e.g., Fire burst without burn, Ice hit without slow) keep the right element.Store element: t.element on spawned Projectile entities in registerAttack, and pass tower.id (instead of 0) as sourceId if towers will ever burn.Apply elementMultiplier(atkElement, targetElement) before subtracting HP and before recording deathEvents.push({ damage: finalDamage, ... }).Check statusImmunities before calling applyBurnStatus, adding Slow, or calling applyFrostbite.   snapshot.ts:Forward hitEffectiveness on SnapshotEnemy (and read hitEffectiveness inside deaths, which drain directly from ctx.deathEvents).Drop factor from status once narrowed to burn-only, and add thawing / element on SnapshotProjectile only if the renderer consumes them.   3. Minimal applyHit sketch (fixes the bugs + wires element & immunities)TypeScriptexport function applyHit(
+  c: SimComponents,
+  target: any,
+  damage: number,
+  status: any,
+  crit: boolean,
+  ctx?: GameContext,
+  sourceId = 0,
+  frostbite?: { damagePerSecond: number; duration: number },
+  element?: Element, // explicit; falls back to status only for legacy callers
+) {
+  const { Health, Enemy, Slow, Dead, Position } = c;
+  if (!target || !target.has(Health) || target.has(Dead)) return;
+
+  const hp = target.get(Health);
+  const en = target.has(Enemy) ? target.get(Enemy) : null;
+  const atkElement: Element = element ?? elementFromLegacyStatus(status);
+  const defElement: Element = en?.element ?? "physical";
+  const mult = elementMultiplier(atkElement, defElement);
+  const finalDamage = damage * mult;
+  const wasAlive = hp.current > 0;
+
+  hp.current -= finalDamage;
+  if (en) {
+    en.hitSeq++;
+    en.hitCrit = crit ? 1 : 0;
+    en.hitElement = toHitElement(atkElement);
+    en.hitEffectiveness = mult > 1 ? 1 : mult < 1 ? -1 : 0;
+    if (wasAlive && hp.current <= 0 && ctx && target.has(Position)) {
+      const pos = target.get(Position);
+      ctx.deathEvents.push({
+        id: target.id,
+        x: pos.x,
+        z: pos.z ?? pos.y,
+        defId: en.defId,
+        damage: finalDamage,
+        element: en.hitElement,
+        crit,
+        effectiveness: en.hitEffectiveness,
+      });
+    }
+  }
+
+  const immunities: StatusKind[] | undefined = en?.statusImmunities;
+
+  if (status) {
+    if (status.kind === "burn") {
+      if (!immunities?.includes("burn")) {
+        applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId);
+      }
+      return;
+    }
+    if (!immunities?.includes("slow")) {
+      const res = Math.min(1, Math.max(0, en?.statusResistance ?? 0));
+      const factor = Math.max(0, status.factor * (1 - res));
+      if (target.has(Slow) && target.get(Slow).remaining > 0) {
+        const cur = target.get(Slow);
+        cur.factor = Math.max(cur.factor, factor);
+        cur.remaining = Math.max(cur.remaining, status.duration);
+      } else {
+        target.add(Slow, { factor, remaining: status.duration });
+      }
+    }
+  }
+
+  // Runs after slow (whether freshly added or refreshed) AND works without `status`.
+  if (frostbite && !immunities?.includes("frostbite")) {
+    applyFrostbite(c, target, frostbite.damagePerSecond, frostbite.duration);
+  }
+}
+4. Other files not shown that must change in lockstepBecause world.get() returns any in your ECS, keep these in the same commit so nothing silently evaluates against undefined like Step 10's immuneChance did:world.ts: Add element and statusImmunities to the Enemy component, element to Tower and Projectile (plus visual/tracer if you remove the hardcoded defId chain), and pass them through towerStats() / npcStats().waveSpawner.ts (and spawnTestEnemy): Copy element, statusImmunities, and statusResistance ?? 0 from EnemyDef onto Enemy.projectile.ts: Apply elementMultiplier, statusImmunities, and the res clamp in resolveImpact (both AoE and single-target branches) — or route projectile damage through applyHit so the math lives in one place.frost.ts & the burn early-tick system: If DoTs should also scale with ELEMENT_MATRIX, multiply effDps by elementMultiplier("ice" | "fire", en.element) at tick time; in frost.ts, skip the freeze trigger (or treat as blocked without bumping resistSeq) when en.statusImmunities?.includes("freeze").npcCombatSystem / blockerCombatSystem: Pass npc.element into applyHit.One thing worth checking in movement.ts too: your FrostPlan Step 11 note mentioned a "10% slow floor", whereas applyHit uses Math.max(0, status.factor * (1 - resistance))—double-check that movement.ts actually enforces the minimum walk speed rather than expecting applyHit to clamp factor.

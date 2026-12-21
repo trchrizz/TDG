@@ -311,8 +311,9 @@ export class EntitySyncController {
     this.frostMaterial = makeCrystalMaterial(0x9ad4ff);
     this.frostMaterial.vertexColors = true;
     this.frostMaterial.flatShading = true;
-    // Tier attachments: Lv2 reads as warm polished GOLD, Lv3 as emissive
-    // RADIANT platinum so max-level towers visibly glow.
+    // Tier attachments: Lv2 reads as warm polished GOLD, Lv3 as bright
+    // RADIANT platinum — no emissive, so dark vertex colors (K.ironDk) stay
+    // dark instead of being lifted by the glow.
     this.tierGoldMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
       metalness: 0.85,
@@ -322,12 +323,10 @@ export class EntitySyncController {
     });
     this.tierRadiantMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      metalness: 0.65,
-      roughness: 0.28,
+      metalness: 0.85,
+      roughness: 0.24,
       flatShading: true,
-      envMapIntensity: 1.2,
-      emissive: 0xff5a1f,
-      emissiveIntensity: 0.45,
+      envMapIntensity: 1.45,
     });
     this.towerMetalMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
