@@ -74,12 +74,16 @@ export function towerStats(defId: string, tier: number) {
   let range = def.range;
   let cooldown = def.cooldown;
   let damage = def.payload.damage;
+  // Cumulative damage multiplier tracked alongside damage (FrostPlan v2
+  // Step 3): frostbite DPS scales with it like campfire burn does.
+  let dmgMult = 1;
   for (let i = 0; i < tier; i++) {
     const up = def.upgradeTiers?.[i];
     if (!up) break;
     range *= up.rangeMultiplier;
     cooldown *= up.cooldownMultiplier;
     damage *= up.damageMultiplier;
+    dmgMult *= up.damageMultiplier;
   }
   const payload = def.payload;
   return {
@@ -104,6 +108,15 @@ export function towerStats(defId: string, tier: number) {
             duration: payload.status.duration,
           }
       : undefined,
+    // Frostbite (FrostPlan v2): RAW dps scaled by the cumulative
+    // damageMultiplier (Lv1 1.2 / Lv2 1.44 / Lv3 2.016 for frost), mirroring
+    // how campfire burn scales. Duration stays fixed.
+    frostbite: payload.frostbite
+      ? {
+          damagePerSecond: payload.frostbite.damagePerSecond * dmgMult,
+          duration: payload.frostbite.duration,
+        }
+      : undefined,
   };
 }
 
@@ -115,6 +128,8 @@ export interface SimComponents {
   Health: ComponentDef;
   Enemy: ComponentDef;
   Status: ComponentDef;
+  Slow: ComponentDef;
+  Freeze: ComponentDef;
   Tower: ComponentDef;
   Projectile: ComponentDef;
   Movable: ComponentDef;
@@ -137,6 +152,12 @@ export function defineComponents(world: ECSWorld): SimComponents {
       reward: number;
       damage: number;
       statusResistance: number;
+      // Freeze-Immunität (FrostPlan v2): wird NUR beim Freeze-Trigger-Wurf
+      // (frost.ts) gegen immuneChance gewürfelt — keine Wellen-Skalierung
+      // (DebugPanel „Fixed“-Tabelle). Fehlte bis Step 10: frost.ts liest das
+      // Feld, aber niemand schrieb es → `next() >= undefined` ist immer
+      // false, d. h. ein Freeze konnte nie landen (nur resist-Branch).
+      immuneChance: number;
       speed: number;
       // An welchen NPC dieser Feind gebunden ist (null = frei). Schreibquellen:
       // blockerCombatSystem (Phase 2, Guard-Registry-Bind) UND aggroEnemyOnNpc
@@ -159,7 +180,9 @@ export function defineComponents(world: ECSWorld): SimComponents {
       hitCrit: number;
     }>("Enemy"),
     Status: world.defineComponent<{
-      kind: "slow" | "burn";
+      // Burn-only since the FrostPlan v2 split (Step 2): slow lives in its own
+      // `Slow` component so burn + slow + freeze coexist (Mechanics §7).
+      kind: "burn";
       factor: number;
       damagePerSecond: number;
       remaining: number;
@@ -167,6 +190,32 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // 0 = frei. Stack-DPS = Basis-DPS × Anzahl unterschiedlicher Quellen.
       sources?: number[];
     }>("Status"),
+    // Split out of Status (FrostPlan v2 Step 2): slow no longer shares a slot
+    // with burn. Resistance is already baked into `factor` at apply time.
+    Slow: world.defineComponent<{
+      // Slow strength (0..1) — remaining > 0 counts as slowed regardless of
+      // factor (a factor-0 slow from res 1.0 still gates frostbite).
+      factor: number;
+      // Seconds left; deleted at <= 0 by the early-tick Slow system.
+      remaining: number;
+    }>("Slow"),
+    // Frostbite / freeze state (FrostPlan v2 Step 3). Countdown timers,
+    // keine absoluten Zeitstempel — GameContext hat keine Sim-Uhr.
+    Freeze: world.defineComponent<{
+      // RAW frostbite dps (statusResistance wird bei jedem Tick angewandt).
+      damagePerSecond: number;
+      // Frostbite-Restzeit in s (Refresh bei jedem Treffer).
+      remaining: number;
+      // Freeze-Fortschritt 0..1; bei >= 1 wird gegen immuneChance gewürfelt.
+      meter: number;
+      // Sekunden bis Auftauen (>= 0 = FROZEN, Harstop).
+      frozenFor: number;
+      // Fenster ohne Meter-Wachstum: nach einem Freeze (Thaw) UND nach
+      // gescheitertem Freeze-Roll (Resist-Lockout) — max()-Semantik.
+      thawFor: number;
+      // Wird bei GESCHEITERTEM Freeze-Roll hochgezählt (Render-Cue).
+      resistSeq: number;
+    }>("Freeze"),
     Tower: world.defineComponent<{
       defId: string;
       tier: number;
@@ -180,6 +229,8 @@ export function defineComponents(world: ECSWorld): SimComponents {
       projectileSpeed: number;
       splashRadius: number;
       status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
+      // Frostbite-DoT (FrostPlan v2), von towerStats gescaled.
+      frostbite?: { damagePerSecond: number; duration: number };
       targeting: "first" | "strongest" | "closest" | "last";
       // Crit-item bonuses stacked onto this tower (rev9; applyCritItem in
       // build.ts). Effective stats: see effectiveCrit().
@@ -202,6 +253,9 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // Türme/Melee nutzen 0.
       sourceId: number;
       status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
+      // Frostbite-DoT (FrostPlan v2): RAW dps + Dauer, von towerStats
+      // gescaled; Türme behalten sourceId = 0 (kein Stacking in v1).
+      frostbite?: { damagePerSecond: number; duration: number };
     }>("Projectile"),
     Movable: world.defineComponent<null>("Movable"),
     Dead: world.defineComponent<null>("Dead"),
@@ -246,7 +300,7 @@ export function defineComponents(world: ECSWorld): SimComponents {
 // Registered per world (were module-level singleton registrations before).
 
 export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
-  const { Position, Velocity, Tower, Health, Status, Dead } = c;
+  const { Position, Velocity, Tower, Health, Status, Slow, Dead } = c;
 
   // Advance every movable entity along its velocity vector.
   world.defineSystem(
@@ -274,18 +328,31 @@ export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
     { with: [Tower] }
   );
 
-  // Tick status effects on enemies.
+  // Tick status effects on enemies (burn-only since the Slow split).
   world.defineSystem(
     (entities, { dt }) => {
       for (const e of entities) {
         const s = e.get(Status);
         s.remaining -= dt;
-        if (s.kind === "burn" && s.damagePerSecond > 0) {
+        if (s.damagePerSecond > 0) {
           e.get(Health).current -= s.damagePerSecond * dt;
         }
         if (s.remaining <= 0) e.delete(Status);
       }
     },
     { with: [Status, Health], without: [Dead] }
+  );
+
+  // Tick the Slow component (FrostPlan v2 Step 2): countdown + delete on
+  // expiry, no damage. Symmetric to the burn tick above.
+  world.defineSystem(
+    (entities, { dt }) => {
+      for (const e of entities) {
+        const s = e.get(Slow);
+        s.remaining -= dt;
+        if (s.remaining <= 0) e.delete(Slow);
+      }
+    },
+    { with: [Slow], without: [Dead] }
   );
 }

@@ -71,6 +71,10 @@ export class EntitySyncController {
   private buildingBaseMats = new Map<string, THREE.MeshStandardMaterial>();
   private waveTime = { value: 0 };
   private frostMaterial!: THREE.MeshPhysicalMaterial;
+  // FROZEN ice-block overlay (FrostPlan v2 Step 8): one glazed-crystal
+  // icosahedron per frozen enemy, scaled to the enemy's body height.
+  private iceBlocks!: InstancedManager;
+  private iceColor = new THREE.Color(0.72, 0.89, 1.0);
   private tierGoldMaterial!: THREE.MeshStandardMaterial;
   private tierRadiantMaterial!: THREE.MeshStandardMaterial;
   // Metal parts (barrels) get a shinier material; "lit" parts are unlit with HDR vertex
@@ -176,6 +180,14 @@ export class EntitySyncController {
   // instead of dropping it — Lv1 burn (2 dps) only accrues 0.6 per 0.3 s
   // window and would otherwise never reach a whole number.
   private burningNow = new Set<number>();
+  // Mirrored frost accumulator (FrostPlan v2 Step 8): frostbite ticks bundle
+  // separately from burn ticks so fire/frost popups never mix colors.
+  private frostDotAcc = new Map<number, { amount: number; since: number }>();
+  private frostbiteNow = new Set<number>();
+  // FROZEN enemies this frame — drives the ice-block instanced overlay.
+  private frozenNow = new Set<number>();
+  // Failed-freeze-roll cue: diffed per enemy like meleeSeq (resistSeq bump).
+  private prevEnemyFreezeResistSeq = new Map<number, number>();
   private prevProjMeta = new Map<number, { x: number; z: number; visual: string; radius: number }>();
   private enemyFlash = new Map<number, number>();
   // NPC bookkeeping: attacking rising-edge (one lunge per swing), hp-drop
@@ -452,6 +464,17 @@ export class EntitySyncController {
     this.blockerDecals.mesh.receiveShadow = false;
     this.blockerDecals.mesh.renderOrder = 2;
 
+    // FROZEN ice blocks (FrostPlan v2 Step 8): fresh crystal material —
+    // this.frostMaterial has vertexColors enabled for tower geometry, which
+    // an icosahedron without color attributes cannot use.
+    this.iceBlocks = new InstancedManager(
+      new THREE.IcosahedronGeometry(1, 0),
+      makeCrystalMaterial(0x9ad4ff),
+      256
+    );
+    this.iceBlocks.mesh.castShadow = false;
+    this.iceBlocks.mesh.receiveShadow = false;
+
     threeScene.add(
       ...this.fleet.meshes,
       ...this.allyFleet.meshes,
@@ -464,6 +487,7 @@ export class EntitySyncController {
       this.frostBolts.mesh,
       this.embers.mesh,
       this.blockerDecals.mesh,
+      this.iceBlocks.mesh,
       ...[...this.towers.values()].map((m) => m.mesh),
       ...[...this.buildings.values()].map((m) => m.mesh)
     );
@@ -484,14 +508,26 @@ export class EntitySyncController {
 
   private enemyColor(e: SnapshotEnemy, _def?: EnemyDef): THREE.Color {
     const color = new THREE.Color(1, 1, 1);
+    // Slow tint reads the dedicated `slow` snapshot field (FrostPlan v2
+    // Step 2 split — `status` is burn-only).
+    if (e.slow) {
+      color.lerp(new THREE.Color(0.45, 0.85, 1.0), Math.min(1, e.slow.factor * 0.8));
+    }
     if (e.status) {
       const s = e.status;
-      if (s.kind === "slow") {
-        color.lerp(new THREE.Color(0.45, 0.85, 1.0), Math.min(1, s.factor * 0.8));
-      } else if (s.kind === "burn") {
+      if (s.kind === "burn") {
         const pulse = 0.5 + 0.5 * Math.sin(this.simTime * 12 + e.id);
         color.lerp(new THREE.Color(1.0, 0.45, 0.15), 0.55 * pulse);
       }
+    }
+    // Freeze-meter tint (FrostPlan v2 Step 8): enemies build toward a
+    // freeze visibly — pale blue-white grows with the meter, full when
+    // FROZEN.
+    if (e.frozen || e.freezeMeter > 0) {
+      color.lerp(
+        new THREE.Color(0.82, 0.93, 1.0),
+        e.frozen ? 0.75 : Math.min(1, e.freezeMeter) * 0.55
+      );
     }
     const flash = this.enemyFlash.get(e.id) ?? 0;
     if (flash > 0) {
@@ -579,6 +615,10 @@ export class EntitySyncController {
     // old numbers would otherwise hover ~0.8 s over the empty map.
     this.dotAcc.clear();
     this.burningNow.clear();
+    this.frostDotAcc.clear();
+    this.frostbiteNow.clear();
+    this.frozenNow.clear();
+    this.prevEnemyFreezeResistSeq.clear();
     this.popups.reset();
     // Campfire fire + heal accumulators: world reset drops every emitter.
     this.npcHealAcc.clear();
@@ -666,6 +706,8 @@ export class EntitySyncController {
     this.fleet.update(dt);
     this.activeEnemyIds.clear();
     this.burningNow.clear();
+    this.frostbiteNow.clear();
+    this.frozenNow.clear();
     // This frame's NPC positions: syncEnemies runs BEFORE syncNpcs, and the
     // melee facing/lunge needs the bound NPC's current spot.
     this.npcSnapById.clear();
@@ -703,6 +745,8 @@ export class EntitySyncController {
           );
           // Hit sparks at the enemy mid-body: only on direct hits (hitSeq
           // change), never on bundled DoT ticks, and budget-capped per frame.
+          // Element-aware tint: since the Status split `status` is burn-only,
+          // frost direct hits carry HitElement.ICE instead.
           if (this.hitBudget < 10) {
             this.hitBudget++;
             this.shotFx.hit(
@@ -710,13 +754,25 @@ export class EntitySyncController {
               this.fleet.hpBarY(e.defId) * 0.55,
               e.z,
               drop / Math.max(1, e.hpMax),
-              e.status?.kind ?? null
+              e.status?.kind ??
+                (e.hitElement === HitElement.ICE ? "frostbite" : null)
             );
           }
-        } else if (e.status?.kind === "burn" && e.status.damagePerSecond > 0) {
-          const acc = this.dotAcc.get(e.id);
-          if (acc) acc.amount += drop;
-          else this.dotAcc.set(e.id, { amount: drop, since: this.simTime });
+        } else {
+          // DoT ticks (hitSeq untouched): bundle per element. An enemy with
+          // BOTH burn and frostbite splits the drop by raw dps ratio, so
+          // fire and frost keep their own colored popups (review fix #8).
+          const burnDps = e.status?.kind === "burn" ? e.status.damagePerSecond : 0;
+          const frostDps = e.frostbiteDamagePerSecond;
+          if (burnDps > 0 && frostDps > 0) {
+            const burnShare = burnDps / (burnDps + frostDps);
+            this.addDotAmount(this.dotAcc, e.id, drop * burnShare);
+            this.addDotAmount(this.frostDotAcc, e.id, drop - drop * burnShare);
+          } else if (frostDps > 0) {
+            this.addDotAmount(this.frostDotAcc, e.id, drop);
+          } else if (burnDps > 0) {
+            this.addDotAmount(this.dotAcc, e.id, drop);
+          }
         }
       }
       this.prevEnemyHitSeq.set(e.id, e.hitSeq);
@@ -730,6 +786,18 @@ export class EntitySyncController {
         defId: e.defId,
       });
       this.prevEnemyHealth.set(e.id, hp);
+
+      // Failed freeze roll (FrostPlan v2 Step 8): the sim bumps resistSeq
+      // and pauses the meter — diff it for a visible ICE spark cue instead
+      // of a silent meter reset.
+      const prevResist = this.prevEnemyFreezeResistSeq.get(e.id) ?? 0;
+      if (e.freezeResistSeq !== prevResist) {
+        this.prevEnemyFreezeResistSeq.set(e.id, e.freezeResistSeq);
+        if (this.hitBudget < 10) {
+          this.hitBudget++;
+          this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, "frostbite");
+        }
+      }
 
       // Melee-vs-NPC (Variant B): the sim bumps meleeSeq on every landed
       // swing — diffing it is an exact per-attacker trigger (several
@@ -779,7 +847,8 @@ export class EntitySyncController {
         this.enemyColor(e, def),
         (this.enemyFlash.get(e.id) ?? 0) / 0.07,
         faceYaw,
-        yOff
+        yOff,
+        e.frozen
       );
 
       // Tiny hp bar floating over the head, billboarded to the camera.
@@ -794,24 +863,45 @@ export class EntitySyncController {
       this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
       this.hpFg.place(e.id, this.tmpVec, this.tmpMat4, this.hpColor(ratio));
 
-      // Frosted shimmer around enemies slowed by the Frost tower.
-      if (e.status?.kind === "slow") {
-        this.particles.frostAura(e.x, e.z, dt);
-      } else if (e.status?.kind === "burn") {
+      // DoT membership is rebuilt every frame, independent of the aura
+      // visuals below — burn + slow + frostbite can all be active at once
+      // (FrostPlan v2 Status split), and flushDotPopups needs the sets to
+      // decide whether to keep a sub-1 residue.
+      const burnActive = e.status?.kind === "burn" && e.status.damagePerSecond > 0;
+      const frostActive = e.frostbiteDamagePerSecond > 0;
+      if (burnActive) this.burningNow.add(e.id);
+      if (frostActive) this.frostbiteNow.add(e.id);
+
+      // Frosted shimmer around slowed enemies (dedicated `slow` field since
+      // the Status split); emit intensity scales with the freeze meter so
+      // the freeze payoff builds visually (FrostPlan v2 Step 8).
+      if (e.slow) {
+        this.particles.frostAura(e.x, e.z, dt, 0.35 + 0.65 * Math.min(1, e.freezeMeter));
+      }
+      if (burnActive) {
         // Burning enemies: flames + smoke on the body, growing with the
         // number of distinct burn sources (stacks, Plan v2 2c).
-        this.burningNow.add(e.id);
         this.fireFx.burning(
           e.id,
           e.x,
           this.fleet.hpBarY(e.defId) * 0.5,
           e.z,
-          e.status.stacks ?? 1,
+          e.status?.stacks ?? 1,
           dt
         );
       }
+
+      // FROZEN: glazed-crystal ice block over the body. The walk cycle
+      // stops automatically (positions stop changing); the block scales
+      // with the enemy's hpBarY so big enemies get big blocks.
+      if (e.frozen) {
+        this.frozenNow.add(e.id);
+        const barY = this.fleet.hpBarY(e.defId);
+        this.iceBlocks.upsert(e.id, { x: e.x, y: barY * 0.5, z: e.z }, this.iceColor, barY * 0.62);
+      }
     }
     this.fleet.syncActive(this.activeEnemyIds);
+    this.iceBlocks.syncActive(this.frozenNow);
 
     // Spawn death burst when an enemy disappears from the active set.
     for (const [id, meta] of this.prevEnemyMeta) {
@@ -833,10 +923,27 @@ export class EntitySyncController {
           }
           this.dotAcc.delete(id);
         }
+        // Mirrored frost residue (FrostPlan v2 Step 8): show the killing
+        // frostbite number in its own color instead of swallowing it.
+        const pendingFrost = this.frostDotAcc.get(id);
+        if (pendingFrost) {
+          const finalFrost = Math.round(pendingFrost.amount);
+          if (finalFrost >= 1) {
+            this.popups.spawn(
+              meta.x,
+              this.fleet.hpBarY(meta.defId) + 0.35,
+              meta.z,
+              finalFrost,
+              DamageType.FROST
+            );
+          }
+          this.frostDotAcc.delete(id);
+        }
         this.prevEnemyMeta.delete(id);
         this.prevEnemyHealth.delete(id);
         this.prevEnemyHitSeq.delete(id);
         this.prevEnemyMeleeSeq.delete(id);
+        this.prevEnemyFreezeResistSeq.delete(id);
         this.enemyLunge.delete(id);
         this.enemyFlash.delete(id);
       }
@@ -872,17 +979,30 @@ export class EntitySyncController {
     }
   }
 
-  // Flush bundled burn damage: whole numbers only (a 0.4 residue would pop
-  // as "0"), remainder stays for the next window. A sub-1 residue is kept
-  // WHILE the enemy is still burning (burningNow) — low-dps burns like the
-  // Lv1 campfire (2 dps = 0.6 per 0.3 s window) would otherwise never reach
-  // a whole number and show nothing at all. The entry is only dropped once
-  // the burn is gone: keeping it past expiry would let a stale `since`
-  // timestamp instantly flush an inflated popup on the next burn episode.
+  // Flush bundled DoT popups — burn AND frost accumulators (details on
+  // flushDotMap below).
   private flushDotPopups() {
-    for (const [id, acc] of this.dotAcc) {
-      if (this.simTime - acc.since < 0.3) continue;
-      const whole = Math.floor(acc.amount);
+    this.flushDotMap(this.dotAcc, this.burningNow, DamageType.FIRE);
+    // FrostPlan v2 Step 8: mirrored frost accumulator — fire and frost
+    // ticks never mix colors (review fix #8).
+    this.flushDotMap(this.frostDotAcc, this.frostbiteNow, DamageType.FROST);
+  }
+
+  // Shared flush for both DoT accumulators: whole numbers only (a 0.4
+  // residue would pop as "0"), remainder stays for the next window. A sub-1
+  // residue is kept WHILE the DoT is still active (`activeNow`) — low-dps
+  // ticks like frostbite (1.2 dps = 0.36 per 0.3 s window) would otherwise
+  // never reach a whole number. The entry is only dropped once the DoT is
+  // gone: keeping it past expiry would let a stale `since` timestamp
+  // instantly flush an inflated popup on the next episode.
+  private flushDotMap(
+    acc: Map<number, { amount: number; since: number }>,
+    activeNow: Set<number>,
+    type: number
+  ) {
+    for (const [id, acc2] of acc) {
+      if (this.simTime - acc2.since < 0.3) continue;
+      const whole = Math.floor(acc2.amount);
       if (whole >= 1) {
         const meta = this.prevEnemyMeta.get(id);
         if (meta) {
@@ -891,19 +1011,30 @@ export class EntitySyncController {
             this.fleet.hpBarY(meta.defId) + 0.35,
             meta.z,
             whole,
-            DamageType.FIRE
+            type
           );
         }
-        acc.amount -= whole;
-        acc.since = this.simTime;
-      } else if (!this.burningNow.has(id)) {
-        // Burn expired: the sub-1 residue is real damage but not worth a
+        acc2.amount -= whole;
+        acc2.since = this.simTime;
+      } else if (!activeNow.has(id)) {
+        // DoT expired: the sub-1 residue is real damage but not worth a
         // popup — drop it (and the stale `since` with it).
-        this.dotAcc.delete(id);
+        acc.delete(id);
       }
-      // Still burning with < 1 accrued: keep the residue — the window check
+      // Still ticking with < 1 accrued: keep the residue — the window check
       // re-runs every frame and the amount grows until it can flush.
     }
+  }
+
+  // Shared DoT accumulator add (burn OR frost map).
+  private addDotAmount(
+    acc: Map<number, { amount: number; since: number }>,
+    id: number,
+    amount: number
+  ) {
+    const cur = acc.get(id);
+    if (cur) cur.amount += amount;
+    else acc.set(id, { amount, since: this.simTime });
   }
 
   private syncProjectiles(snap: SimSnapshot) {

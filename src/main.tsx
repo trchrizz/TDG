@@ -9,7 +9,7 @@ import {
   sellBuilding,
   buildingAt,
 } from "./sim/buildings.ts";
-import { buildingStats, npcStats } from "./sim/world.ts";
+import { buildingStats, npcStats, towerStats } from "./sim/world.ts";
 import { Game } from "./render/game.ts";
 import { TOWER_DEFS, BUILDING_DEFS, CRIT_ITEMS } from "./data/types.ts";
 import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
@@ -274,6 +274,9 @@ async function init() {
     const def = TOWER_DEFS[t.defId];
     const up = def.upgradeTiers?.[t.tier];
     const nextCost = up ? up.cost : null;
+    // FrostPlan v2: frostbite DoT scales with the cumulative damageMultiplier
+    // (like campfire burn) — the next value comes from towerStats(tier+1).
+    const nextFrostbite = up ? towerStats(t.defId, t.tier + 1).frostbite : null;
     const nextRange = up ? t.range * up.rangeMultiplier : null;
     const nextDamage = up ? t.damage * up.damageMultiplier : null;
     let refunded = def.cost;
@@ -299,6 +302,8 @@ async function init() {
       critBoost: eff.boost,
       critCapChance: caps.chance,
       critCapBoost: caps.boost,
+      frostbiteDps: t.frostbite ? t.frostbite.damagePerSecond : null,
+      nextFrostbiteDps: nextFrostbite ? nextFrostbite.damagePerSecond : null,
     });
     if (selectedTile) game.setSelectedTile(selectedTile.col, selectedTile.row, t.range);
   }

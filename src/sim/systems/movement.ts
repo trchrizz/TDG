@@ -5,7 +5,7 @@ import { firstFreeGuard, probeAheadTile } from "../blockers.ts";
 import { mapRoutes, type RouteName } from "../../data/types.ts";
 
 export function registerMovement(world: ECSWorld, c: SimComponents, blockers: BlockerRegistry) {
-  const { Position, Velocity, Enemy, Movable, Status, Dead } = c;
+  const { Position, Velocity, Enemy, Movable, Slow, Freeze, Dead } = c;
 
   world.defineSystem(
     (entities, { dt, ctx }) => {
@@ -17,6 +17,19 @@ export function registerMovement(world: ECSWorld, c: SimComponents, blockers: Bl
         const en = e.get(Enemy);
         const wps = routes[en.route as RouteName] ?? routes.mid;
         const last = wps.length - 1;
+
+        // --- FROZEN (FrostPlan v2 Step 6): Harstop ganz oben — vor dem
+        // engagedNpcId-Branch und dem Blocker-Probe. Gleiche Branch-Form wie
+        // der Engage-Branch: kein Wegschritt, kein Blocker-Probe; ein
+        // bestehender engagedNpcId bleibt erhalten (Meelee setzt nach Thaw
+        // automatisch wieder ein). Der Walk-Cycle stoppt im Render automatisch,
+        // weil sich die Position nicht mehr ändert.
+        const fz = e.has(Freeze) ? e.get(Freeze) : null;
+        if (fz && fz.frozenFor > 0) {
+          vel.dx = 0;
+          vel.dy = 0;
+          continue;
+        }
 
         // --- Blocker-Stop (rev8, 2.4) ---
         // 1) Gebundener Feind: steht und schaut seinen Wächter an.
@@ -62,9 +75,9 @@ export function registerMovement(world: ECSWorld, c: SimComponents, blockers: Bl
         }
 
         let speed = en.speed;
-        if (e.has(Status)) {
-          const s = e.get(Status);
-          if (s.kind === "slow" && s.remaining > 0) {
+        if (e.has(Slow)) {
+          const s = e.get(Slow);
+          if (s.remaining > 0) {
             speed *= Math.max(0.1, 1 - s.factor);
           }
         }

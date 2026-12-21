@@ -219,11 +219,14 @@ export class ShotFX {
 
   // --- Enemy hit sparks ---------------------------------------------------------
   /** `frac` = damage as a fraction of the enemy's max hp; `status` tints the sparks. */
-  hit(x: number, y: number, z: number, frac: number, status: "slow" | "burn" | null) {
+  hit(x: number, y: number, z: number, frac: number, status: "slow" | "burn" | "frostbite" | null) {
     const fx = this.fx;
     const n = Math.max(3, Math.min(9, Math.round(3 + frac * 40)));
-    const c0: Col = status === "slow" ? ICE0 : status === "burn" ? FIRE0 : SPARK0;
-    const c1: Col = status === "slow" ? ICE1 : status === "burn" ? FIRE1 : SPARK1;
+    // "frostbite" (FrostPlan v2): failed-freeze-roll resist cue — same ice
+    // palette as "slow".
+    const icy = status === "slow" || status === "frostbite";
+    const c0: Col = icy ? ICE0 : status === "burn" ? FIRE0 : SPARK0;
+    const c1: Col = icy ? ICE1 : status === "burn" ? FIRE1 : SPARK1;
     fx.emitGlow({ x, y, z, life: 0.07, size: 0.18 + frac * 0.8, size1: 0.3 + frac * 1.2, c0: HOT, c1, fadePow: 1.4 });
     for (let i = 0; i < n; i++) {
       const a = rnd(0, TAU);

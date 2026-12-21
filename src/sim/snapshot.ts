@@ -31,6 +31,8 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
     Movable,
     Dead,
     Status,
+    Slow,
+    Freeze,
     Health,
     Velocity,
     Building,
@@ -42,6 +44,8 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
     const pos = e.get(Position);
     const health = e.get(Health);
     const status = e.has(Status) ? e.get(Status) : null;
+    const slow = e.has(Slow) ? e.get(Slow) : null;
+    const fz = e.has(Freeze) ? e.get(Freeze) : null;
     enemies.push({
       id: e.id,
       defId: e.get(Enemy).defId,
@@ -55,13 +59,19 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
             factor: status.factor,
             damagePerSecond: status.damagePerSecond,
             // Burn-Stacks = Anzahl unterschiedlicher Quellen (Plan v2 2c);
-            // slow / kein Status: 1.
-            stacks:
-              status.kind === "burn" && status.sources
-                ? Math.max(1, status.sources.filter((s: number) => s !== 0).length)
-                : 1,
+            // kein Status: 1.
+            stacks: status.sources
+              ? Math.max(1, status.sources.filter((s: number) => s !== 0).length)
+              : 1,
           }
         : null,
+      // Slow seit dem Status-Split ein eigenes Slot (FrostPlan v2 Step 2).
+      slow: slow ? { factor: slow.factor, remaining: slow.remaining } : null,
+      // FrostPlan v2 (Step 7): Freeze-Sicht für den Render-Layer.
+      frozen: fz != null && fz.frozenFor > 0,
+      freezeMeter: fz ? fz.meter : 0,
+      frostbiteDamagePerSecond: fz ? fz.damagePerSecond : 0,
+      freezeResistSeq: fz ? fz.resistSeq : 0,
         hitSeq: e.get(Enemy)!.hitSeq,
         hitElement: e.get(Enemy)!.hitElement,
         hitCrit: e.get(Enemy)!.hitCrit,

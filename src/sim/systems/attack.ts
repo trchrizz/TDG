@@ -61,6 +61,39 @@ export function applyBurnStatus(
 }
 
 /**
+ * Frostbite-DoT application (FrostPlan v2 Step 5, geteilt von attack.ts +
+ * projectile.ts). Refresh-Semantik wie Burn: dps = max(cur, new),
+ * remaining = max(cur, duration). Die "only to those which get slowed"-
+ * Regel (todo-Seed): der Slow muss AKTIV sein (remaining > 0, unabhängig
+ * vom Factor — ein Factor-0-Slow aus res 1.0 zählt weiterhin). Therefore
+ * slow must land BEFORE this call (Call-Order-Falle aus dem Review).
+ */
+export function applyFrostbite(
+  c: SimComponents,
+  target: any,
+  damagePerSecond: number,
+  duration: number
+) {
+  const { Freeze, Slow, Health, Dead } = c;
+  if (!target || target.has(Dead) || !target.has(Health)) return;
+  if (!target.has(Slow) || target.get(Slow).remaining <= 0) return;
+  if (target.has(Freeze)) {
+    const cur = target.get(Freeze);
+    cur.damagePerSecond = Math.max(cur.damagePerSecond, damagePerSecond);
+    cur.remaining = Math.max(cur.remaining, duration);
+    return;
+  }
+  target.add(Freeze, {
+    damagePerSecond,
+    remaining: duration,
+    meter: 0,
+    frozenFor: 0,
+    thawFor: 0,
+    resistSeq: 0,
+  });
+}
+
+/**
  * Gemeinsame Treffer-Hilfe (rev8): Health abziehen + optional Status.
  * Exportiert, damit npcCombatSystem/blockerCombatSystem dieselbe Logik
  * nutzen statt sie zu duplizieren.
@@ -78,9 +111,12 @@ export function applyHit(
   status: any,
   crit: boolean,
   ctx?: GameContext,
-  sourceId = 0
+  sourceId = 0,
+  // Frostbite-DoT (FrostPlan v2): optionales Sibling-Payload; wird NACH dem
+  // Slow applied (applyFrostbite verlangt einen aktiven Slow).
+  frostbite?: { damagePerSecond: number; duration: number }
 ) {
-  const { Health, Enemy, Status, Dead, Position } = c;
+  const { Health, Enemy, Slow, Dead, Position } = c;
   if (!target || !target.has(Health) || target.has(Dead)) return;
   const hp = target.get(Health);
   const wasAlive = hp.current > 0;
@@ -114,21 +150,24 @@ export function applyHit(
   const resistance = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
   const factor = Math.max(0, status.factor * (1 - resistance));
 
-  if (target.has(Status)) {
-    const cur = target.get(Status);
-    if (cur.remaining > 0 && cur.kind === status.kind) {
+  // Slow lives in its own component (FrostPlan v2 Step 2) — no longer shares
+  // the burn slot, so campfire burn + frost slow coexist.
+  if (target.has(Slow)) {
+    const cur = target.get(Slow);
+    if (cur.remaining > 0) {
       cur.factor = Math.max(cur.factor, factor);
       cur.remaining = Math.max(cur.remaining, status.duration);
       return;
     }
   }
 
-  target.add(Status, {
-    kind: status.kind,
+  target.add(Slow, {
     factor,
-    damagePerSecond: 0,
     remaining: status.duration,
   });
+
+  // Slow landed first (Call-Order) — now the frostbite gate can pass.
+  if (frostbite) applyFrostbite(c, target, frostbite.damagePerSecond, frostbite.duration);
 }
 
 // --- Retaliation-Aggro (todo.md: "outpost members need to get damage") -----
@@ -204,7 +243,7 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           // Instant hit — crit rolled per shot (deterministic via ctx.rng).
           const crit = effectiveCrit(t.defId, t.critBonusChance, t.critBonusBoost);
           const isCrit = crit.chance > 0 && ctx.rng.next() < crit.chance;
-          applyHit(c, target, isCrit ? t.damage * crit.boost : t.damage, t.status, isCrit, ctx);
+          applyHit(c, target, isCrit ? t.damage * crit.boost : t.damage, t.status, isCrit, ctx, 0, t.frostbite);
           t.cooldownTimer = t.cooldown;
           continue;
         }
@@ -238,6 +277,9 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           // sourceId > 0 (Plan v2 2c), hier immer 0.
           sourceId: 0,
           status: t.status,
+          // Frostbite-DoT (FrostPlan v2) — v1: einzelne Quelle (sourceId 0),
+          // kein per-source Stacking.
+          frostbite: t.frostbite,
         });
         p.add(Movable, null);
         t.cooldownTimer = t.cooldown;

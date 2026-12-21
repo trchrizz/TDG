@@ -89,6 +89,8 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       reward,
       damage: def.damage,
       statusResistance: enemyWaveStatusRes(def.statusResistance ?? 0, w),
+      // Static freeze immunity (FrostPlan v2) — no wave scaling.
+      immuneChance: def.immuneChance,
       // speedMult already includes the global -50% walk-speed debuff.
       speed: def.speed * speedMult,
       // Blocker-Bind-State: leerer Bind, Melee-Tick bereit (s. blockers.ts /

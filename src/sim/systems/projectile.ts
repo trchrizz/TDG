@@ -3,10 +3,10 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
-import { elementOfStatus, applyBurnStatus, aggroEnemyOnNpc } from "./attack.ts";
+import { elementOfStatus, applyBurnStatus, applyFrostbite, aggroEnemyOnNpc } from "./attack.ts";
 
 export function registerProjectile(world: ECSWorld, c: SimComponents) {
-  const { Position, Velocity, Projectile, Enemy, Health, Status, Movable, Dead, Npc } = c;
+  const { Position, Velocity, Projectile, Enemy, Health, Slow, Movable, Dead, Npc } = c;
 
   // Killing-blow log (rev9b): direct hits that drop HP to <= 0 push a death
   // event — the entity despawns inside the same step, so the render layer
@@ -84,6 +84,11 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
           markHit(e, proj.status, proj.crit);
           if (wasAlive && hp.current <= 0) recordDeath(ctx, e, proj.damage, proj.status, proj.crit);
           applyStatus(e, proj.status, proj.sourceId ?? 0);
+          // Frostbite (FrostPlan v2): NACH applyStatus — der Slow muss
+          // zuerst landen (applyFrostbite verlangt einen aktiven Slow).
+          if (proj.frostbite) {
+            applyFrostbite(c, e, proj.frostbite.damagePerSecond, proj.frostbite.duration);
+          }
           // Retaliation-Aggro (NPC-Quelle): der überlebende Feind bindet an
           // den Werfer, wenn er in Nahkampf-Reichweite ist.
           aggroFromSource(proj, e);
@@ -98,6 +103,10 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
         markHit(target, proj.status, proj.crit);
         if (wasAlive && hp.current <= 0) recordDeath(ctx, target, proj.damage, proj.status, proj.crit);
         applyStatus(target, proj.status, proj.sourceId ?? 0);
+        // Frostbite (FrostPlan v2): NACH applyStatus (Call-Order: Slow zuerst).
+        if (proj.frostbite) {
+          applyFrostbite(c, target, proj.frostbite.damagePerSecond, proj.frostbite.duration);
+        }
         // Retaliation-Aggro (NPC-Quelle): Ember-Treffer bindet den überlebenden
         // Feind an den Werfer (aggroFromSource prüft sourceId/Reichweite/Leben).
         aggroFromSource(proj, target);
@@ -140,19 +149,19 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
     const resistance = e.has(Enemy) ? e.get(Enemy).statusResistance : 0;
     const factor = Math.max(0, status.factor * (1 - resistance));
 
-    if (e.has(Status)) {
-      const cur = e.get(Status);
-      if (cur.remaining > 0 && cur.kind === status.kind) {
+    // Slow lives in its own component (FrostPlan v2 Step 2) — burn and slow
+    // no longer clobber each other.
+    if (e.has(Slow)) {
+      const cur = e.get(Slow);
+      if (cur.remaining > 0) {
         cur.factor = Math.max(cur.factor, factor);
         cur.remaining = Math.max(cur.remaining, status.duration);
         return;
       }
     }
 
-    e.add(Status, {
-      kind: status.kind,
+    e.add(Slow, {
       factor,
-      damagePerSecond: 0,
       remaining: status.duration,
     });
   }

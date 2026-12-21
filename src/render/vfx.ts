@@ -691,9 +691,11 @@ export class FX {
     this.ring(x, 0.1, z, R * 0.45, 0.2, 0.8, 0.97, 1);
   }
 
-  /** Continuous icy shimmer around enemies affected by Frost slow. */
-  frostAura(x: number, z: number, dt: number) {
-    if (Math.random() < dt * 7) {
+  /** Continuous icy shimmer around enemies affected by Frost slow.
+   *  `intensity` (FrostPlan v2 Step 8) scales the emit rates with the
+   *  freeze meter — default 1 keeps the old on/off look for other callers. */
+  frostAura(x: number, z: number, dt: number, intensity = 1) {
+    if (Math.random() < dt * 7 * intensity) {
       const a = rnd(0, TAU), d = rnd(0.08, 0.36);
       this.glow.emit({
         x: x + Math.cos(a) * d, y: rnd(0.12, 0.55), z: z + Math.sin(a) * d,
@@ -702,7 +704,7 @@ export class FX {
         c0: ICE0, c1: ICE1, gain: 0.85, fadeIn: 0.06, fadePow: 1.2,
       });
     }
-    if (Math.random() < dt * 2.2) {
+    if (Math.random() < dt * 2.2 * intensity) {
       this.frost.emit({
         x, y: 0.06, z, life: 0.55, size: 0.42, size1: 0.56,
         c0: ICE0, c1: ICE1, rot: rnd(0, TAU), spin: 0.4, gain: 0.55, fadeIn: 0.05, fadePow: 1.3,

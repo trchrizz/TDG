@@ -19,6 +19,9 @@ export interface Payload {
   speed?: number;
   // Status effect applied on hit (optional).
   status?: StatusEffect;
+  // Frostbite DoT (frost tower, FrostPlan v2) — optional sibling of `status`.
+  // damagePerSecond is RAW (status resistance is applied at tick time).
+  frostbite?: { damagePerSecond: number; duration: number };
 }
 
 export type StatusEffect =
@@ -406,6 +409,9 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
       damage: 3,
       speed: 28,
       status: { type: "slow", factor: 0.5, duration: 1.5 },
+      // Frostbite DoT (FrostPlan v2) — scales with the tower's cumulative
+      // damageMultiplier (Lv1 1.2 / Lv2 1.44 / Lv3 2.016), like campfire burn.
+      frostbite: { damagePerSecond: 1.2, duration: 2.5 },
     },
     critChance: 0.03,
     critBoost: 1.1,
@@ -769,6 +775,26 @@ export const HitElement = Object.freeze({
   ICE: 2,
 });
 
+// Frost rules (FrostPlan v2) — single source of truth for the freeze meter,
+// FROZEN duration, thaw window and resist lockout. Consumed by
+// sim/systems/frost.ts; render only reads the resulting snapshot fields.
+export const FROST_RULES = Object.freeze({
+  // Freeze-meter growth per second while frostbite ticks on a slowed enemy
+  // (before the capped resistance factor): 0.28/s ≈ 3.6 s to first roll.
+  meterPerSecond: 0.28,
+  // Meter-rate resistance penalty caps at 50 % (DPS keeps full resistance),
+  // so late bosses stay rare-freezable instead of near-unfreezable.
+  meterResistCap: 0.5,
+  // Hard-stop duration of a landed freeze (fixed — statuses don't scale with
+  // tier, project convention).
+  frozenDuration: 1.2,
+  // Window after a freeze during which the meter does not grow (no perma-
+  // lock loops with stacked frost towers).
+  thawDuration: 4.0,
+  // Meter pause after a FAILED freeze roll (feedback + no instant re-roll).
+  resistLockout: 1.5,
+});
+
 export interface SnapshotEnemy {
   id: number;
   defId: string;
@@ -783,6 +809,20 @@ export interface SnapshotEnemy {
     damagePerSecond: number;
     stacks: number;
   } | null;
+  // Slow-Aura (FrostPlan v2 Step 2): eigenes Feld seit dem Status-Split —
+  // `status` ist burn-only, slow + burn koexistieren jetzt.
+  slow: { factor: number; remaining: number } | null;
+  // --- FrostPlan v2 (Step 7) ---
+  // FROZEN = Harstop (frozenFor > 0).
+  frozen: boolean;
+  // Freeze-Meter 0..1 (Tint-Intensität / optionale Pip-UI).
+  freezeMeter: number;
+  // RAW frostbite dps; > 0 = Frostbite aktiv. Nur Aura/Bundling-On/Off-
+  // Signal — Popup-Beträge kommen aus der HP-Delta, sind also resistent-
+  // sicher (Resistenz-Cap 0.85).
+  frostbiteDamagePerSecond: number;
+  // Wird bei GESCHEITERTEM Freeze-Roll hochgezählt (Render-Cue: ICE-Spark).
+  freezeResistSeq: number;
   // Direct-hit attribution (see HitElement above): bumped per direct hit.
   hitSeq: number;
   hitElement: number;

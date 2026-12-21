@@ -466,7 +466,8 @@ class EnemyBatch {
     tint: THREE.Color,
     hit: number,
     faceYaw: number | null = null,
-    yOff = 0
+    yOff = 0,
+    frozen = false
   ): boolean {
     let slot = this.indexById.get(id);
     if (slot === undefined) {
@@ -519,7 +520,12 @@ class EnemyBatch {
     }
     const r = this.recipe;
     const sp = this.speed[slot];
-    (this.phaseAttr.array as Float32Array)[slot] += dist * r.stride + dt * r.idle * (0.4 + 0.6 * Math.min(1, sp));
+    // Frozen (FrostPlan Step 0 watch item): hard stop — pause the whole phase
+    // (stride + idle bob/breathing + glow wobble) so the enemy reads as a
+    // statue under the ice block instead of breathing in place.
+    if (!frozen) {
+      (this.phaseAttr.array as Float32Array)[slot] += dist * r.stride + dt * r.idle * (0.4 + 0.6 * Math.min(1, sp));
+    }
     this.phaseAttr.needsUpdate = true;
 
     // Matrix: yaw rotation * hit squash, translated. Column-major.
@@ -629,6 +635,8 @@ export class EnemyFleet {
    * @param hit  0..1 hit-squash amount.
    * @param faceYaw optional override heading (melee: face the bound NPC).
    * @param yOff vertical offset (melee lunge hop).
+   * @param frozen hard-stop (Freeze component): pauses the walk cycle and idle
+   *               bob/breathing so a frozen enemy holds its pose.
    */
   upsert(
     id: number,
@@ -638,11 +646,12 @@ export class EnemyFleet {
     tint: THREE.Color,
     hit = 0,
     faceYaw: number | null = null,
-    yOff = 0
+    yOff = 0,
+    frozen = false
   ) {
     const b = this.batches.get(def.id);
     if (!b) return;
-    if (b.upsert(id, x, z, this.dt, def.speed, tint, hit, faceYaw, yOff))
+    if (b.upsert(id, x, z, this.dt, def.speed, tint, hit, faceYaw, yOff, frozen))
       this.idToBatch.set(id, b);
   }
 

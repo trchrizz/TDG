@@ -61,7 +61,7 @@ Upgrade curve: range ×1.20 → ×1.25 · cooldown ×0.92 → ×0.90 · damage �
 Upgrade curve: range ×1.10 → ×1.15 · cooldown ×0.90 → ×0.88 · damage ×1.30 → ×1.60
 
 ### 1.4 Frost (`frost`)
-- Cost **70** · Targeting: `closest` · Payload: projectile, speed 28, **slow: ×0.5 speed for 1.5s (fixed)**
+- Cost **70** · Targeting: `closest` · Payload: projectile, speed 28, **slow: ×0.5 speed for 1.5s (fixed)**, **Frostbite DoT: 1.2 frost dps for 2.5s** (refreshed on hit; scales with tier `damageMultiplier`: 1.2 / 1.44 / 2.016)
 - Base: range 2.2 · cooldown 1.0s · damage 3
 
 | Level | Upgrade cost | Range | Cooldown | Damage | DPS | Total invested |
@@ -71,8 +71,26 @@ Upgrade curve: range ×1.10 → ×1.15 · cooldown ×0.90 → ×0.88 · damage �
 | Lv3 | 180 | 2.78 | 0.68s | 5.04 | 7.41 | 340 |
 
 Upgrade curve: range ×1.10 → ×1.15 · cooldown ×0.85 → ×0.80 · damage ×1.20 → ×1.40
-Note: slow strength is mitigated by enemy `statusResistance` (effective slow =
-`factor × (1 − resistance)`); burn is not affected by resistance.
+DPS column is direct damage only; with Frostbite at ~100 % uptime on a single
+target, sustained output is ≈ 4.2 / 5.7 / 9.4 (Lv1–3). Frost stays the
+*control* tower — the freeze is the payoff, not the damage.
+
+**Freeze (Frostbite DoT + Freeze rework, FrostPlan v2):** while Frostbite
+ticks on a *slowed* enemy, a freeze meter fills at 0.28/s (≈ 3.6 s to the
+first roll at res 0). At 100 % a roll against the enemy's `immuneChance`
+(freeze trigger only, v1) lands a **FROZEN** hard stop for 1.2 s (fixed —
+statuses don't scale with tier), followed by a 4 s thaw window that pauses
+meter growth (no perma-lock). A failed roll resets the meter and applies a
+1.5 s resist lockout (same pause) + a visible ICE spark cue. The meter
+pauses while the slow lapses and hard-resets when Frostbite expires.
+
+Note: slow strength is mitigated by enemy `statusResistance` — slow amount =
+`factor × (1 − resistance)`, then speed ×= `max(0.1, 1 − amount)` (10 %
+floor; Tank res 0.5 → 0.75× speed). Frostbite dps is mitigated at tick time
+by the full `statusResistance`; the meter-rate penalty is **capped at 50 %**
+(`FROST_RULES.meterResistCap`) so late bosses stay rare-freezable. Burn is
+not affected by resistance. Burn + slow + frostbite coexist (separate
+`Status` / `Slow` / `Freeze` slots).
 
 ### 1.5 Crit items (rev9)
 | Item | Effect | Cap |
@@ -96,7 +114,7 @@ Note: slow strength is mitigated by enemy `statusResistance` (effective slow =
 | Crit chance / boost | 5% / ×2.0 | 10% / ×2.0 | 0 / ×2.0 | 25% / ×2.5 |
 | Route odds short/mid/long | 25/50/25 | 5/10/85 | 5/70/25 | 3/91/6 |
 | Melee dmg / cooldown (vs blocker NPC) | 6 / 1.0s | 4 / 1.0s | 12 / 1.0s | 25 / 1.0s |
-| Immunity chance (slow/burn) | 0 | 25% | 50% | 75% |
+| Immunity chance (freeze trigger only) | 0 | 25% | 50% | 75% |
 | Gold-multi chance | 5% | 10% | 15% | 100% |
 | Elite chance | 3% | 5% | 10% | 50% |
 | Item drop: shield / dmg / atkspd / gold | 0 / 2% / 2% / 3% | 2% / 5% / 5% / 8% | 10% / 10% / 5% / 15% | 50% / 50% / 25% / 100% |

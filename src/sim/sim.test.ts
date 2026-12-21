@@ -7,11 +7,12 @@ import assert from "node:assert";
 import { createSim } from "./sim.ts";
 import { createRng } from "./rng.ts";
 import { buildContext, startWave } from "./context.ts";
-import { placeTower, applyCritItem, addCritItems, critCapRemaining } from "./build.ts";
+import { placeTower, applyCritItem, addCritItems, critCapRemaining, upgradeTower, sellTower } from "./build.ts";
 import { placeBuilding, upgradeBuilding, sellBuilding, buildingAt } from "./buildings.ts";
-import { buildingStats, npcStats, effectiveCrit } from "./world.ts";
+import { buildingStats, npcStats, effectiveCrit, towerStats } from "./world.ts";
+import { applyFrostbite, applyBurnStatus } from "./systems/attack.ts";
 import { buildSnapshot } from "./snapshot.ts";
-import { ENEMY_DEFS, CAMPFIRE_LAYOUT, type RouteName } from "../data/types.ts";
+import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, type RouteName } from "../data/types.ts";
 
 const DT = 1 / 60;
 // Fixed seed for all test contexts: the seed-driven flora scatter must not
@@ -176,6 +177,9 @@ function spawnTestEnemy(
     // From the def (tank carries 0.5) — a hardcoded 0 would silently mask
     // statusResistance scaling in tests (see Frost-baseline, FrostPlan.md).
     statusResistance: def.statusResistance ?? 0,
+    // From the def (runner 0.25 / tank 0.5 / boss 0.75) — frost.ts rolls
+    // against it on the freeze trigger (FrostPlan v2, Step 10 test 6).
+    immuneChance: def.immuneChance,
     speed: speedOverride ?? def.speed * 0.5,
     engagedNpcId: null,
     meleeTimer: 0,
@@ -1018,11 +1022,12 @@ function assertFrostSlow(defId: string, expectedFactor: number) {
   let hitFrame = -1;
   for (let f = 0; f < 300; f++) {
     sim.world.step(DT, ctx);
-    if (e.has(sim.comps.Status)) { hitFrame = f; break; }
+    if (e.has(sim.comps.Slow)) { hitFrame = f; break; }
   }
   assert.ok(hitFrame >= 0, `${defId}: frost tower must land a hit within 300 frames`);
-  const st = e.get(sim.comps.Status);
-  assert.equal(st.kind, "slow", "frost payload applies slow — its only pre-rework effect");
+  // Seit dem Status-Split (FrostPlan v2 Step 2) lebt der Slow im eigenen
+  // `Slow`-Component — kein `kind`-Feld mehr, burn und slow koexistieren.
+  const st = e.get(sim.comps.Slow);
   // Detektion im selben Frame wie der Treffer → keine Decay-Drift; 1.5 s.
   assert.ok(
     st.remaining > 1.5 - 5 * DT && st.remaining <= 1.5 + 1e-9,
@@ -1057,4 +1062,302 @@ test("frost baseline (pre-rework): slow ×0.5 / 1.5 s; tank's 0.5 resistance hal
   // 0.75) und der Test würde fehlschlagen — die Baseline pinnt die Richtung,
   // bevor FrostPlan.md den Slow in einen eigenen Component aufspaltet.
   assertFrostSlow("tank", 0.25);
+});
+
+// --- FrostPlan v2: Frostbite-DoT, Freeze-Meter, Freeze (Step 10) -------------
+// Spiegelt die Campfire-Burn-Tests: End-to-End durch den echten Turm, wo es
+// auf die Pipeline ankommt (Anwendung, Koexistenz), direkte Component-
+// Manipulation wo der Plan exakte Meter-/Timer-Semantik pinnt.
+
+/** Legt manuell Slow + Frostbite auf einen Enemy (umgeht die Turm-Pipeline).
+ *  applyFrostbite verlangt einen aktiven Slow — daher erst Slow, dann DoT. */
+function frostSetup(sim: ReturnType<typeof createSim>, e: any, dps = 1.2, duration = 30, slowRemaining = 30) {
+  e.add(sim.comps.Slow, { factor: 0.5, remaining: slowRemaining });
+  applyFrostbite(sim.comps, e, dps, duration);
+  return e.get(sim.comps.Freeze);
+}
+
+test("frost: hit applies Slow AND Freeze (Lv1 frostbite = 1.2 dps × 2.5 s)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  assert.equal(placeTower(sim, ctx, 7, 5, "frost").ok, true, "frost tower placement");
+  // Wie assertFrostSlow: beim Spawn in Reichweite, Ostlauf entlang row 6.
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e.get(sim.comps.Position).x = 6.0;
+  e.get(sim.comps.Position).y = 6.5;
+  e.get(sim.comps.Enemy).waypointIndex = 2;
+
+  let hitFrame = -1;
+  for (let f = 0; f < 300; f++) {
+    sim.world.step(DT, ctx);
+    if (e.has(sim.comps.Freeze)) { hitFrame = f; break; }
+  }
+  assert.ok(hitFrame >= 0, "frost tower must land a hit within 300 frames");
+  // Seit dem Step-2-Split lebt der Slow im eigenen Component — landet
+  // denselben Frame wie Freeze (Projectile applied erst Slow, dann Frostbite).
+  assert.ok(e.has(sim.comps.Slow), "slow applied in its own component");
+  const fz = e.get(sim.comps.Freeze);
+  assert.equal(fz.damagePerSecond, 1.2, "Lv1 frostbite = 1.2 × damageMultiplier 1.0");
+  assert.ok(
+    fz.remaining > 2.5 - 5 * DT && fz.remaining <= 2.5 + 1e-9,
+    `frostbite duration ~2.5 s (got ${fz.remaining})`
+  );
+  // Der Frost-System tickt IM selben Frame wie der Treffer (nach Projectile)
+  // → der Meter hat schon einen Tick Wachstum (0.28 × DT ≈ 0.0047).
+  assert.ok(fz.meter >= 0 && fz.meter < 0.02, `meter starts near 0 (got ${fz.meter})`);
+  assert.ok(e.get(sim.comps.Health).current < 100000, "direct damage landed");
+});
+
+test("frost: frostbite ticks damage without bumping hitSeq", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const res = placeTower(sim, ctx, 7, 5, "frost");
+  assert.equal(res.ok, true);
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e.get(sim.comps.Position).x = 6.0;
+  e.get(sim.comps.Position).y = 6.5;
+  e.get(sim.comps.Enemy).waypointIndex = 2;
+  for (let f = 0; f < 300; f++) {
+    sim.world.step(DT, ctx);
+    if (e.has(sim.comps.Freeze)) break;
+  }
+  assert.ok(e.has(sim.comps.Freeze), "frostbite active");
+  // Turm verkaufen → keine weiteren Direkttreffer, nur noch DoT-Ticks.
+  assert.equal(sellTower(sim, ctx, res.entity!).ok, true, "sell after first hit");
+
+  const hitSeqBefore = e.get(sim.comps.Enemy).hitSeq;
+  const hpBefore = e.get(sim.comps.Health).current;
+  step(sim, ctx, 60); // 1 s reiner Frostbite (Grunt res 0)
+  const drop = hpBefore - e.get(sim.comps.Health).current;
+  assert.ok(drop > 1.0 && drop < 1.4, `frostbite ≈ 1.2 hp in 1 s (got ${drop.toFixed(3)})`);
+  assert.equal(e.get(sim.comps.Enemy).hitSeq, hitSeqBefore, "DoT ticks must not bump hitSeq");
+});
+
+test("frost: meter grows only while slowed; freeze triggers at meter >= 1 (immuneChance 0)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000); // immuneChance 0
+  const fz = frostSetup(sim, e, 1.2, 30, 30);
+
+  // 1 s Wachstum: 0.28/s (Grunt res 0 → Meter-Faktor 1.0).
+  step(sim, ctx, 60);
+  assert.ok(Math.abs(fz.meter - 0.28) < 0.01, `meter ≈ 0.28 after 1 s (got ${fz.meter.toFixed(3)})`);
+
+  // Slow weg → Meter PAUSET (hält), kein Decay.
+  e.delete(sim.comps.Slow);
+  const held = fz.meter;
+  step(sim, ctx, 60);
+  assert.equal(fz.meter, held, "meter holds while slow inactive");
+
+  // Slow wieder drauf → Wachstum läuft weiter.
+  e.add(sim.comps.Slow, { factor: 0.5, remaining: 30 });
+  step(sim, ctx, 60);
+  assert.ok(fz.meter > held + 0.2, "meter grows again once slowed");
+
+  // Bis zum Trigger füllen → Freeze landet deterministisch (immuneChance 0).
+  fz.meter = 0.999;
+  step(sim, ctx, 2);
+  assert.ok(fz.frozenFor > 0, `freeze must trigger at meter >= 1 (frozenFor=${fz.frozenFor})`);
+  assert.equal(fz.meter, 0, "meter hard-resets at the trigger");
+});
+
+test("frost: frozen enemy hard-stops; thaw window blocks meter growth", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e.get(sim.comps.Position).x = 6.0;
+  e.get(sim.comps.Position).y = 6.5;
+  e.get(sim.comps.Enemy).waypointIndex = 2;
+  const fz = frostSetup(sim, e, 1.2, 30, 30);
+
+  // Freeze natürlich triggern (Meter füllen, immuneChance 0).
+  fz.meter = 0.999;
+  step(sim, ctx, 2);
+  assert.ok(fz.frozenFor > 0, "freeze triggered");
+
+  // Harstop: movement läuft VOR frost in der System-Reihenfolge, über die
+  // vollen 1.2 s Freeze muss die Position bit-identisch bleiben. 70 Frames
+  // (1.167 s < 1.2 s) lassen Float-Epsilon-Spielraum unterhalb der Grenze.
+  const x0 = e.get(sim.comps.Position).x;
+  const y0 = e.get(sim.comps.Position).y;
+  for (let f = 0; f < 70; f++) {
+    sim.world.step(DT, ctx);
+    assert.equal(e.get(sim.comps.Position).x, x0, `frozen enemy must not move (frame ${f})`);
+    assert.equal(e.get(sim.comps.Position).y, y0, `frozen enemy must not move (frame ${f})`);
+  }
+  // Zwei weitere Frames: frozenFor klemmt auf exakt 0, thawFor startet.
+  step(sim, ctx, 2);
+  assert.equal(fz.frozenFor, 0, "frozenFor expired");
+  assert.ok(fz.thawFor > 0, "thaw window started when frozenFor hit 0");
+
+  // thawFor (4.0 s) blockiert das Meter-Wachstum — 200 Frames ≈ 3.33 s
+  // bleiben klar darin.
+  const meterAtUnfreeze = fz.meter;
+  step(sim, ctx, 200);
+  assert.ok(fz.thawFor > 0, "still thawing");
+  assert.equal(fz.meter, meterAtUnfreeze, "meter blocked during thaw");
+
+  // Thaw läuft ab → Meter darf wieder wachsen.
+  step(sim, ctx, 60);
+  assert.equal(fz.thawFor, 0, "thaw window expired");
+  assert.ok(fz.meter > meterAtUnfreeze, "meter grows again after thaw");
+});
+
+test("frost: tank's 0.5 resistance halves frostbite dps and meter rate", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "tank", "mid", 100000);
+  assert.equal(e.get(sim.comps.Enemy).statusResistance, 0.5, "tank carries 0.5 res from def");
+  const fz = frostSetup(sim, e, 1.2, 30, 30);
+  const hp0 = e.get(sim.comps.Health).current;
+  step(sim, ctx, 60);
+  const drop = hp0 - e.get(sim.comps.Health).current;
+  // RAW 1.2 dps × (1 − 0.5) = 0.6 hp in 1 s.
+  assert.ok(Math.abs(drop - 0.6) < 0.02, `frostbite dps halved: 0.6 hp in 1 s (got ${drop.toFixed(3)})`);
+  // Meter-Penalty ebenfalls halbiert — hier deckt sich res mit dem Cap 0.5.
+  assert.ok(Math.abs(fz.meter - 0.14) < 0.01, `meter rate halved: 0.14 after 1 s (got ${fz.meter.toFixed(3)})`);
+});
+
+test("frost: failed immuneChance roll → resist lockout + resistSeq, no freeze", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "boss", "mid", 100000);
+  assert.equal(e.get(sim.comps.Enemy).immuneChance, 0.75, "boss immuneChance from def");
+  const fz = frostSetup(sim, e, 1.2, 30, 30);
+  // Deterministischer Wurf: Run-rng stubben, damit next() = 0.5 < 0.75 → FAIL.
+  const realRng = ctx.rng;
+  ctx.rng = { next: () => 0.5 } as any;
+  fz.meter = 0.999;
+  step(sim, ctx, 2);
+  ctx.rng = realRng;
+  assert.equal(fz.frozenFor, 0, "boss must NOT freeze on a failed roll");
+  assert.equal(fz.resistSeq, 1, "resist cue bumped exactly once");
+  assert.equal(fz.meter, 0, "meter reset on the failed roll");
+  assert.ok(
+    fz.thawFor > 0 && fz.thawFor <= FROST_RULES.resistLockout,
+    `resist lockout ~${FROST_RULES.resistLockout} s (got ${fz.thawFor.toFixed(3)})`
+  );
+  // Lockout blockiert das Meter-Wachstum (gleiche Semantik wie der Thaw).
+  const held = fz.meter;
+  step(sim, ctx, 60); // 1 s < 1.5 s Lockout
+  assert.ok(fz.thawFor > 0, "still inside the lockout");
+  assert.equal(fz.meter, held, "meter paused during resist lockout");
+  step(sim, ctx, 60); // Lockout läuft mitten im Fenster ab → Meter wächst
+  assert.ok(fz.meter > held, "meter grows after the lockout expires");
+});
+
+test("frost: burn + slow + freeze coexist — fire-then-frost and frost-then-fire", () => {
+  for (const frostFirst of [true, false]) {
+    const label = frostFirst ? "frost→fire" : "fire→frost";
+    const sim = createSim();
+    const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+    const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+    if (frostFirst) {
+      frostSetup(sim, e, 1.2, 30, 30);
+      applyBurnStatus(sim.comps, e, 2, 10, 7); // 7 = fremde Quell-ID (Stack-Slot)
+    } else {
+      applyBurnStatus(sim.comps, e, 2, 10, 7);
+      frostSetup(sim, e, 1.2, 30, 30);
+    }
+    step(sim, ctx, 30);
+    assert.ok(e.has(sim.comps.Status), `${label}: burn slot survives`);
+    assert.equal(e.get(sim.comps.Status).kind, "burn", `${label}: Status stays burn-only`);
+    assert.ok(e.has(sim.comps.Slow), `${label}: slow survives`);
+    assert.ok(e.has(sim.comps.Freeze), `${label}: frostbite survives`);
+    assert.equal(e.get(sim.comps.Status).damagePerSecond, 2, `${label}: burn dps untouched`);
+    assert.equal(e.get(sim.comps.Freeze).damagePerSecond, 1.2, `${label}: frostbite dps untouched`);
+  }
+});
+
+test("frost: upgrades scale frostbite dps with the cumulative damageMultiplier", () => {
+  // towerStats (Scaling and Stats.md §1: Lv2 ×1.2, Lv3 ×1.4 kumulativ).
+  assert.equal(towerStats("frost", 0).frostbite!.damagePerSecond, 1.2);
+  assert.ok(Math.abs(towerStats("frost", 1).frostbite!.damagePerSecond - 1.44) < 1e-9);
+  assert.ok(Math.abs(towerStats("frost", 2).frostbite!.damagePerSecond - 2.016) < 1e-9);
+  for (const tier of [0, 1, 2]) {
+    assert.equal(towerStats("frost", tier).frostbite!.duration, 2.5, "duration stays fixed");
+  }
+  // End-to-End: placeTower/upgradeTower refreshen die live Tower-Component.
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const res = placeTower(sim, ctx, 7, 5, "frost");
+  assert.equal(res.ok, true);
+  assert.equal(res.entity!.get(sim.comps.Tower).frostbite!.damagePerSecond, 1.2);
+  assert.equal(upgradeTower(sim, ctx, res.entity!).ok, true);
+  assert.ok(Math.abs(res.entity!.get(sim.comps.Tower).frostbite!.damagePerSecond - 1.44) < 1e-9);
+  assert.equal(upgradeTower(sim, ctx, res.entity!).ok, true);
+  assert.ok(Math.abs(res.entity!.get(sim.comps.Tower).frostbite!.damagePerSecond - 2.016) < 1e-9);
+});
+
+test("frost: frostbite requires an active slow; factor-0 slow still gates; effDps 0 stays silent", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+
+  // A) Gar kein Slow → applyFrostbite ist ein No-op.
+  const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  applyFrostbite(sim.comps, e1, 1.2, 10);
+  assert.ok(!e1.has(sim.comps.Freeze), "no slow → no frostbite");
+
+  // B) Abgelaufener Slow (Early-Tick löscht die Component) → kein Frostbite.
+  const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e2.add(sim.comps.Slow, { factor: 0.5, remaining: DT });
+  step(sim, ctx, 2);
+  assert.ok(!e2.has(sim.comps.Slow), "expired slow deleted by its system");
+  applyFrostbite(sim.comps, e2, 1.2, 10);
+  assert.ok(!e2.has(sim.comps.Freeze), "expired slow → no frostbite");
+
+  // C) Injectierte res 1.0 (Wellen cappen bei 0.85): Factor-0-Slow zählt
+  //    weiterhin als slowed, aber effDps = 0 → hp unberührt (nichts zu
+  //    bundlen für die Popups), Meter wächst mit der gecappten 50 %-Rate.
+  const e3 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e3.get(sim.comps.Enemy).statusResistance = 1.0;
+  e3.add(sim.comps.Slow, { factor: 0.5 * (1 - 1.0), remaining: 30 }); // factor 0
+  applyFrostbite(sim.comps, e3, 1.2, 10);
+  assert.ok(e3.has(sim.comps.Freeze), "factor-0 slow still counts as slowed");
+  const hp0 = e3.get(sim.comps.Health).current;
+  const fz3 = e3.get(sim.comps.Freeze);
+  step(sim, ctx, 60);
+  assert.equal(e3.get(sim.comps.Health).current, hp0, "effDps 0 → hp untouched");
+  assert.ok(Math.abs(fz3.meter - 0.14) < 0.01, `meter at capped 50 % rate (got ${fz3.meter.toFixed(3)})`);
+});
+
+test("frost: DoT kill is credited — enemy despawned with reward (cleanup path)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 0.001); // stirbt am ersten Frostbite-Tick
+  const id = e.id;
+  const gold0 = ctx.gold;
+  frostSetup(sim, e, 1.2, 10, 30);
+  step(sim, ctx, 3);
+  assert.ok(sim.world.getEntity(id) === undefined, "frostbite-dead enemy purged by cleanup");
+  assert.equal(ctx.gold, gold0 + ENEMY_DEFS.grunt.reward, "kill reward paid exactly once");
+});
+
+test("frost: campfire burn and frost hit coexist end-to-end (no slot clobbering)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  assert.equal(placeBuilding(sim, ctx, 6, 5, "campfire").ok, true);
+  assert.equal(placeTower(sim, ctx, 7, 5, "frost").ok, true);
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e.get(sim.comps.Position).x = 6.5;
+  e.get(sim.comps.Position).y = 6.5;
+  e.get(sim.comps.Enemy).waypointIndex = 2;
+
+  let sawBurn = false;
+  let sawFrost = false;
+  for (let f = 0; f < 300; f++) {
+    sim.world.step(DT, ctx);
+    if (!sawBurn && e.has(sim.comps.Status) && e.get(sim.comps.Status).kind === "burn") sawBurn = true;
+    if (!sawFrost && e.has(sim.comps.Freeze)) sawFrost = true;
+    if (sawBurn && sawFrost) {
+      // Wie auch immer die Reihenfolge war: der andere Slot muss intakt sein.
+      assert.equal(e.get(sim.comps.Status).kind, "burn", "burn slot survives the frost hit");
+      assert.ok(e.has(sim.comps.Slow), "slow present alongside burn");
+      break;
+    }
+  }
+  assert.ok(sawBurn, "campfire burn landed");
+  assert.ok(sawFrost, "frost hit landed");
+  assert.equal(e.get(sim.comps.Status).damagePerSecond, 2, "Lv1 burn 2 dps untouched");
+  assert.equal(e.get(sim.comps.Freeze).damagePerSecond, 1.2, "Lv1 frostbite 1.2 dps untouched");
 });

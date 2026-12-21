@@ -71,6 +71,7 @@ export function placeTower(
     projectileSpeed: stats.projectileSpeed,
     splashRadius: stats.splashRadius,
     status: stats.status,
+    frostbite: stats.frostbite,
     critBonusChance: 0,
     critBonusBoost: 0,
   });
@@ -97,6 +98,7 @@ export function upgradeTower(sim: Sim, ctx: GameContext, tower: any): PlacementR
   t.projectileSpeed = stats.projectileSpeed;
   t.splashRadius = stats.splashRadius;
   t.status = stats.status;
+  t.frostbite = stats.frostbite;
   ctx.gold -= up.cost;
   ctx.onGoldChange(ctx.gold);
   return { ok: true };

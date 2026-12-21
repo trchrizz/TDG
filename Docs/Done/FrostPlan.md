@@ -112,7 +112,9 @@ The review's five verification questions, answered from the code:
 
 Remaining watch items (render-only, check during Step 8): the enemy fleet must visibly stop its walk cycle for a frozen enemy (positions stop changing, so it should follow automatically); `particles.frostAura` currently takes no intensity argument — it needs an optional one.
 
-### Step 1 — Data (`src/data/types.ts`)
+**Watch-item resolution (Step 8):** stride stops automatically via `dist ≈ 0`, but the idle term (`dt * r.idle * …`) kept advancing `aPhase`, so frozen enemies kept bobbing/breathing and wobbling their glow. Fixed: `EnemyFleet.upsert` / `EnemyBatch.upsert` gained a `frozen = false` flag that pauses phase advance entirely (statue pose under the ice block); `entitySync` passes `e.frozen`. `frostAura` gained `intensity = 1` (default preserves old on/off look for other callers).
+
+### Step 1 — Data (`src/data/types.ts`) — ✅ DONE
 
 ```ts
 // TowerDef payload (frost only) — frostbite is an optional sibling of `status`:
@@ -136,7 +138,7 @@ export const FROST_RULES = Object.freeze({
 
 Naming: **`damagePerSecond` everywhere** — def payload, Tower/Projectile components and the Freeze component (fixes the review's `dps` vs `damagePerSecond` mismatch; matches the existing burn payload naming).
 
-### Step 2 — Split `Slow` out of `Status` (`src/sim/world.ts`) — the architectural fix
+### Step 2 — Split `Slow` out of `Status` (`src/sim/world.ts`) — the architectural fix — ✅ DONE
 
 The single-slot `Status` makes burn and slow clobber each other, which breaks both the "only to those which get slowed" rule under mixed fire+frost compositions and the future Steam/Shatter reactions. Fix:
 
@@ -159,7 +161,7 @@ Slow: world.defineComponent<{
 - `elementOfStatus` is untouched — it reads the **payload** (`status.type`), not the component, so frost direct hits still attribute `HitElement.ICE`.
 - Result: `Status` (burn) + `Slow` + `Freeze` are three independent slots → full coexistence (Mechanics §7).
 
-### Step 3 — Sim components (`src/sim/world.ts`)
+### Step 3 — Sim components (`src/sim/world.ts`) — ✅ DONE
 
 ```ts
 Freeze: world.defineComponent<{
@@ -185,7 +187,7 @@ Freeze: world.defineComponent<{
 - Add `Freeze` and `Slow` to `SimComponents`.
 - Countdown timers instead of absolute timestamps — there is no sim clock in `GameContext` and adding one is not worth it for a few decrements.
 
-### Step 4 — New system `src/sim/systems/frost.ts`
+### Step 4 — New system `src/sim/systems/frost.ts` — ✅ DONE
 
 `registerFrost(world, c)`, registered in `systems/index.ts` **after `projectile`, before `waveSpawner`/`cleanup`** (hits applied this frame get their first tick the same frame; cleanup still sees frozen/DoT-dead enemies):
 
@@ -247,7 +249,7 @@ Notes:
 - Death-by-DoT: same raw decrement path as the burn early-tick system → existing cleanup/HP<=0 handling (rewards, despawn, wave counters) applies unchanged; insurance test 10.
 - A frozen enemy keeps taking frostbite damage and keeps its `Freeze` component; the meter gate (`frozenFor <= 0`) blocks growth while frozen.
 
-### Step 5 — Application (`attack.ts` + `projectile.ts`)
+### Step 5 — Application (`attack.ts` + `projectile.ts`) — ✅ DONE
 
 Shared helper `applyFrostbite(c, target, damagePerSecond, duration)` (next to `applyBurnStatus` in `attack.ts`, used by both `applyHit` and `projectile.resolveImpact`):
 
@@ -275,7 +277,7 @@ Wiring — **slow first, frostbite second** (the call-order trap from the review
 - `registerAttack`: projectile spawn carries `frostbite: t.frostbite` (towers keep `sourceId = 0`).
 - `elementOfStatus`: unchanged — non-burn payload already maps to `HitElement.ICE`.
 
-### Step 6 — Movement (`movement.ts`)
+### Step 6 — Movement (`movement.ts`) — ✅ DONE
 
 In the per-enemy loop, **at the very top** (before the `engagedNpcId` branch / blocker probe):
 
@@ -286,7 +288,7 @@ if (fz && fz.frozenFor > 0) { vel.dx = 0; vel.dy = 0; continue; }  // hard stop
 
 Same shape as the `engagedNpcId` branch. Consequences (verified against the loop body): frozen enemies neither walk nor get blocker-probed; an existing `engagedNpcId` is preserved and melee resumes after thaw; the slow-factor read below switches to the `Slow` component (Step 2).
 
-### Step 7 — Snapshot (`snapshot.ts` + `types.ts`)
+### Step 7 — Snapshot (`snapshot.ts` + `types.ts`) — ✅ DONE
 
 `SnapshotEnemy` gains:
 
@@ -303,7 +305,7 @@ slow: { factor: number; remaining: number } | null; // from the new Slow comp
 
 `snapshot.ts` fills these from `Freeze` + `Slow`; the existing `status` field stays burn-only.
 
-### Step 8 — Render (`src/render/`)
+### Step 8 — Render (`src/render/`) — ✅ DONE
 
 - `entitySync.ts`:
   - **Frozen**: ice-block overlay — one instanced icosahedron/crystal mesh (`makeCrystalMaterial(0x9ad4ff)` — already imported in entitySync for `this.frostMaterial`), scaled to the enemy's `hpBarY`, placed at the body; walk cycle stops automatically (positions stop changing — verify fleet behavior per Step 0 watch item); tint lerp to pale blue-white at full meter.
@@ -314,12 +316,14 @@ slow: { factor: number; remaining: number } | null; // from the new Slow comp
 - `damagePopups.ts`: **no change** (FROST type + frost shimmer shader already done; ICE→FROST mapping verified aligned).
 - Frost tower mesh/bolt visuals: **no change**.
 
-### Step 9 — UI / Debug
+### Step 9 — UI / Debug — ✅ DONE
 
-- `DebugPanel.tsx`: tower payload line (currently the `payload.status` ternary at ~line 199) gains a frostbite suffix (`frostbite {dps}/s ×{duration}s`); enemy table column for freeze meter (nice-to-have).
+- `DebugPanel.tsx`: tower payload line (currently the `payload.status` ternary at ~line 199) gains a frostbite suffix (`frostbite {dps}/s ×{duration}s`); enemy table column for freeze meter (nice-to-have) — **skipped**: the meter is per-enemy runtime state, not a def property, and the static table already has an `Immune` column; the meter is visible in-game via aura intensity + ice block.
 - Tower float panel: add a "Frostbite" row when the def has one.
 
-### Step 10 — Tests (`src/sim/sim.test.ts`, mirror the campfire burn tests at ~line 649; helpers: `createSim`, `buildContext`, `placeBuilding`, `spawnTestEnemy`, `step`, `upgradeBuilding`)
+### Step 10 — Tests (`src/sim/sim.test.ts`, mirror the campfire burn tests at ~line 649; helpers: `createSim`, `buildContext`, `placeBuilding`, `spawnTestEnemy`, `step`, `upgradeBuilding`) — ✅ DONE (11 tests, all green; 44 total)
+
+**Bug found & fixed while writing test 6:** `immuneChance` was declared in `EnemyDef` but never copied onto the `Enemy` component (neither `waveSpawner.spawnEnemy` nor the test helper set it), while `frost.ts` rolls `ctx.rng.next() >= en.immuneChance`. ECS `get()` returns `any`, so tsc never flagged it — and `next() >= undefined` is always `false`, meaning **every freeze roll took the resist branch and no freeze could ever land**. Fixed: `immuneChance: number` added to the `Enemy` component (world.ts), populated from `def.immuneChance` in `waveSpawner.spawnEnemy` and `spawnTestEnemy` (static — no wave scaling, per the DebugPanel "Fixed" table). Test 6 pins the def value (boss 0.75) and stubs `ctx.rng` for a deterministic failed roll.
 
 1. frost hit → `Slow` **and** `Freeze` present (`damagePerSecond`/`remaining` correct; Lv1 = 1.2 × 1.0 after `damageMultiplier`).
 2. frostbite ticks damage without bumping `hitSeq` (hp drops, seq unchanged).
@@ -333,11 +337,11 @@ slow: { factor: number; remaining: number } | null; // from the new Slow comp
 10. DoT kill credit (insurance): an enemy killed purely by frostbite ticks is despawned by cleanup with rewards/wave progress (same path as burn).
 11. campfire regression: existing burn tests (lines ~649–706) pass unchanged; a frost hit no longer wipes a burn `Status` and vice versa.
 
-### Step 11 — Docs & cleanup
+### Step 11 — Docs & cleanup — ✅ DONE
 
-- `Docs/Scaling and Stats.md` §1.4 Frost: update the row (frostbite dps/duration with tier scaling, freeze rules, meter-resist cap, resist lockout); replace the "slow does not scale at all" note if the playtest changes that.
+- `Docs/Scaling and Stats.md` §1.4 Frost: payload row gained the Frostbite DoT (1.2 dps / 2.5 s, tier-scaled 1.2/1.44/2.016) + sustained-DPS note; new Freeze block (meter 0.28/s, 1.2 s frozen, 4 s thaw, 1.5 s resist lockout, `immuneChance` on the trigger only); slow note rewritten with the two-step math + 10 % floor (also clears the Final Plan Phase-0 §1.4 wording item) and the meter-resist cap. Extra: §2.1 immunity row re-labelled "(slow/burn)" → "(freeze trigger only)" — the rework wired `immuneChance` for the freeze trigger only.
 - `Docs/todo.md`: already empty — the seed ice-damage question is answered by this plan; nothing to remove.
-- Move this file to `Docs/Done/` when implemented.
+- This file moved to `Docs/Done/FrostPlan.md`.
 
 ## Out of scope / v2 candidates
 

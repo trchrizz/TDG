@@ -49,6 +49,10 @@ export interface SelectedTower {
   // Bonus headroom per kind (0 = capped): drives item-button disabled state.
   critCapChance: number;
   critCapBoost: number;
+  // FrostPlan v2: frostbite DoT row — raw dps scaled by the cumulative
+  // damageMultiplier; next = tier+1 (both null when the def has no frostbite).
+  frostbiteDps: number | null;
+  nextFrostbiteDps: number | null;
 }
 
 // rev7/rev8: the build picker targets EITHER a tower OR a building — the

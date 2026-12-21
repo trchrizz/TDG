@@ -333,6 +333,21 @@ export function HUD() {
                   <span className="fp-stat-arrow">→</span>
                   <span className="fp-stat-next">{Math.round(selected.nextDamage!)}</span>
 
+                  {/* FrostPlan v2: frostbite DoT scales with the tier's
+                      cumulative damageMultiplier — preview the next value. */}
+                  {selected.frostbiteDps != null && (
+                    <>
+                      <span className="fp-stat-label">Frostbite</span>
+                      <span className="fp-stat-cur">{selected.frostbiteDps.toFixed(1)}/s</span>
+                      <span className="fp-stat-arrow">→</span>
+                      <span className="fp-stat-next">
+                        {selected.nextFrostbiteDps != null
+                          ? `${selected.nextFrostbiteDps.toFixed(1)}/s`
+                          : "—"}
+                      </span>
+                    </>
+                  )}
+
                   {/* rev9: crit preview — crit stats are def-based (no tier
                       scaling yet), so next = current. */}
                   <span className="fp-stat-label">Crit</span>
@@ -351,6 +366,14 @@ export function HUD() {
 
                   <span className="fp-stat-label">Damage</span>
                   <span className="fp-stat-cur">{Math.round(selected.damage)}</span>
+
+                  {/* FrostPlan v2: frostbite DoT row (max tier: no next). */}
+                  {selected.frostbiteDps != null && (
+                    <>
+                      <span className="fp-stat-label">Frostbite</span>
+                      <span className="fp-stat-cur">{selected.frostbiteDps.toFixed(1)}/s</span>
+                    </>
+                  )}
 
                   {/* rev9: effective crit incl. stacked item bonuses. */}
                   <span className="fp-stat-label">Crit</span>

@@ -9,12 +9,13 @@ import { registerMovement } from "./movement.ts";
 import { registerTargeting } from "./targeting.ts";
 import { registerAttack } from "./attack.ts";
 import { registerProjectile } from "./projectile.ts";
+import { registerFrost } from "./frost.ts";
 import { registerWaveSpawner } from "./waveSpawner.ts";
 import { registerCleanup } from "./cleanup.ts";
 
 // Reihenfolge (rev8, bestätigt; Plan v2: warmth nach npcCombat):
 // garrison → npcCombat → warmth → blockerCombat → movement → targeting →
-// attack → projectile → waveSpawner → cleanup. defineEarlyTickSystems
+// attack → projectile → frost → waveSpawner → cleanup. defineEarlyTickSystems
 // (Position += Velocity * dt) läuft davor; gebundene Feinde haben im Bind-Tick
 // noch einen dt-Schritt (x ≈ 4.46-Beispiel) — die 1.35-Break-Hysterese fängt
 // das ab.
@@ -31,6 +32,9 @@ export function registerAllSystems(
   registerTargeting(world, comps);
   registerAttack(world, comps);
   registerProjectile(world, comps);
+  // FrostPlan v2: frostbite ticks + freeze meter. Nach projectile (Treffer
+  // dieses Frames tanken sofort), vor cleanup (DoT-Tote bleiben sichtbar).
+  registerFrost(world, comps);
   registerWaveSpawner(world, comps);
   registerCleanup(world, comps);
 }
