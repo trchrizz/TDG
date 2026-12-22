@@ -949,6 +949,11 @@ export interface SnapshotEnemy {
   hitElement: number;
   // 1 = the hit that bumped hitSeq was a crit (golden "!" popup).
   hitCrit: number;
+  // beforeScaling §5 Step 6: matchup cue for the hit that bumped hitSeq
+  // (1 = super-effective, -1 = resisted, 0 = neutral) — forwarded from
+  // Enemy.hitEffectiveness; the renderer consumes it in Step 7. Optional
+  // per §3, same shape as SnapshotDeath.hitEffectiveness.
+  hitEffectiveness?: -1 | 0 | 1;
   // Retaliation-aggro (NPC combat): the NPC this enemy is bound to and
   // meleeing (null = walking free). meleeSeq increments on every landed
   // melee swing — the renderer diffs it per enemy to trigger the lunge +
@@ -983,6 +988,11 @@ export interface SnapshotDeath {
   damage: number;
   element: number; // HitElement
   crit: boolean;
+  // beforeScaling §5 Steps 4/6: matchup cue pushed by applyHit (1 = super-
+  // effective, -1 = resisted, 0 = neutral); the renderer consumes it in
+  // Step 7. Optional so death pushes from paths that haven't computed a
+  // matchup stay valid.
+  hitEffectiveness?: -1 | 0 | 1;
 }
 
 export interface SnapshotTower {

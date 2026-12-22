@@ -656,7 +656,8 @@ export class EntitySyncController {
     this.syncEnemies(snap, dt);
     // rev9b: killing blows — the entity is gone from snap.enemies (despawned
     // in the same step), so spawn the popup from the death log at the
-    // enemy's last position instead.
+    // enemy's last position instead. The death log carries the matchup cue
+    // (beforeScaling Step 7), so a super/resisted kill reads on the number.
     for (const d of snap.deaths) {
       const type = d.crit
         ? DamageType.CRIT
@@ -665,7 +666,14 @@ export class EntitySyncController {
           : d.element === HitElement.ICE
             ? DamageType.FROST
             : DamageType.NORMAL;
-      this.popups.spawn(d.x, this.fleet.hpBarY(d.defId) + 0.35, d.z, d.damage, type);
+      this.popups.spawn(
+        d.x,
+        this.fleet.hpBarY(d.defId) + 0.35,
+        d.z,
+        d.damage,
+        type,
+        d.hitEffectiveness ?? 0
+      );
     }
     this.flushDotPopups();
 
@@ -720,10 +728,12 @@ export class EntitySyncController {
       if (prevHp !== undefined && hp < prevHp) {
         this.enemyFlash.set(e.id, 0.07);
         // Damage popup (Docs/damage-popups.md): the sim marks every direct
-        // hit with hitSeq/hitElement; DoT ticks leave hitSeq untouched, so
-        // a seq change means "direct hit this frame" (colored by element:
-        // frost = ice blue, burn = fire red), anything else on a burning
-        // enemy is a DoT tick that gets bundled into the 0.3 s accumulator.
+        // hit with hitSeq/hitElement/hitEffectiveness; DoT ticks leave
+        // hitSeq untouched, so a seq change means "direct hit this frame"
+        // (colored by element: frost = ice blue, burn = fire red; the
+        // hitEffectiveness cue — beforeScaling Step 7 — lands super hits
+        // bigger/whiter and resisted hits smaller/grayer), anything else on
+        // a burning enemy is a DoT tick bundled into the 0.3 s accumulator.
         const drop = prevHp - hp;
         const prevSeq = this.prevEnemyHitSeq.get(e.id) ?? 0;
         if (e.hitSeq !== prevSeq) {
@@ -740,7 +750,8 @@ export class EntitySyncController {
             this.fleet.hpBarY(e.defId) + 0.35,
             e.z,
             drop,
-            type
+            type,
+            e.hitEffectiveness ?? 0
           );
           // Hit sparks at the enemy mid-body: only on direct hits (hitSeq
           // change), never on bundled DoT ticks, and budget-capped per frame.

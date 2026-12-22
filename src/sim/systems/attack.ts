@@ -3,7 +3,14 @@ import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
 import { effectiveCrit } from "../world.ts";
-import { HitElement, type StatusPayload } from "../../data/types.ts";
+import {
+  HitElement,
+  elementMultiplier,
+  toHitElement,
+  type Element,
+  type StatusKind,
+  type StatusPayload,
+} from "../../data/types.ts";
 
 /** Payload status -> popup element attribution (shared with projectiles). */
 export function elementOfStatus(status: StatusPayload | null | undefined): number {
@@ -112,11 +119,23 @@ export function applyFrostbite(
  * nicht mehr mit `return` ab, damit Frostbite AUCH bei aktivem Slow landet
  * (und standalone-Frostbite ohne Status-Payload nicht blockiert wird);
  * statusResistance wird wie in frost.ts auf 0..1 geklemmt (?? 0).
+ * beforeScaling §5 Step 4: explizites `element`-Param (NIEMALS aus `status`
+ * abgeleitet) — ELEMENT_MATRIX-Matchup gegen den Ziel-Element, Status-
+ * Immunitäten (statusImmunities) vor Burn/Slow/Frostbite, und kein Early-
+ * Return im Burn-Zweig mehr (burn + frostbite können koexistieren).
+ * Step 5: `element` ist Pflicht (direkt nach `damage`) — TS erzwingt es für
+ * jeden Caller; optionale Trailer-Params (ctx/sourceId/frostbite) bleiben
+ * dahinter, weil ein Pflicht-Param nach optionalen nicht gelten darf.
  */
 export function applyHit(
   c: SimComponents,
   target: any,
   damage: number,
+  // Damage element (ELEMENT_MATRIX source side) — REQUIRED since Step 5:
+  // every caller passes it explicitly; never derived from `status` (a
+  // frostbite-only hit with status null must stay "ice", not fall back to
+  // physical).
+  element: Element,
   status: StatusPayload | null | undefined,
   crit: boolean,
   ctx?: GameContext,
@@ -127,14 +146,20 @@ export function applyHit(
 ) {
   const { Health, Enemy, Slow, Dead, Position } = c;
   if (!target || !target.has(Health) || target.has(Dead)) return;
+
   const hp = target.get(Health);
+  const en = target.has(Enemy) ? target.get(Enemy) : null;
+  const defElement: Element = en?.element ?? "physical";
+  const mult = elementMultiplier(element, defElement);
+  const finalDamage = damage * mult;
   const wasAlive = hp.current > 0;
-  hp.current -= damage;
-  if (target.has(Enemy)) {
-    const en = target.get(Enemy);
+
+  hp.current -= finalDamage;
+  if (en) {
     en.hitSeq++;
     en.hitCrit = crit ? 1 : 0;
-    en.hitElement = elementOfStatus(status);
+    en.hitElement = toHitElement(element);
+    en.hitEffectiveness = mult > 1 ? 1 : mult < 1 ? -1 : 0;
     if (wasAlive && hp.current <= 0 && ctx && target.has(Position)) {
       const pos = target.get(Position);
       ctx.deathEvents.push({
@@ -142,49 +167,50 @@ export function applyHit(
         x: pos.x,
         z: pos.y,
         defId: en.defId,
-        damage,
+        damage: finalDamage,
         element: en.hitElement,
         crit,
+        hitEffectiveness: en.hitEffectiveness, // same key as SnapshotDeath
       });
     }
   }
-  // Burn-Stacking pro Quelle (Plan v2 2c): geteilte Hilfe mit projectile.ts.
-  if (status && status.kind === "burn") {
-    applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId);
-    return;
-  }
 
-  // Slow lands only when the payload carries one — but the frostbite gate
-  // below runs REGARDLESS: a standalone frostbite hit (no status) on an
-  // already-slowed enemy must still trigger (rev10; used to be blocked by an
-  // early `if (!status) return`).
+  const immunities: StatusKind[] | undefined = en?.statusImmunities;
+
   if (status) {
-    // Clamp like frost.ts: resistance is 0..1 by contract; a missing or
-    // out-of-range value must not NaN the factor (rev10 hardening).
-    const rawRes = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
-    const resistance = Math.min(1, Math.max(0, rawRes ?? 0));
-    const factor = Math.max(0, status.factor * (1 - resistance));
+    if (status.kind === "burn") {
+      // Burn-Stacking pro Quelle (Plan v2 2c): geteilte Hilfe — projectile.ts
+      // routet jetzt durch diesen Helper statt eigene Helfer zu duplizieren.
+      if (!immunities?.includes("burn")) {
+        applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId);
+      }
+    } else if (status.kind === "slow") {
+      if (!immunities?.includes("slow")) {
+        // Clamp like frost.ts: resistance is 0..1 by contract; a missing or
+        // out-of-range value must not NaN the factor (rev10 hardening).
+        const rawRes = en?.statusResistance ?? 0;
+        const resistance = Math.min(1, Math.max(0, rawRes));
+        const factor = Math.max(0, status.factor * (1 - resistance));
 
-    // Slow lives in its own component (FrostPlan v2 Step 2) — no longer shares
-    // the burn slot, so campfire burn + frost slow coexist.
-    const cur = target.has(Slow) ? target.get(Slow) : null;
-    if (cur && cur.remaining > 0) {
-      cur.factor = Math.max(cur.factor, factor);
-      cur.remaining = Math.max(cur.remaining, status.duration);
-    } else {
-      target.add(Slow, {
-        factor,
-        remaining: status.duration,
-      });
+        // Slow lives in its own component (FrostPlan v2 Step 2) — no longer
+        // shares the burn slot, so campfire burn + frost slow coexist.
+        if (target.has(Slow) && target.get(Slow).remaining > 0) {
+          const cur = target.get(Slow);
+          cur.factor = Math.max(cur.factor, factor);
+          cur.remaining = Math.max(cur.remaining, status.duration);
+        } else {
+          target.add(Slow, { factor, remaining: status.duration });
+        }
+      }
     }
   }
 
-  // Slow landed first (Call-Order) — now the frostbite gate can pass. Runs
-  // for BOTH freshly-added AND refreshed slows (rev10: the refresh branch used
-  // to `return` here, skipping frostbite on an already-slowed target —
-  // projectile.ts masked this by calling applyFrostbite separately) and for
-  // standalone frostbite payloads without a slow status.
-  if (frostbite) applyFrostbite(c, target, frostbite.damagePerSecond, frostbite.duration);
+  // Runs after slow (freshly added OR refreshed) AND works without `status`
+  // (e.g. a frostbite-only hit). No early return above, so a burn + frostbite
+  // hit can coexist on one hit (future reactions).
+  if (frostbite && !immunities?.includes("frostbite")) {
+    applyFrostbite(c, target, frostbite.damagePerSecond, frostbite.duration);
+  }
 }
 
 // --- Retaliation-Aggro (todo.md: "outpost members need to get damage") -----
@@ -263,7 +289,7 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           // Source = this tower's entity id (> 0): burn stacks per source
           // entity (Plan v2 2c). Towers carry no Npc comp, so the projectile
           // system's aggroFromSource ignores them (rev10).
-          applyHit(c, target, isCrit ? t.damage * crit.boost : t.damage, t.status, isCrit, ctx, tower.id, t.frostbite);
+          applyHit(c, target, isCrit ? t.damage * crit.boost : t.damage, t.element, t.status, isCrit, ctx, tower.id, t.frostbite);
           t.cooldownTimer = t.cooldown;
           continue;
         }
@@ -298,6 +324,9 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           // Frostbite-DoT (FrostPlan v2) — eine Quelle pro Turm
           // (sourceId = tower.id, rev10), kein per-source Stacking.
           frostbite: t.frostbite,
+          // Damage element (beforeScaling Step 4): copied from the Tower
+          // component — resolveImpact routes through applyHit with it.
+          element: t.element,
         });
         p.add(Movable, null);
         t.cooldownTimer = t.cooldown;

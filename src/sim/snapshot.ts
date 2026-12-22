@@ -77,6 +77,10 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
         hitSeq: en.hitSeq,
         hitElement: en.hitElement,
         hitCrit: en.hitCrit,
+        // Matchup cue (beforeScaling Step 6): the render layer reads this
+        // for super-effective/resisted popup styling without importing
+        // ELEMENT_MATRIX or looking up EnemyDef.
+        hitEffectiveness: en.hitEffectiveness,
         engagedNpcId: en.engagedNpcId,
         meleeSeq: en.meleeSeq,
       });

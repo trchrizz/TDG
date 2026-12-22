@@ -7,6 +7,7 @@ import {
   TOWER_DEFS,
   BUILDING_DEFS,
   NPC_DEFS,
+  elementMultiplier,
   type RouteName,
   type StatusPayload,
   type Element,
@@ -349,7 +350,7 @@ export function defineComponents(world: ECSWorld): SimComponents {
 // Registered per world (were module-level singleton registrations before).
 
 export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
-  const { Position, Velocity, Tower, Health, Status, Slow, Dead } = c;
+  const { Position, Velocity, Tower, Health, Status, Slow, Dead, Enemy } = c;
 
   // Advance every movable entity along its velocity vector.
   world.defineSystem(
@@ -384,7 +385,13 @@ export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
         const s = e.get(Status);
         s.remaining -= dt;
         if (s.damagePerSecond > 0) {
-          e.get(Health).current -= s.damagePerSecond * dt;
+          // DoT element scaling (beforeScaling Step 5): burn is FIRE-element
+          // damage, so the ELEMENT_MATRIX matchup applies at TICK time — same
+          // rule as direct hits (documented next to FROST_RULES). Non-enemy
+          // targets (none today) degrade to neutral instead of NaN.
+          const en = e.has(Enemy) ? e.get(Enemy) : null;
+          const mult = en ? elementMultiplier("fire", en.element) : 1;
+          e.get(Health).current -= s.damagePerSecond * mult * dt;
         }
         if (s.remaining <= 0) e.delete(Status);
       }

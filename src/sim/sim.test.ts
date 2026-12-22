@@ -10,7 +10,7 @@ import { buildContext, startWave } from "./context.ts";
 import { placeTower, applyCritItem, addCritItems, critCapRemaining, upgradeTower, sellTower } from "./build.ts";
 import { placeBuilding, upgradeBuilding, sellBuilding, buildingAt } from "./buildings.ts";
 import { buildingStats, npcStats, effectiveCrit, towerStats } from "./world.ts";
-import { applyFrostbite, applyBurnStatus } from "./systems/attack.ts";
+import { applyFrostbite, applyBurnStatus, applyHit } from "./systems/attack.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, type RouteName } from "../data/types.ts";
 
@@ -590,6 +590,62 @@ test("applyCritItem stacks bonuses and enforces the caps (rev9)", () => {
   const caps = critCapRemaining(sim, tower);
   assert.equal(caps.chance, 0);
   assert.equal(caps.boost, 0);
+});
+
+test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forwarding (beforeScaling Steps 4–6)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
+  const { Enemy, Health, Status } = sim.comps;
+  const EPS = 1e-6;
+
+  // Wind enemy: ice is super-effective (1.3×). Ice enemy: resisted (0.77×).
+  const weak = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  weak.get(Enemy).element = "wind";
+  const strong = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  strong.get(Enemy).element = "ice";
+  // Burn-immune enemy: the burn status must not stick (direct hit still lands).
+  const immune = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  immune.get(Enemy).statusImmunities = ["burn"];
+
+  applyHit(sim.comps, weak, 100, "ice", null, false, ctx);
+  applyHit(sim.comps, strong, 100, "ice", null, false, ctx);
+  applyHit(
+    sim.comps,
+    immune,
+    50,
+    "fire",
+    { kind: "burn", factor: 0, damagePerSecond: 5, duration: 3 },
+    false,
+    ctx
+  );
+
+  assert.ok(
+    Math.abs(weak.get(Health).current - (100000 - 130)) < EPS,
+    "ice vs wind must deal 1.3×"
+  );
+  assert.ok(
+    Math.abs(strong.get(Health).current - (100000 - 77)) < EPS,
+    "ice vs ice must deal 0.77×"
+  );
+  assert.equal(immune.has(Status), false, "burn immunity blocks the burn status");
+
+  const snap = buildSnapshot(sim, ctx);
+  const sWeak = snap.enemies.find((x) => x.id === weak.id);
+  const sStrong = snap.enemies.find((x) => x.id === strong.id);
+  assert.equal(sWeak?.hitEffectiveness, 1, "snapshot forwards the super-effective cue");
+  assert.equal(sStrong?.hitEffectiveness, -1, "snapshot forwards the resisted cue");
+
+  // Killing blow: the death event carries the SAME hitEffectiveness key and
+  // the post-multiplier damage (snapshot.ts drains deathEvents into deaths).
+  applyHit(sim.comps, strong, 200000, "ice", null, false, ctx);
+  const snap2 = buildSnapshot(sim, ctx);
+  const death = snap2.deaths.find((d) => d.id === strong.id);
+  assert.ok(death, "killing blow logged a death event");
+  assert.equal(death?.hitEffectiveness, -1);
+  assert.ok(
+    Math.abs((death?.damage ?? 0) - 154000) < EPS,
+    "death damage is the post-multiplier value"
+  );
 });
 
 test("crit hits flow through projectiles and surface as snapshot hitCrit (rev9)", () => {

@@ -183,6 +183,9 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
                 c,
                 target,
                 isCrit ? stats.damage * npcDef.critBoost : stats.damage,
+                // Element (beforeScaling Step 5): NPC damage element from
+                // npcStats — guard/raider resolve to "physical" today.
+                stats.element,
                 null,
                 isCrit,
                 ctx
@@ -231,6 +234,9 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
                   c,
                   target,
                   isCrit ? stats.damage * npcDef.critBoost : stats.damage,
+                  // Element (beforeScaling Step 5): NPC damage element from
+                  // npcStats — outpost mercenaries are "physical" today.
+                  stats.element,
                   null,
                   isCrit,
                   ctx
@@ -307,6 +313,11 @@ export function registerNpcCombat(world: ECSWorld, c: SimComponents) {
                   tracer: false,
                   sourceId: npc.id,
                   crit: isCrit,
+                  // Damage element (beforeScaling Step 4): the thrower NPC
+                  // resolves to "fire" via npcStats — ember hits carry it
+                  // into resolveImpact -> applyHit (ELEMENT_MATRIX source
+                  // side; burn attribution stays FIRE via toHitElement).
+                  element: stats.element,
                   status: stats.burn
                     ? {
                         kind: "burn",
@@ -458,7 +469,11 @@ export function registerBlockerCombat(world: ECSWorld, c: SimComponents, blocker
         e.meleeTimer -= dt;
         if (e.meleeTimer <= 0) {
           e.meleeTimer = melee.meleeCooldown;
-          applyHit(c, npc, melee.meleeDamage, null, false, ctx);
+          // Enemy→NPC melee stays PHYSICAL until elemental enemies ship
+          // (beforeScaling Step 5): the target is an NPC (no Enemy comp), so
+          // the matchup would be neutral anyway — explicit for the required
+          // applyHit param.
+          applyHit(c, npc, melee.meleeDamage, "physical", null, false, ctx);
           // Render-Trigger (Variant B): der Renderer diffed meleeSeq pro
           // Feind und spielt Ausfall-in-Ziel + Slash-FX — exakt pro Angreifer.
           e.meleeSeq++;

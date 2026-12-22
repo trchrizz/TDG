@@ -12,6 +12,9 @@
 //   numbers   12 500 -> "12.5K", 1 200 000 -> "1.2M"; "+" prefix for HEAL/GOLD
 //   DoT       spawnFor(): first hit shows at once, further ticks on the same
 //             target are summed into one number per interval (no digit spam)
+//   matchup   spawn()'s optional effectiveness cue (beforeScaling Step 7):
+//             super-effective hits land bigger + white-hot, resisted hits
+//             smaller + desaturated — element color/motion stay intact
 //   robust    overwriting the ring buffer kills the WHOLE old number instead
 //             of leaving "35" -> "5"; colors are output-space correct
 //   scale     constant on-screen size (perspective compensation) + user scale
@@ -171,12 +174,47 @@ export class DamagePopupSystem {
   /**
    * Spawns a damage number at a world position (zero-GC). Every real HP loss
    * shows at least "1".
+   *
+   * `effectiveness` is the beforeScaling Step 7 matchup cue forwarded from
+   * applyHit (1 = super-effective, -1 = resisted, 0 = neutral / no info):
+   * super hits land bigger and white-hot, resisted hits smaller and
+   * desaturated. The element type (color identity + shader motion) is kept,
+   * and the shared POPUP_STYLES table is never mutated — the modulation is
+   * computed per popup into locals.
    */
-  spawn(x: number, y: number, z: number, damage: number, type: number = DamageType.NORMAL): void {
+  spawn(
+    x: number,
+    y: number,
+    z: number,
+    damage: number,
+    type: number = DamageType.NORMAL,
+    effectiveness: -1 | 0 | 1 = 0
+  ): void {
     if (!(damage > 0)) return;
     const style = POPUP_STYLES[type] ?? POPUP_STYLES[DamageType.NORMAL];
     const t = POPUP_STYLES[type] ? type : DamageType.NORMAL;
     const count = this._format(Math.max(1, Math.round(damage)), style);
+
+    // Matchup modulation (Step 7): locals only — the style table stays shared.
+    let scale = style.scale;
+    let duration = style.duration;
+    let cr = style.color.r;
+    let cg = style.color.g;
+    let cb = style.color.b;
+    if (effectiveness === 1) {
+      scale *= 1.3;
+      duration *= 1.1;
+      cr = cr * 0.65 + 0.35; // lift toward white-hot
+      cg = cg * 0.65 + 0.35;
+      cb = cb * 0.65 + 0.35;
+    } else if (effectiveness === -1) {
+      scale *= 0.7;
+      duration *= 0.9;
+      const lum = cr * 0.3 + cg * 0.59 + cb * 0.11; // desaturate toward gray
+      cr = cr * 0.4 + lum * 0.6;
+      cg = cg * 0.4 + lum * 0.6;
+      cb = cb * 0.4 + lum * 0.6;
+    }
 
     const seed = Math.random();
     const ox = x + (Math.random() - 0.5) * 0.4;
@@ -200,15 +238,15 @@ export class DamagePopupSystem {
       this.origins[i3 + 2] = oz;
 
       this.metas[i4] = this.elapsedTime;
-      this.metas[i4 + 1] = style.duration;
+      this.metas[i4 + 1] = duration;
       this.metas[i4 + 2] = this._digitScratch[i];
       this.metas[i4 + 3] = penX + adv * 0.5; // centre of this glyph, in quad widths
       penX += adv;
 
-      this.styles[i4] = style.color.r;
-      this.styles[i4 + 1] = style.color.g;
-      this.styles[i4 + 2] = style.color.b;
-      this.styles[i4 + 3] = style.scale;
+      this.styles[i4] = cr;
+      this.styles[i4 + 1] = cg;
+      this.styles[i4 + 2] = cb;
+      this.styles[i4 + 3] = scale;
 
       this.extras[i4] = t;
       this.extras[i4 + 1] = seed;

@@ -32,6 +32,8 @@ Legend: ✅ still valid / actionable. (Stale / already-done claims were audited 
 | `npcCombatSystem`/`blockerCombatSystem` (systems/buildings.ts) call `applyHit` with no element | ✅ confirmed |
 Cross-reference note: `Docs/ElementWorldsPlan.md` already plans per-world element *themes* (`ElementId`, BiomeTheme). That audit explicitly says do NOT merge those with `HitElement` — the same separation applies to this damage-`Element` proposal: world theme ≠ damage element namespace.
 
+> **Progress (2026-12-22):** Steps 1–7 are implemented and verified (`tsc --noEmit` green, 45/45 tests after each step; Step 6 added the pipeline test, Step 7 is render-only). The table above records the pre-Step-2 audit state — see the ✅ markers in §5 for what has landed since.
+
 ---
 
 1. Element + Element Matrix - DONE
@@ -153,39 +155,51 @@ types.ts
 
 > **Supersedes the earlier (inverted) §5/§6 ordering.** The old plan listed `attack.ts` / `snapshot.ts` *before* `world.ts` / the spawners. Because `world.get()` / `entity.get()` returns `any` (ecs.ts), TypeScript cannot catch a missing component field: `en.element`, `en.statusImmunities`, `t.element` would silently read as `undefined` and fall back to defaults, making the element/immunity wiring a silent no-op with **zero compile errors**. The component schemas and the spawn sites must land **before** their consumers. Work top-to-bottom; every step keeps `tsc --noEmit` green.
 
-**Step 2 — `world.ts`: component schemas & stat builders first.**
+**Step 2 — `world.ts`: component schemas & stat builders first.** ✅ DONE (2026-12-22)
+
+> Completed as planned: Enemy/Tower/Projectile schemas, `towerStats`/`npcStats` element passthrough, `toHitElement()` in types.ts. Additionally added `EnemyDef.statusImmunities?: StatusKind[]` here (Step 3 copies it from the def).
 - `Enemy` component: add `element: Element`, `statusImmunities?: StatusKind[]`, and `hitEffectiveness: -1 | 0 | 1` (0 = neutral).
 - `Tower` component: add `element: Element`. `Projectile` component: add `element: Element`.
 - The `Npc` component does **not** store attack stats (they are resolved per-hit by `npcStats()`), so it needs **no** new field — instead wire `element` through the `npcStats()` return (`element: npc.element ?? "physical"`).
 - `towerStats()`: pass through `element: payload.element ?? "physical"` — this flows into the Tower component and from there onto spawned Projectiles.
 - Prerequisite helper for Step 4: add `toHitElement(element: Element): number` to `types.ts` next to `HitElement` (physical→PHYSICAL, fire→FIRE, ice→ICE; future elements→PHYSICAL until popups support them). Pure mapping, no deps.
 
-**Step 3 — Spawners & creation sites.**
+**Step 3 — Spawners & creation sites.** ✅ DONE (2026-12-22)
+
+> `waveSpawner` + `spawnTestEnemy` now copy `element` / `statusImmunities` (+ `hitEffectiveness: 0`). Deviation: `placeTower` copies stats field-by-field (no spread), so `element: stats.element` was added explicitly — it would otherwise have been silently dropped.
 - `waveSpawner.ts` (`e.add(Enemy, { … })`, ~line 85): copy `element: def.element ?? "physical"` and `statusImmunities: def.statusImmunities` from `EnemyDef` (the existing `statusResistance: enemyWaveStatusRes(def.statusResistance ?? 0, w)` stays).
 - Tests' `spawnTestEnemy`: same two fields, so headless fixtures match the real spawner.
 - `placeTower` (`build.ts:44`): the Tower component is built from `towerStats()`, so `element` arrives automatically once Step 2 wires `towerStats` — confirm no separate field is dropped.
 - `placeBuilding` (`buildings.ts:214`): NPC combat stats come from `npcStats()`, so the NPC element arrives via Step 2's `npcStats` wiring; there is no direct field on the Npc component to update.
 
-**Step 4 — `attack.ts` + `projectile.ts` together (consolidate, don't duplicate).**
+**Step 4 — `attack.ts` + `projectile.ts` together (consolidate, don't duplicate).** ✅ DONE (2026-12-22)
+
+> `applyHit` rebuilt per the §6 sketch; `resolveImpact` routed through `applyHit` (duplicated `markHit`/`applyStatus`/`recordDeath` deleted). Additions beyond the plan: campfire ember Projectile spawn (buildings.ts ~296) got `element: stats.element` (a creation site the plan missed — keeps ember attribution FIRE once routed through `applyHit`), and `SnapshotDeath.hitEffectiveness?` landed here (`applyHit` pushes the key; tsc requires the field). `elementOfStatus` is now dead code → Step 8.
 - `applyHit`: add an explicit `element: Element = "physical"` param (see the fixed sketch in §6 — **no** legacy-status fallback). Apply `elementMultiplier(element, defElement)` **before** `hp.current -= …` and **before** `deathEvents.push(…)`. Set `en.hitEffectiveness` from `mult`. Check `en.statusImmunities` before `applyBurnStatus`, Slow, and `applyFrostbite`. Remove the early `return` in the burn branch so a burn + frostbite hit can coexist (future reactions).
 - `registerAttack`: store `element: t.element` on the spawned `Projectile` (`p.add(Projectile, { … })`) and pass `t.element` into the beam branch's direct `applyHit` call.
 - `projectile.ts resolveImpact`: **route it through `applyHit` in this same step** (both AoE and single-target branches) instead of duplicating `markHit`/`applyStatus`/`recordDeath` — keeps the element/immunity math in exactly one place.
 
-**Step 5 — Remaining combat & DoT callers.**
+**Step 5 — Remaining combat & DoT callers.** ✅ DONE (2026-12-22)
+
+> NPC combat (guard + attacker) passes `stats.element`; enemy→NPC melee passes `"physical"` explicitly; freeze trigger skips on `statusImmunities` "freeze" without a `resistSeq` bump; burn (world.ts Status tick) + frostbite (frost.ts) ticks scale via `ELEMENT_MATRIX` at tick time. Deviation: `applyHit`'s `element` param moved to directly after `damage` (TS1016 — a required param cannot follow the optional `ctx`/`sourceId`/`frostbite` tail); it is now required at every call site.
 - `npcCombatSystem` / `blockerCombatSystem` (`buildings.ts`, the `applyHit` call sites ~182 / ~230): pass the resolved `npc.element` (from `npcStats()`) into `applyHit`.
 - `frost.ts`: skip the freeze trigger when `en.statusImmunities?.includes("freeze")` — **without** bumping `resistSeq` (immunity ≠ a resisted roll).
 - Burn & frostbite tick loops: apply `elementMultiplier("fire" | "ice", en.element)` at tick time (DoTs scale with the matrix — the Step 1 design rule, documented next to `FROST_RULES`).
 - Once **every** caller passes `element` explicitly, tighten `applyHit`'s `element` param to **required** (drop the `= "physical"` default) so TS enforces it everywhere.
 - Optional / later: the enemy→NPC melee hit (`buildings.ts:461`) could use the enemy's element for the reverse matchup; leave it physical until elemental enemies ship.
 
-**Step 6 — `snapshot.ts`: forward the new read-only fields.**
+**Step 6 — `snapshot.ts`: forward the new read-only fields.** ✅ DONE (2026-12-22)
+
+> `SnapshotEnemy.hitEffectiveness?` added + forwarded from `Enemy.hitEffectiveness`. `deaths` needed no code change (already drained via `splice`, and `SnapshotDeath.hitEffectiveness?` landed in Step 4). `thawing` / `SnapshotProjectile.element` **skipped** — verified the renderer consumes neither (shotfx keys off `visual`/defId; entitySync only diffs `freezeResistSeq`). New headless test proves the Steps 4–6 pipeline end-to-end (1.3×/0.77× damage, burn immunity blocks the status, `hitEffectiveness` in snapshot + death event, post-multiplier death damage): 45/45 green.
 - `SnapshotEnemy`: forward `hitEffectiveness: en.hitEffectiveness` (next to the existing `hitElement` at `snapshot.ts:78`).
 - `deaths` drains `ctx.deathEvents` directly (`splice`, `snapshot.ts:231`) and `ctx.deathEvents` is typed `SnapshotDeath[]` (`context.ts:33`), so the key pushed in `applyHit` **must** match `SnapshotDeath`'s field — this is why §6 standardizes on `hitEffectiveness` everywhere.
 - Only add `thawing` / `SnapshotProjectile.element` here if the renderer will consume them in Step 7.
 
 **Verify (headless):** `npx tsc --noEmit && npm test` — update `buildSnapshot` assertions / `spawnTestEnemy` fixtures as needed — **before** touching visuals.
 
-**Step 7 — Render / UI pass.**
+**Step 7 — Render / UI pass.** ✅ DONE (2026-12-22)
+
+> `DamagePopupSystem.spawn()` gained an optional trailing `effectiveness: -1 | 0 | 1 = 0` cue: super-effective = ×1.3 scale, ×1.1 duration, color lifted toward white-hot; resisted = ×0.7 scale, ×0.9 duration, desaturated toward gray. The element `type` (color identity + shader motion) is untouched and the shared `POPUP_STYLES` table is never mutated — modulation is per-popup locals, so no shader/attribute changes and no new `DamageType`. Both consumption sites forward the key with `?? 0`: the direct-hit popup (`entitySync.ts` hitSeq-diff path, `e.hitEffectiveness`) and the killing-blow popup (`snap.deaths`, `d.hitEffectiveness`). `thawing` / `SnapshotProjectile.element` stay skipped — the Step 6 condition (renderer consumes them) is unmet, as verified. Bundled DoT popups stay neutral by design: ticks bypass `applyHit` (`frost.ts` / `world.ts` apply the multiplier raw, no `hitSeq` bump), so they carry no cue. Render-only change — no new test; tsc clean, 45/45 green.
 - `damagePopups.ts`: consume `hitEffectiveness` (super-effective / resisted cue), plus `thawing` / projectile element if added in Step 6.
 - Run `npx tsc --noEmit && npm test` again.
 

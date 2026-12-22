@@ -5,8 +5,10 @@
 // sees frostbite-dead / frozen enemies.
 //
 // Rules (Mechanics §2–§6):
-// - frostbite ticks RAW dps × (1 − statusResistance) at TICK time (dynamic
-//   resistance changes apply cleanly; refresh keeps raw dps comparable),
+// - frostbite ticks RAW dps × (1 − statusResistance) × ELEMENT_MATRIX("ice",
+//   target element) at TICK time (dynamic resistance changes apply cleanly;
+//   refresh keeps raw dps comparable; DoTs scale with the matrix like direct
+//   hits — beforeScaling Step 5),
 // - the final tick is clamped (tickDt = min(dt, remaining)) so the expiry
 //   frame never over-deals,
 // - ticks do NOT bump hitSeq — the render bundles them via the HP delta into
@@ -21,7 +23,7 @@
 //   frozenFor reaches 0 (no double-decrement on the unfreeze frame).
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
-import { FROST_RULES } from "../../data/types.ts";
+import { FROST_RULES, elementMultiplier } from "../../data/types.ts";
 
 export function registerFrost(world: ECSWorld, c: SimComponents) {
   const { Freeze, Health, Enemy, Movable, Slow, Dead } = c;
@@ -48,7 +50,11 @@ export function registerFrost(world: ECSWorld, c: SimComponents) {
         if (fz.remaining > 0) {
           const tickDt = Math.min(dt, fz.remaining);
           fz.remaining -= tickDt;
-          const effDps = fz.damagePerSecond * (1 - res);
+          // DoT element scaling (beforeScaling Step 5): frostbite is ICE-
+          // element damage — the matchup applies at TICK time, same rule as
+          // direct hits and burn ticks (documented next to FROST_RULES).
+          const effDps =
+            fz.damagePerSecond * (1 - res) * elementMultiplier("ice", en.element);
           if (effDps > 0) hp.current -= effDps * tickDt;
 
           // --- freeze meter: grows only while slowed, not frozen, not thawing ---
@@ -58,7 +64,11 @@ export function registerFrost(world: ECSWorld, c: SimComponents) {
             fz.meter += FROST_RULES.meterPerSecond * tickDt * meterRes;
             if (fz.meter >= 1) {
               fz.meter = 0; // hard reset either way
-              if (ctx.rng.next() >= en.immuneChance) {
+              if (en.statusImmunities?.includes("freeze")) {
+                // Hard immunity (beforeScaling Step 5): no roll at all —
+                // immunity ≠ a resisted roll, so NO resist lockout and NO
+                // resistSeq bump (the render cue stays silent).
+              } else if (ctx.rng.next() >= en.immuneChance) {
                 fz.frozenFor = FROST_RULES.frozenDuration;
               } else {
                 // Failed roll: resist lockout + render cue (no silent reset).
