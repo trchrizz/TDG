@@ -3,7 +3,7 @@
 // registers every system against them. Multiple independent sims can now run
 // side by side (headless AI, tests, thumbnails).
 import { ECSWorld, type ComponentDef } from "./ecs.ts";
-import { TOWER_DEFS, BUILDING_DEFS, NPC_DEFS, type RouteName } from "../data/types.ts";
+import { TOWER_DEFS, BUILDING_DEFS, NPC_DEFS, type RouteName, type StatusPayload } from "../data/types.ts";
 
 // Building/ NPC stat resolution — explicit tier-index resolution (rev8).
 // Deviates from the cumulative multiplication in towerStats because
@@ -117,6 +117,11 @@ export function towerStats(defId: string, tier: number) {
           duration: payload.frostbite.duration,
         }
       : undefined,
+    // Declarative projectile look (rev10): flows into the Tower component and
+    // from there onto spawned Projectiles — registerAttack no longer switches
+    // on defId, so new elemental towers stay data-only.
+    projectileVisual: payload.projectileVisual,
+    tracer: payload.tracer ?? false,
   };
 }
 
@@ -228,9 +233,13 @@ export function defineComponents(world: ECSWorld): SimComponents {
       kind: "projectile" | "beam" | "aoe";
       projectileSpeed: number;
       splashRadius: number;
-      status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
+      status?: StatusPayload;
       // Frostbite-DoT (FrostPlan v2), von towerStats gescaled.
       frostbite?: { damagePerSecond: number; duration: number };
+      // Declarative projectile look (rev10), von towerStats durchgereicht —
+      // ersetzt den alten defId-Switch in registerAttack.
+      projectileVisual?: string;
+      tracer?: boolean;
       targeting: "first" | "strongest" | "closest" | "last";
       // Crit-item bonuses stacked onto this tower (rev9; applyCritItem in
       // build.ts). Effective stats: see effectiveCrit().
@@ -249,10 +258,12 @@ export function defineComponents(world: ECSWorld): SimComponents {
       tracer: boolean;
       // Rolled at launch (registerAttack); damage already includes the boost.
       crit: boolean;
-      // NPC-ID des Werfers für Burn-Stacks pro Quelle (Plan v2 2c);
-      // Türme/Melee nutzen 0.
+      // IDs der werfenden Entität für Burn-Stacks pro Quelle (Plan v2 2c):
+      // NPC-IDs (Campfire) UND Turm-Entitäts-IDs (rev10 — Türme feuern mit
+      // tower.id > 0, damit ein Brand-Payload pro Turm stapelt statt mit dem
+      // 0-Sentinel zu kollidieren). Melee/Direkttreffer ohne Quelle: 0.
       sourceId: number;
-      status?: { kind: "slow" | "burn"; factor: number; damagePerSecond: number; duration: number };
+      status?: StatusPayload;
       // Frostbite-DoT (FrostPlan v2): RAW dps + Dauer, von towerStats
       // gescaled; Türme behalten sourceId = 0 (kein Stacking in v1).
       frostbite?: { damagePerSecond: number; duration: number };

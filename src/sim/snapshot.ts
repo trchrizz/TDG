@@ -43,12 +43,15 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
     if (e.has(Dead)) continue;
     const pos = e.get(Position);
     const health = e.get(Health);
+    // Cached once per enemy (rev10): the loop used to call e.get(Enemy) six
+    // times (defId + the five attribution fields below).
+    const en = e.get(Enemy);
     const status = e.has(Status) ? e.get(Status) : null;
     const slow = e.has(Slow) ? e.get(Slow) : null;
     const fz = e.has(Freeze) ? e.get(Freeze) : null;
     enemies.push({
       id: e.id,
-      defId: e.get(Enemy).defId,
+      defId: en.defId,
       x: pos.x,
       z: pos.z ?? pos.y,
       hp: health.current,
@@ -56,7 +59,6 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
       status: status
         ? {
             kind: status.kind,
-            factor: status.factor,
             damagePerSecond: status.damagePerSecond,
             // Burn-Stacks = Anzahl unterschiedlicher Quellen (Plan v2 2c);
             // kein Status: 1.
@@ -72,11 +74,11 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
       freezeMeter: fz ? fz.meter : 0,
       frostbiteDamagePerSecond: fz ? fz.damagePerSecond : 0,
       freezeResistSeq: fz ? fz.resistSeq : 0,
-        hitSeq: e.get(Enemy)!.hitSeq,
-        hitElement: e.get(Enemy)!.hitElement,
-        hitCrit: e.get(Enemy)!.hitCrit,
-        engagedNpcId: e.get(Enemy)!.engagedNpcId,
-        meleeSeq: e.get(Enemy)!.meleeSeq,
+        hitSeq: en.hitSeq,
+        hitElement: en.hitElement,
+        hitCrit: en.hitCrit,
+        engagedNpcId: en.engagedNpcId,
+        meleeSeq: en.meleeSeq,
       });
   }
 
@@ -208,7 +210,11 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
       id: b.id,
       defId: bu.defId,
       x: pos.x,
-      z: pos.y ?? pos.z,
+      // Same read order as every other snapshot entity (rev10 — buildings
+      // used to read pos.y ?? pos.z while enemies/projectiles/towers/npcs
+      // read pos.z ?? pos.y; Position is {x, y} so both yield pos.y, but
+      // the inconsistency invited drift).
+      z: pos.z ?? pos.y,
       tier: bu.tier,
       blockerX,
       blockerZ,

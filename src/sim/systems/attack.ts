@@ -3,10 +3,10 @@ import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
 import { effectiveCrit } from "../world.ts";
-import { HitElement } from "../../data/types.ts";
+import { HitElement, type StatusPayload } from "../../data/types.ts";
 
 /** Payload status -> popup element attribution (shared with projectiles). */
-export function elementOfStatus(status: any): number {
+export function elementOfStatus(status: StatusPayload | null | undefined): number {
   if (!status) return HitElement.PHYSICAL;
   return status.kind === "burn" ? HitElement.BURN : HitElement.ICE;
 }
@@ -40,7 +40,12 @@ export function applyBurnStatus(
           added = true;
         }
       }
-      const n = sources.filter((s) => s !== 0).length; // 1..3
+      // >= 1 guards the sentinel collision (rev10): sourceId 0 is BOTH the
+      // empty-slot marker and the legacy "tower" id — a 0-source hit used to
+      // compute n = 0 and wipe DPS to baseDps * 0. Real sources always pass a
+      // > 0 entity id (npc.id / tower.id); a 0 hit now degrades to a plain
+      // refresh instead of killing the burn.
+      const n = Math.max(1, sources.filter((s) => s !== 0).length); // 1..3
       // prevCount = Anzahl VOR diesem Treffer — verhindert, dass eine 4.
       // Quelle bei vollem Stack durch n-1 dividiert und die DPS aufbläht.
       const prevCount = added ? n - 1 : n;
@@ -103,12 +108,16 @@ export function applyFrostbite(
  * ctx.deathEvents, damit der Render den killenden Popup-Wert noch am
  * letzten sichtbar Position spawnen kann (rev9b — die Entity wird im
  * selben Step despawnt und der Snapshot-Diff sieht den Kill sonst nie).
+ * rev10: Status-Typung (StatusPayload statt `any`); der Slow-Refresh bricht
+ * nicht mehr mit `return` ab, damit Frostbite AUCH bei aktivem Slow landet
+ * (und standalone-Frostbite ohne Status-Payload nicht blockiert wird);
+ * statusResistance wird wie in frost.ts auf 0..1 geklemmt (?? 0).
  */
 export function applyHit(
   c: SimComponents,
   target: any,
   damage: number,
-  status: any,
+  status: StatusPayload | null | undefined,
   crit: boolean,
   ctx?: GameContext,
   sourceId = 0,
@@ -139,34 +148,42 @@ export function applyHit(
       });
     }
   }
-  if (!status) return;
-
   // Burn-Stacking pro Quelle (Plan v2 2c): geteilte Hilfe mit projectile.ts.
-  if (status.kind === "burn") {
+  if (status && status.kind === "burn") {
     applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId);
     return;
   }
 
-  const resistance = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
-  const factor = Math.max(0, status.factor * (1 - resistance));
+  // Slow lands only when the payload carries one — but the frostbite gate
+  // below runs REGARDLESS: a standalone frostbite hit (no status) on an
+  // already-slowed enemy must still trigger (rev10; used to be blocked by an
+  // early `if (!status) return`).
+  if (status) {
+    // Clamp like frost.ts: resistance is 0..1 by contract; a missing or
+    // out-of-range value must not NaN the factor (rev10 hardening).
+    const rawRes = target.has(Enemy) ? target.get(Enemy).statusResistance : 0;
+    const resistance = Math.min(1, Math.max(0, rawRes ?? 0));
+    const factor = Math.max(0, status.factor * (1 - resistance));
 
-  // Slow lives in its own component (FrostPlan v2 Step 2) — no longer shares
-  // the burn slot, so campfire burn + frost slow coexist.
-  if (target.has(Slow)) {
-    const cur = target.get(Slow);
-    if (cur.remaining > 0) {
+    // Slow lives in its own component (FrostPlan v2 Step 2) — no longer shares
+    // the burn slot, so campfire burn + frost slow coexist.
+    const cur = target.has(Slow) ? target.get(Slow) : null;
+    if (cur && cur.remaining > 0) {
       cur.factor = Math.max(cur.factor, factor);
       cur.remaining = Math.max(cur.remaining, status.duration);
-      return;
+    } else {
+      target.add(Slow, {
+        factor,
+        remaining: status.duration,
+      });
     }
   }
 
-  target.add(Slow, {
-    factor,
-    remaining: status.duration,
-  });
-
-  // Slow landed first (Call-Order) — now the frostbite gate can pass.
+  // Slow landed first (Call-Order) — now the frostbite gate can pass. Runs
+  // for BOTH freshly-added AND refreshed slows (rev10: the refresh branch used
+  // to `return` here, skipping frostbite on an already-slowed target —
+  // projectile.ts masked this by calling applyFrostbite separately) and for
+  // standalone frostbite payloads without a slow status.
   if (frostbite) applyFrostbite(c, target, frostbite.damagePerSecond, frostbite.duration);
 }
 
@@ -243,7 +260,10 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           // Instant hit — crit rolled per shot (deterministic via ctx.rng).
           const crit = effectiveCrit(t.defId, t.critBonusChance, t.critBonusBoost);
           const isCrit = crit.chance > 0 && ctx.rng.next() < crit.chance;
-          applyHit(c, target, isCrit ? t.damage * crit.boost : t.damage, t.status, isCrit, ctx, 0, t.frostbite);
+          // Source = this tower's entity id (> 0): burn stacks per source
+          // entity (Plan v2 2c). Towers carry no Npc comp, so the projectile
+          // system's aggroFromSource ignores them (rev10).
+          applyHit(c, target, isCrit ? t.damage * crit.boost : t.damage, t.status, isCrit, ctx, tower.id, t.frostbite);
           t.cooldownTimer = t.cooldown;
           continue;
         }
@@ -264,21 +284,19 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           radius: t.splashRadius,
           kind: t.kind,
           crit: isCrit,
-          // Per-tower projectile visual for the render layer.
-          visual:
-            t.defId === "cannon" ? "shell"
-            : t.defId === "splash" ? "bomb"
-            : t.defId === "sniper" ? "bullet"
-            : t.defId === "frost" ? "frost"
-            : t.kind === "aoe" ? "bomb"
-            : "shell",
-          tracer: t.defId === "sniper" || t.defId === "frost",
-          // Türme feuern keine Brand-Quellen — Burn-Stacks brauchen
-          // sourceId > 0 (Plan v2 2c), hier immer 0.
-          sourceId: 0,
+          // Declarative projectile look (rev10): Payload.projectileVisual /
+          // Payload.tracer flow through towerStats -> Tower component. The
+          // kind-based fallback keeps towers without an explicit visual
+          // rendering (aoe = bomb, else shell).
+          visual: t.projectileVisual ?? (t.kind === "aoe" ? "bomb" : "shell"),
+          tracer: t.tracer ?? false,
+          // Source = this tower's entity id (> 0, rev10) so a future burn
+          // payload stacks per tower instead of colliding with the 0
+          // empty-slot sentinel. Towers carry no Npc comp — aggro unaffected.
+          sourceId: tower.id,
           status: t.status,
-          // Frostbite-DoT (FrostPlan v2) — v1: einzelne Quelle (sourceId 0),
-          // kein per-source Stacking.
+          // Frostbite-DoT (FrostPlan v2) — eine Quelle pro Turm
+          // (sourceId = tower.id, rev10), kein per-source Stacking.
           frostbite: t.frostbite,
         });
         p.add(Movable, null);

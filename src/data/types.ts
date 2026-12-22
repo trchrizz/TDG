@@ -22,11 +22,32 @@ export interface Payload {
   // Frostbite DoT (frost tower, FrostPlan v2) — optional sibling of `status`.
   // damagePerSecond is RAW (status resistance is applied at tick time).
   frostbite?: { damagePerSecond: number; duration: number };
+  // Declarative projectile look (rev10): render-side visual id
+  // ("shell" | "bomb" | "bullet" | "frost" | ...) and the tracer-bolt flag.
+  // Keeps new elemental towers data-only — the sim no longer hardcodes a
+  // defId -> visual switch (registerAttack falls back to a kind-based
+  // default when omitted).
+  projectileVisual?: string;
+  tracer?: boolean;
 }
 
 export type StatusEffect =
   | { type: "slow"; factor: number; duration: number }
   | { type: "burn"; damagePerSecond: number; duration: number };
+
+// Runtime status payload (sim-internal shape). The data-layer StatusEffect
+// above uses `.type`; sim code that APPLIES statuses works on this `.kind`
+// shape — towerStats() in sim/world.ts converts between the two. Typing
+// applyHit/elementOfStatus/applyStatus with this (instead of `any`, rev10)
+// makes passing a raw StatusEffect a compile error: it has no `.kind`, so
+// burn would silently misclassify as HitElement.ICE and the slow branch
+// would apply a NaN factor.
+export interface StatusPayload {
+  kind: "slow" | "burn";
+  factor: number;
+  damagePerSecond: number;
+  duration: number;
+}
 
 // Crit booster items (rev9): dropped from enemies later, stored on the run
 // context like gold (counts per id) and spent on a single tower via
@@ -353,7 +374,7 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     range: 2.5,
     cooldown: 1.2,
     targeting: "first",
-    payload: { type: "projectile", damage: 12, speed: 24, radius: 0.8 },
+    payload: { type: "projectile", damage: 12, speed: 24, radius: 0.8, projectileVisual: "shell" },
     critChance: 0.03,
     critBoost: 1.1,
     meshRecipe: "cannon",
@@ -370,7 +391,14 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     range: 4.5,
     cooldown: 2.2,
     targeting: "strongest",
-    payload: { type: "projectile", damage: 40, radius: 0, speed: 40 },
+    payload: {
+      type: "projectile",
+      damage: 40,
+      radius: 0,
+      speed: 40,
+      projectileVisual: "bullet",
+      tracer: true,
+    },
     critChance: 0.03,
     critBoost: 1.1,
     meshRecipe: "sniper",
@@ -387,7 +415,7 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     range: 2.8,
     cooldown: 1.8,
     targeting: "closest",
-    payload: { type: "aoe", damage: 8, radius: 1.6, speed: 18 },
+    payload: { type: "aoe", damage: 8, radius: 1.6, speed: 18, projectileVisual: "bomb" },
     critChance: 0.03,
     critBoost: 1.1,
     meshRecipe: "bomber",
@@ -412,6 +440,8 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
       // Frostbite DoT (FrostPlan v2) — scales with the tower's cumulative
       // damageMultiplier (Lv1 1.2 / Lv2 1.44 / Lv3 2.016), like campfire burn.
       frostbite: { damagePerSecond: 1.2, duration: 2.5 },
+      projectileVisual: "frost",
+      tracer: true,
     },
     critChance: 0.03,
     critBoost: 1.1,
@@ -802,10 +832,12 @@ export interface SnapshotEnemy {
   z: number;
   hp: number;
   hpMax: number;
-  // stacks: Anzahl unterschiedlicher Brand-Quellen (Plan v2 2c); 1 bei slow.
+  // Burn-only slot since the FrostPlan v2 split (Step 2) — slow lives in the
+  // dedicated `slow` field below. `factor` was a leftover of the old shared
+  // slot (burn always wrote 0; no consumer ever read it) and is gone (rev10).
+  // stacks: Anzahl unterschiedlicher Brand-Quellen (Plan v2 2c).
   status: {
-    kind: "slow" | "burn";
-    factor: number;
+    kind: "burn";
     damagePerSecond: number;
     stacks: number;
   } | null;

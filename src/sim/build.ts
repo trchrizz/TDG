@@ -72,6 +72,8 @@ export function placeTower(
     splashRadius: stats.splashRadius,
     status: stats.status,
     frostbite: stats.frostbite,
+    projectileVisual: stats.projectileVisual,
+    tracer: stats.tracer,
     critBonusChance: 0,
     critBonusBoost: 0,
   });

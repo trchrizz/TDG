@@ -4,6 +4,7 @@ import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
 import { elementOfStatus, applyBurnStatus, applyFrostbite, aggroEnemyOnNpc } from "./attack.ts";
+import type { StatusPayload } from "../../data/types.ts";
 
 export function registerProjectile(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Projectile, Enemy, Health, Slow, Movable, Dead, Npc } = c;
@@ -15,7 +16,7 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
     ctx: GameContext,
     e: any,
     damage: number,
-    status: any,
+    status: StatusPayload | null | undefined,
     crit: boolean
   ) {
     if (!e.has(Enemy) || !e.has(Position)) return;
@@ -131,7 +132,7 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
   // Direct-hit attribution for render-side damage popups (rev9): bump the
   // seq + record the payload element and crit flag. Crits were rolled at
   // launch (registerAttack).
-  function markHit(e: any, status: any, crit: boolean) {
+  function markHit(e: any, status: StatusPayload | null | undefined, crit: boolean) {
     if (!e.has(Enemy)) return;
     const en = e.get(Enemy);
     en.hitSeq++;
@@ -139,15 +140,17 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
     en.hitElement = elementOfStatus(status);
   }
 
-  function applyStatus(e: any, status: any, sourceId: number) {
+  function applyStatus(e: any, status: StatusPayload | null | undefined, sourceId: number) {
     if (!status) return;
     // Burn-Stacking pro Quelle (Plan v2 2c) — geteilte Hilfe (attack.ts).
     if (status.kind === "burn") {
       applyBurnStatus(c, e, status.damagePerSecond, status.duration, sourceId);
       return;
     }
-    const resistance = e.has(Enemy) ? e.get(Enemy).statusResistance : 0;
-    const factor = Math.max(0, status.factor * (1 - resistance));
+    // Clamp like frost.ts / applyHit (rev10): undefined or out-of-range
+    // resistance must not NaN the factor.
+    const rawRes = e.has(Enemy) ? e.get(Enemy).statusResistance : 0;
+    const factor = Math.max(0, status.factor * (1 - Math.min(1, Math.max(0, rawRes ?? 0))));
 
     // Slow lives in its own component (FrostPlan v2 Step 2) — burn and slow
     // no longer clobber each other.
