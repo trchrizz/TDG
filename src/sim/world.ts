@@ -222,8 +222,9 @@ export function defineComponents(world: ECSWorld): SimComponents {
       factor: number;
       damagePerSecond: number;
       remaining: number;
-      // Nur burn (Plan v2 2c): Quellen-IDs (NPC-IDs), max. 3 verschieden,
-      // 0 = frei. Stack-DPS = Basis-DPS × Anzahl unterschiedlicher Quellen.
+      // Nur burn (Plan v2 2c): Quellen-IDs (NPC-IDs), max.
+      // BURN_RULES.maxStacks verschieden, 0 = frei. Stack-DPS =
+      // Basis-DPS × Anzahl unterschiedlicher Quellen.
       sources?: number[];
     }>("Status"),
     // Split out of Status (FrostPlan v2 Step 2): slow no longer shares a slot

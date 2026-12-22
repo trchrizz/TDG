@@ -4,7 +4,7 @@ import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
 import { effectiveCrit } from "../world.ts";
 import {
-  HitElement,
+  BURN_RULES,
   elementMultiplier,
   toHitElement,
   type Element,
@@ -12,17 +12,12 @@ import {
   type StatusPayload,
 } from "../../data/types.ts";
 
-/** Payload status -> popup element attribution (shared with projectiles). */
-export function elementOfStatus(status: StatusPayload | null | undefined): number {
-  if (!status) return HitElement.PHYSICAL;
-  return status.kind === "burn" ? HitElement.FIRE : HitElement.ICE;
-}
-
 /**
  * Burn-Stacking pro Quelle (Plan v2 2c, geteilt von attack.ts +
- * projectile.ts): Max. 3 verschiedene Quellen (Werfer-IDs). Ein bekannter
- * Source refresht nur die Duration; ein neuer belegt einen freien Slot und
- * hebt die DPS auf Basis-DPS × Anzahl. Downgrade-Schutz: die Basis-DPS wird
+ * projectile.ts): Max. BURN_RULES.maxStacks verschiedene Quellen
+ * (Werfer-IDs). Ein bekannter Source refresht nur die Duration; ein neuer
+ * belegt einen freien Slot und hebt die DPS auf Basis-DPS × Anzahl.
+ * Downgrade-Schutz: die Basis-DPS wird
  * nie unter das Unit-DPS des aktuellen Treffers gedrückt; ein voll besetzter
  * Stack (4. Quelle) ändert nichts.
  */
@@ -37,7 +32,8 @@ export function applyBurnStatus(
   if (target.has(Status)) {
     const cur = target.get(Status);
     if (cur.remaining > 0 && cur.kind === "burn") {
-      const sources: number[] = cur.sources ?? [0, 0, 0];
+      const sources: number[] =
+        cur.sources ?? new Array(BURN_RULES.maxStacks).fill(0);
       const known = sources.includes(sourceId);
       let added = false;
       if (!known) {
@@ -68,7 +64,7 @@ export function applyBurnStatus(
     factor: 0,
     damagePerSecond: unitDps,
     remaining: duration,
-    sources: [sourceId, 0, 0],
+    sources: [sourceId, ...new Array(BURN_RULES.maxStacks - 1).fill(0)],
   });
 }
 
@@ -169,7 +165,9 @@ export function applyHit(
         defId: en.defId,
         damage: finalDamage,
         element: en.hitElement,
-        crit,
+        // Numeric 0/1 — unified with SnapshotEnemy.hitCrit (Step 8); the
+        // snapshot contract keeps its flags numeric.
+        crit: crit ? 1 : 0,
         hitEffectiveness: en.hitEffectiveness, // same key as SnapshotDeath
       });
     }

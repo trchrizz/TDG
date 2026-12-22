@@ -266,7 +266,7 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
                     <td>{Math.round(d.health * enemyWaveHpMult(wave))}</td>
                     <td>{fmt(d.speed * enemyWaveSpeedMult(wave))}</td>
                     <td>{enemyWaveReward(d.reward, wave)}</td>
-                    <td>{fmt(enemyWaveStatusRes(d.statusResistance ?? 0, wave))}</td>
+                    <td>{fmt(enemyWaveStatusRes(d.statusResistance, wave))}</td>
                   </tr>
                 ))}
               </tbody>

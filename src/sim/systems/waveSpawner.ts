@@ -88,7 +88,7 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       waypointIndex: 0,
       reward,
       damage: def.damage,
-      statusResistance: enemyWaveStatusRes(def.statusResistance ?? 0, w),
+      statusResistance: enemyWaveStatusRes(def.statusResistance, w),
       // Static freeze immunity (FrostPlan v2) — no wave scaling.
       immuneChance: def.immuneChance,
       // Damage element (beforeScaling Step 3): target side of ELEMENT_MATRIX;

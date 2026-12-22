@@ -176,7 +176,8 @@ function spawnTestEnemy(
     damage: def.damage,
     // From the def (tank carries 0.5) — a hardcoded 0 would silently mask
     // statusResistance scaling in tests (see Frost-baseline, FrostPlan.md).
-    statusResistance: def.statusResistance ?? 0,
+    // Required on EnemyDef since Step 8 — no `?? 0` fallback needed.
+    statusResistance: def.statusResistance,
     // From the def (runner 0.25 / tank 0.5 / boss 0.75) — frost.ts rolls
     // against it on the freeze trigger (FrostPlan v2, Step 10 test 6).
     immuneChance: def.immuneChance,
@@ -686,7 +687,10 @@ test("killing direct hit logs a snapshot death event (rev9b)", () => {
     for (const d of snap.deaths) {
       assert.ok(Number.isFinite(d.x) && Number.isFinite(d.z), "death position finite");
       assert.ok(d.damage > 0, "death event carries the killing damage");
-      assert.equal(typeof d.crit, "boolean");
+      assert.ok(
+        d.crit === 0 || d.crit === 1,
+        "death crit flag is numeric 0/1 (Step 8 unification with hitCrit)"
+      );
       // The killed entity must already be gone — that is exactly why the
       // render needs this event instead of a hitSeq diff. Matched by entity
       // ID (unique per run), not defId+x: two living same-type enemies could

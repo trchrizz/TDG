@@ -32,7 +32,7 @@ Legend: ✅ still valid / actionable. (Stale / already-done claims were audited 
 | `npcCombatSystem`/`blockerCombatSystem` (systems/buildings.ts) call `applyHit` with no element | ✅ confirmed |
 Cross-reference note: `Docs/ElementWorldsPlan.md` already plans per-world element *themes* (`ElementId`, BiomeTheme). That audit explicitly says do NOT merge those with `HitElement` — the same separation applies to this damage-`Element` proposal: world theme ≠ damage element namespace.
 
-> **Progress (2026-12-22):** Steps 1–7 are implemented and verified (`tsc --noEmit` green, 45/45 tests after each step; Step 6 added the pipeline test, Step 7 is render-only). The table above records the pre-Step-2 audit state — see the ✅ markers in §5 for what has landed since.
+> **Progress (2026-12-22):** Steps 1–8 are implemented and verified (`tsc --noEmit` green, 45/45 tests after each step; Step 6 added the pipeline test, Step 7 is render-only, Step 8 is the non-functional cleanup pass). The table above records the pre-Step-2 audit state — see the ✅ markers in §5 for what has landed since.
 
 ---
 
@@ -203,7 +203,9 @@ types.ts
 - `damagePopups.ts`: consume `hitEffectiveness` (super-effective / resisted cue), plus `thawing` / projectile element if added in Step 6.
 - Run `npx tsc --noEmit && npm test` again.
 
-**Step 8 — Cleanup pass (separate commit).**
+**Step 8 — Cleanup pass (separate commit).** ✅ DONE (2026-12-22)
+
+> Non-functional `types.ts` tidying: added `type RGB = [number, number, number]` (used by all four def interfaces — Tower/Enemy/Building/Npc). Removed the unused `MapTile` interface and retyped `MapDef.tiles` as `(0 | 1 | 2)[]` — the kind encoding (0 = ground, 1 = path, 2 = obstacle) now lives in the `tiles` field comment; every write site is a literal (`buildRouteTiles`, the river/scatter bake in `context.ts`), tsc-verified. Stale comments fixed: beacon is at **(0,18)** and the trunk description now matches the actual route geometry (short+long share the row-0/col-8 upper stretch and re-merge on row 15; mid runs its own line); `immuneChance` only gates the **freeze roll** (frost.ts), not slow/burn; `WaveEntry.route` omission now documented as the per-def `chanceShort/Mid/Long` roll (`waveSpawner.rollRoute`). `SnapshotDeath.crit` unified to **`0 | 1`** matching `SnapshotEnemy.hitCrit` — `applyHit` pushes `crit ? 1 : 0`, the `entitySync` ternary works unchanged, test assertion updated. Added **`BURN_RULES`** beside `FROST_RULES` (`maxStacks: 3`) and consumed it in `applyBurnStatus` (sentinel array + initial stack derived from the constant instead of `[0, 0, 0]`); `world.ts` Status comment updated. `EnemyDef.statusResistance` is now **required** with `0` on grunt/runner/boss (tank keeps 0.5); the now-dead `?? 0` fallbacks removed at waveSpawner / DebugPanel / the test helper. Deleted dead `elementOfStatus` (Step 4's note) and fixed the `StatusPayload` comment that referenced it. Confirmed absent and left out: `ELEMENT_REACTIONS`, `flying`/`canTargetFlying`, `statusImmuneScale`, `physicalResist` (§6.2 deferral). tsc clean, 45/45 green.
 - Non-functional `types.ts` tidying: `type RGB` alias, `MapTile`, stale comments (beacon "(19,18)", `immuneChance` "(slow / burn)", `WaveEntry.route`), `hitCrit: number` vs `crit: boolean`, and `BURN_RULES` mirroring `FROST_RULES`.
 - Making `EnemyDef.statusResistance: number` **required** lands here (not Step 2). Step 1 kept it optional; when you make it required, set `0` on grunt/runner/boss so nothing misses it (waveSpawner already does `def.statusResistance ?? 0`).
 - Leave `ELEMENT_REACTIONS`, `flying`/`canTargetFlying`, and `statusImmuneScale` **out** until those features are actually built.

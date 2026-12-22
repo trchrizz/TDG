@@ -10,6 +10,11 @@ export type TargetingMode = "first" | "strongest" | "closest" | "last";
 
 export type PayloadKind = "projectile" | "beam" | "aoe";
 
+// Shared primitive: 0..1 RGB triple. Used by every content-def color field
+// (TowerDef / EnemyDef / BuildingDef / NpcDef) — one alias instead of four
+// repeated tuples (beforeScaling Step 8).
+export type RGB = [number, number, number];
+
 // --- Damage elements & status kinds (beforeScaling step 1) -----------------
 // Element is the DAMAGE namespace (what a hit / DoT is made of); StatusKind is
 // the EFFECT namespace (what a status applies). They are deliberately kept
@@ -88,10 +93,9 @@ export type StatusEffect =
 // Runtime status payload (sim-internal shape). The data-layer StatusEffect
 // above uses `.type`; sim code that APPLIES statuses works on this `.kind`
 // shape — towerStats() in sim/world.ts converts between the two. Typing
-// applyHit/elementOfStatus/applyStatus with this (instead of `any`, rev10)
-// makes passing a raw StatusEffect a compile error: it has no `.kind`, so
-// burn would silently misclassify as HitElement.ICE and the slow branch
-// would apply a NaN factor.
+// applyHit (and the shared burn/slow helpers) with this instead of `any`
+// (rev10) makes passing a raw StatusEffect a compile error: it has no
+// `.kind`, so applyHit's burn/slow dispatch would silently apply nothing.
 export interface StatusPayload {
   kind: "slow" | "burn";
   factor: number;
@@ -132,7 +136,7 @@ export interface TowerDef {
   // Maps to a procedural mesh builder in render/meshes.ts.
   meshRecipe: string;
   // Color used for the kitbashed geometry (vertex colors, no textures).
-  color: [number, number, number];
+  color: RGB;
   upgradeTiers?: {
     cost: number;
     rangeMultiplier: number;
@@ -161,8 +165,10 @@ export interface EnemyDef {
   // which only gates the freeze trigger (frost.ts). Consumers: applyHit / frost
   // (beforeScaling Steps 4–5); no enemy content uses it yet.
   statusImmunities?: StatusKind[];
-  // Status resistance (0 = fully susceptible, 1 = immune).
-  statusResistance?: number;
+  // Status resistance (0 = fully susceptible, 1 = immune). REQUIRED (Step 8):
+  // every enemy def sets it explicitly — grunt/runner/boss carry 0. Wave
+  // scaling adds on top at spawn (enemyWaveStatusRes, capped at 0.85).
+  statusResistance: number;
   // --- Tuning fields (0..1 unless noted) ---------------------------------
   // Chance a hit from this enemy crits (melee/contact — wired later).
   critChance: number;
@@ -177,7 +183,10 @@ export interface EnemyDef {
   chanceGoldMulti: number;
   // Chance this enemy spawns as an elite (stats/reward scaling TBD).
   chanceElite: number;
-  // Chance status effects (slow / burn) are fully immune on this enemy.
+  // Chance the freeze roll RESISTS (frost.ts: meter >= 1 → rng.next() <
+  // immuneChance = resisted — no freeze, resist lockout instead). Does NOT
+  // gate burn/slow/frostbite: those consult statusImmunities /
+  // statusResistance (beforeScaling Step 5).
   immuneChance: number;
   // Chance this enemy drops an item of each kind on death (0..1). Effects
   // (shield amount, buff magnitude) TBD in tuning.
@@ -191,7 +200,7 @@ export interface EnemyDef {
   // Seconds between melee hits on a blocker NPC.
   meleeCooldown: number;
   meshRecipe: string;
-  color: [number, number, number];
+  color: RGB;
 }
 
 // --- Buildings (Guard Post / Outpost) --------------------------------------
@@ -205,7 +214,7 @@ export interface BuildingDef {
   // Maps to a procedural mesh builder in render/meshes.ts.
   meshRecipe: string;
   // Glow-/Tint-Akzent wie Türme.
-  color: [number, number, number];
+  color: RGB;
   // Garnison-Typ (key into NPC_DEFS).
   npcDefId: string;
   // Pro Tier explizit: [Lv1, Lv2, Lv3].
@@ -273,7 +282,7 @@ export interface NpcDef {
   // (= THROW_RELEASE in render/npcs.ts, damit die Wurf-Animation passt).
   throwWindup?: number;
   meshRecipe: string;
-  color: [number, number, number];
+  color: RGB;
 }
 
 export interface WaveEntry {
@@ -281,18 +290,14 @@ export interface WaveEntry {
   defId: string;
   count: number;
   spacing: number;
-  // Route this group walks. When omitted, enemies take the long route
-  // (per-enemy default weights come later via EnemyDef).
+  // Route this group walks. When omitted, each enemy rolls its own route
+  // from its EnemyDef chanceShort/chanceMid/chanceLong odds (normalized;
+  // all-zero falls back to "mid" — waveSpawner.rollRoute).
   route?: RouteName;
 }
 
 export interface WaveDef {
   groups: WaveEntry[];
-}
-
-export interface MapTile {
-  // 0 = buildable ground, 1 = path/impassable, 2 = decorative/obstacle.
-  kind: 0 | 1 | 2;
 }
 
 export interface MapDef {
@@ -306,8 +311,11 @@ export interface MapDef {
   // Grid dimensions in tiles.
   width: number;
   height: number;
-  // Row-major grid of tile kinds.
-  tiles: number[];
+  // Row-major grid of tile kinds: 0 = buildable ground, 1 = path/impassable,
+  // 2 = decorative/obstacle (river water + flora scatter, baked per run in
+  // buildContext). Typed as the literal union so stray tile ids can't creep
+  // in (Step 8 — replaces the unused MapTile interface).
+  tiles: (0 | 1 | 2)[];
   // Waypoint tile indices (row * width + col), in order. Kept as an alias of
   // `routes.mid` for legacy render helpers (spawn cave, beacon, river source).
   waypoints: number[];
@@ -530,6 +538,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 20,
     speed: 2.2,
     damage: 1,
+    statusResistance: 0,
     critChance: 0.05,
     critBoost: 2,
     chanceShort: 0.25,
@@ -554,6 +563,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 12,
     speed: 4.2,
     damage: 1,
+    statusResistance: 0,
     critChance: 0.1,
     critBoost: 2,
     chanceShort: 0.05,
@@ -603,6 +613,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     health: 600,
     speed: 1.2,
     damage: 10,
+    statusResistance: 0,
     critChance: 0.25,
     critBoost: 2.5,
     chanceShort: 0.03,
@@ -758,8 +769,12 @@ export const BUILDING_LIST: BuildingDef[] = [
 // plain-01 routes — authored as [col, row] corner points and converted to
 // flat tile indices (row * width + col) below, so the board size lives in ONE
 // place (PLAIN01_WIDTH/HEIGHT). Consecutive points must share a row or a col
-// (axis-aligned runs). All three routes share the trunk (2,0) -> (2,4) and
-// merge again at the bottom row for the final approach to the beacon (19,18).
+// (axis-aligned runs). All three routes start at the spawn (2,0) and end at
+// the beacon (0,18). short + long share the row-0 / col-8 upper stretch,
+// diverge below row 9 (short: straight down col 8; long: row 9 / col 17),
+// re-merge on row 15 and share the col-5 / row-18 run into the beacon; mid
+// runs its own col-2 / row-6 / col-14 line and converges on the final
+// row-18 approach.
 const PLAIN01_WIDTH = 20;
 const PLAIN01_HEIGHT = 20;
 
@@ -817,7 +832,11 @@ const PLAIN01_ROUTES: MapRoutes = {
 
 // Paint tile === 1 on every cell walked by any route (waypoints are connected
 // by axis-aligned runs, so walking each segment covers the whole road).
-function buildRouteTiles(width: number, height: number, routes: MapRoutes): number[] {
+function buildRouteTiles(
+  width: number,
+  height: number,
+  routes: MapRoutes
+): (0 | 1 | 2)[] {
   const tiles = new Array(width * height).fill(0);
   for (const wps of [routes.short, routes.mid, routes.long]) {
     for (let i = 0; i < wps.length - 1; i++) {
@@ -914,6 +933,19 @@ export const FROST_RULES = Object.freeze({
   resistLockout: 1.5,
 });
 
+// Burn rules (Plan v2 2c) — single source of truth for burn stacking,
+// mirroring FROST_RULES. Consumed by sim/systems/attack.ts (applyBurnStatus);
+// render only reads the resulting snapshot fields (SnapshotEnemy.status).
+// Burn DoT ticks scale with the ELEMENT_MATRIX ("fire" vs the target's
+// element) like every other damage source — see the note above FROST_RULES.
+export const BURN_RULES = Object.freeze({
+  // Max distinct burn sources (source entity ids) on one enemy: a known
+  // source only refreshes duration, a new source takes a free slot and lifts
+  // the DPS to base × source count. A 4th source on a full stack changes
+  // nothing (downgrade-protected — see applyBurnStatus).
+  maxStacks: 3,
+});
+
 export interface SnapshotEnemy {
   id: number;
   defId: string;
@@ -924,7 +956,8 @@ export interface SnapshotEnemy {
   // Burn-only slot since the FrostPlan v2 split (Step 2) — slow lives in the
   // dedicated `slow` field below. `factor` was a leftover of the old shared
   // slot (burn always wrote 0; no consumer ever read it) and is gone (rev10).
-  // stacks: Anzahl unterschiedlicher Brand-Quellen (Plan v2 2c).
+  // stacks: Anzahl unterschiedlicher Brand-Quellen (Plan v2 2c, capped at
+  // BURN_RULES.maxStacks).
   status: {
     kind: "burn";
     damagePerSecond: number;
@@ -987,7 +1020,9 @@ export interface SnapshotDeath {
   defId: string;
   damage: number;
   element: number; // HitElement
-  crit: boolean;
+  // Numeric 0/1 like SnapshotEnemy.hitCrit — the snapshot contract keeps its
+  // flags numeric (Step 8 unification; applyHit pushes crit ? 1 : 0).
+  crit: 0 | 1;
   // beforeScaling §5 Steps 4/6: matchup cue pushed by applyHit (1 = super-
   // effective, -1 = resisted, 0 = neutral); the renderer consumes it in
   // Step 7. Optional so death pushes from paths that haven't computed a
