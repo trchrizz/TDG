@@ -8,7 +8,7 @@ import { HitElement, type StatusPayload } from "../../data/types.ts";
 /** Payload status -> popup element attribution (shared with projectiles). */
 export function elementOfStatus(status: StatusPayload | null | undefined): number {
   if (!status) return HitElement.PHYSICAL;
-  return status.kind === "burn" ? HitElement.BURN : HitElement.ICE;
+  return status.kind === "burn" ? HitElement.FIRE : HitElement.ICE;
 }
 
 /**

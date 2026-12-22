@@ -660,7 +660,7 @@ export class EntitySyncController {
     for (const d of snap.deaths) {
       const type = d.crit
         ? DamageType.CRIT
-        : d.element === HitElement.BURN
+        : d.element === HitElement.FIRE
           ? DamageType.FIRE
           : d.element === HitElement.ICE
             ? DamageType.FROST
@@ -730,7 +730,7 @@ export class EntitySyncController {
           const type =
             e.hitCrit === 1
               ? DamageType.CRIT
-              : e.hitElement === HitElement.BURN
+              : e.hitElement === HitElement.FIRE
                 ? DamageType.FIRE
                 : e.hitElement === HitElement.ICE
                   ? DamageType.FROST

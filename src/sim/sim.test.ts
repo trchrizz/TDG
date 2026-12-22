@@ -180,6 +180,10 @@ function spawnTestEnemy(
     // From the def (runner 0.25 / tank 0.5 / boss 0.75) — frost.ts rolls
     // against it on the freeze trigger (FrostPlan v2, Step 10 test 6).
     immuneChance: def.immuneChance,
+    // Same passthroughs as waveSpawner (beforeScaling Step 3) so headless
+    // fixtures match the real spawner.
+    element: def.element ?? "physical",
+    statusImmunities: def.statusImmunities,
     speed: speedOverride ?? def.speed * 0.5,
     engagedNpcId: null,
     meleeTimer: 0,
@@ -187,6 +191,7 @@ function spawnTestEnemy(
     hitSeq: 0,
     hitElement: 0,
     hitCrit: 0,
+    hitEffectiveness: 0,
   });
   return e;
 }

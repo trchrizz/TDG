@@ -10,9 +10,59 @@ export type TargetingMode = "first" | "strongest" | "closest" | "last";
 
 export type PayloadKind = "projectile" | "beam" | "aoe";
 
+// --- Damage elements & status kinds (beforeScaling step 1) -----------------
+// Element is the DAMAGE namespace (what a hit / DoT is made of); StatusKind is
+// the EFFECT namespace (what a status applies). They are deliberately kept
+// separate. HitElement below stays a compact numeric render attribution, and
+// Docs/ElementWorldsPlan.md's world-theme ElementId is a THIRD, separate
+// namespace — world theme ≠ damage element.
+//
+// Design rules (beforeScaling.md §1):
+// - "Weak against" uses 1 / 1.3 ≈ 0.77, not 0.7 — a 1.3 / 0.7 split quietly
+//   punishes wrong matchups slightly harder than it rewards good ones.
+// - "physical" stays 1.0 against everything (no weaknesses, no resists) until
+//   armor exists, so Cannon/Sniper remain reliable fallback towers.
+// - No 0 / 0.5 hard-blocks on normal enemies; 0.75–0.8 rewards matching
+//   elements without making a placed tower feel completely dead.
+// - The matrix multiplies BOTH direct hits and elemental DoT ticks (burn /
+//   frostbite) — see the note by FROST_RULES so tick loops don't diverge.
+// - Only list elements you plan to support; the matrix is sparse (missing
+//   pairs default to 1.0 neutral).
+
+export type Element =
+  | "physical"
+  | "fire"
+  | "ice"
+  | "water"
+  | "earth"
+  | "wind"
+  | "lightning"
+  | "light"
+  | "darkness";
+
+export type StatusKind = "slow" | "burn" | "frostbite" | "freeze";
+
+// Sparse matchup matrix: missing pairs default to 1.0 (neutral). Add
+// matchups only as those elements actually ship.
+export const ELEMENT_MATRIX: Partial<
+  Record<Element, Partial<Record<Element, number>>>
+> = Object.freeze({
+  fire: { ice: 1.3, fire: 0.77 },
+  ice: { fire: 0.77, wind: 1.3, ice: 0.77 },
+});
+
+// Safe helper — never returns undefined/NaN on missing entries.
+export function elementMultiplier(atk: Element, def: Element): number {
+  return ELEMENT_MATRIX[atk]?.[def] ?? 1;
+}
+
 export interface Payload {
   type: PayloadKind;
   damage: number;
+  // Damage element of this payload (default "physical"; frost = "ice").
+  // Drives the ELEMENT_MATRIX matchup against the target's element; burn /
+  // frostbite DoT ticks scale with the same matrix (design rules above).
+  element?: Element;
   // Shared / splash radius depending on payload type.
   radius?: number;
   // Projectile flight speed (world units / second). Only for `projectile`.
@@ -102,6 +152,15 @@ export interface EnemyDef {
   speed: number;
   // Damage dealt to the base when the enemy reaches the end.
   damage: number;
+  // Damage element this enemy is made of (default "physical" — grunt/runner/
+  // tank/boss stay neutral until elemental variants ship). Target side of the
+  // ELEMENT_MATRIX matchup; also used for enemy melee once NPC hits read it.
+  element?: Element;
+  // beforeScaling §2: hard per-status immunities (e.g. a fire elemental is
+  // immune to burn yet still slowable). Separate from the scalar immuneChance,
+  // which only gates the freeze trigger (frost.ts). Consumers: applyHit / frost
+  // (beforeScaling Steps 4–5); no enemy content uses it yet.
+  statusImmunities?: StatusKind[];
   // Status resistance (0 = fully susceptible, 1 = immune).
   statusResistance?: number;
   // --- Tuning fields (0..1 unless noted) ---------------------------------
@@ -182,6 +241,9 @@ export interface NpcDef {
   health: number;
   // NPC-Schlag (Basiswert; Tier-Multiplizizer kommen vom Gebäude).
   damage: number;
+  // Damage element of this NPC's attacks (default "physical"). The campfire
+  // fire-thrower is "fire" so its burn ticks scale with ELEMENT_MATRIX.
+  element?: Element;
   // Sekunden zwischen NPC-Schlägen.
   attackCooldown: number;
   // Nahkampf-Distanz (Tiles) — Fallback, falls attackRangeTiers fehlt.
@@ -236,6 +298,11 @@ export interface MapTile {
 export interface MapDef {
   id: string;
   displayName: string;
+  // Optional damage-element theme tag (default "physical"). NOTE: this is the
+  // DAMAGE element namespace, NOT the world-theme ElementId planned in
+  // Docs/ElementWorldsPlan.md (which keeps themes on WorldDef.themeId).
+  // Lighting / wave-bias systems can read this later.
+  element?: Element;
   // Grid dimensions in tiles.
   width: number;
   height: number;
@@ -435,6 +502,7 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     payload: {
       type: "projectile",
       damage: 3,
+      element: "ice", // frost = ice element (ELEMENT_MATRIX matchup)
       speed: 28,
       status: { type: "slow", factor: 0.5, duration: 1.5 },
       // Frostbite DoT (FrostPlan v2) — scales with the tower's cumulative
@@ -649,6 +717,7 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     critChance: 0.03,
     critBoost: 1.1,
     mode: "ranged",
+    element: "fire", // fire element: burn ticks + hits scale via ELEMENT_MATRIX
     projectileSpeed: 6.5,
     throwWindup: 0.15, // = THROW_RELEASE in render/npcs.ts
     burn: { damagePerSecond: 2, duration: 3 }, // skaliert mit damageMultiplier
@@ -799,15 +868,35 @@ export const MAPS: Record<string, MapDef> = {
 // Direct hits bump Enemy.hitSeq and record their element; DoT ticks do NOT
 // bump the seq, so the render layer distinguishes "hit this frame" (diff of
 // hitSeq) from "burn tick" precisely — no damage-size heuristics.
+// beforeScaling §1: BURN renamed to FIRE to align with the Element namespace
+// (burn is a STATUS, fire is the ELEMENT); numeric values are unchanged.
 export const HitElement = Object.freeze({
   PHYSICAL: 0,
-  BURN: 1,
+  FIRE: 1,
   ICE: 2,
 });
+
+// beforeScaling §5 Step 2: map the damage Element namespace onto the compact
+// numeric HitElement used for snapshot/render attribution. Physical stays 0;
+// fire/ice are direct; any future element falls back to PHYSICAL until
+// damagePopups supports more (no silent NaN/undefined in the render layer).
+export function toHitElement(element: Element): number {
+  switch (element) {
+    case "fire":
+      return HitElement.FIRE;
+    case "ice":
+      return HitElement.ICE;
+    default:
+      return HitElement.PHYSICAL;
+  }
+}
 
 // Frost rules (FrostPlan v2) — single source of truth for the freeze meter,
 // FROZEN duration, thaw window and resist lockout. Consumed by
 // sim/systems/frost.ts; render only reads the resulting snapshot fields.
+// Element matchup (beforeScaling §1): frostbite DoT ticks scale with
+// ELEMENT_MATRIX ("ice" vs the target's element) alongside direct hits — keep
+// the tick loop in sync with that rule.
 export const FROST_RULES = Object.freeze({
   // Freeze-meter growth per second while frostbite ticks on a slowed enemy
   // (before the capped resistance factor): 0.28/s ≈ 3.6 s to first roll.

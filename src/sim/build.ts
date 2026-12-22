@@ -76,6 +76,10 @@ export function placeTower(
     tracer: stats.tracer,
     critBonusChance: 0,
     critBonusBoost: 0,
+    // Damage element (beforeScaling Step 3) — towerStats resolves it from
+    // payload.element (frost = "ice"); def-level static, upgrades never
+    // change it (same pattern as projectileVisual/tracer).
+    element: stats.element,
   });
   e.add(Movable, null);
   ctx.gold -= def.cost;

@@ -2,7 +2,39 @@ anything i should add to my types which is missing so far? any resistanced or im
 
 Yes—adding Element and a small data-driven matrix makes a lot of sense right now, before you add more towers, NPCs, or elemental enemy variants. Beyond that, there are a few specific gaps in types.ts (some resistance/immunity limitations, missing flags for bosses/tags, and a couple of leftover mismatches from the Frost rework).
 
-1. Element + Element Matrix
+---
+
+## Verification pass (2026-12-22, audited against the codebase)
+
+Legend: ✅ still valid / actionable. (Stale / already-done claims were audited out on 2026-12-22.)
+
+| Claim in this doc | Status |
+|---|---|
+| `HitElement` mixes PHYSICAL/BURN/ICE; no `Element`/`StatusKind`/`ELEMENT_MATRIX`/`elementMultiplier` anywhere | ✅ confirmed |
+| No `element` on `Payload`, `NpcDef`, `EnemyDef`, `MapDef` | ✅ confirmed |
+| No `statusImmunities`, no `physicalResist`/armor, no `rank`/`isBoss`/`tags`, no `flying` | ✅ confirmed |
+| `statusResistance?: number` optional while `immuneChance` required; only tank sets 0.5 | ✅ confirmed (types.ts:106/131) |
+| No `hitEffectiveness` on `SnapshotEnemy`/`SnapshotDeath`; no `element` on `SnapshotProjectile` | ✅ confirmed |
+| Only `freezeResistSeq` exists (no slow/burn resist seqs) | ✅ confirmed |
+| Burn stack cap (3) lives in `attack.ts applyBurnStatus`, not types.ts; no `BURN_RULES` | ✅ confirmed |
+| `chanceGoldMulti`, `chanceElite`, four `probItem*` still "TBD in tuning" | ✅ confirmed |
+| `SnapshotEnemy.hitCrit: number` vs `SnapshotDeath.crit: boolean` mismatch | ✅ confirmed |
+| `MapTile` interface unused; `MapDef.tiles` is `number[]` | ✅ confirmed |
+| `immuneChance` comment still says "(slow / burn)" but only gates the freeze trigger | ✅ confirmed (frost.ts rolls `next() >= en.immuneChance` only) |
+| `WaveEntry.route` comment says omitted → "long route", but `waveSpawner.rollRoute` uses per-def `chanceShort/Mid/Long` | ✅ confirmed stale comment |
+| Beacon comment says (19,18) but all `PLAIN01_PATHS` end at [0,18]; beacon = last waypoint | ✅ confirmed stale comment |
+| cannon `radius: 0.8` ignored (projectile.ts only splashes when `kind === "aoe"`) | ✅ confirmed |
+| Asymmetric status fields (TowerDef `status`+`frostbite` vs NpcDef `burn`) | ✅ confirmed |
+| `world.get()` returns `any` (ecs.ts:25) — silent-undefined risk is real | ✅ confirmed |
+| `applyHit` derives `hitElement` from `elementOfStatus(status)`; no explicit `element` param | ✅ confirmed |
+| `registerAttack` does not store an element on Projectile | ✅ confirmed |
+| `snapshot.ts` forwards no `hitEffectiveness` | ✅ confirmed |
+| `npcCombatSystem`/`blockerCombatSystem` (systems/buildings.ts) call `applyHit` with no element | ✅ confirmed |
+Cross-reference note: `Docs/ElementWorldsPlan.md` already plans per-world element *themes* (`ElementId`, BiomeTheme). That audit explicitly says do NOT merge those with `HitElement` — the same separation applies to this damage-`Element` proposal: world theme ≠ damage element namespace.
+
+---
+
+1. Element + Element Matrix - DONE
 Start with a real Element union and keep it separate from status names. Right now HitElement mixes an element (ICE), a damage type (PHYSICAL), and a status (BURN). Splitting them keeps things clean if you later add non-burn Fire AoE or elemental reactions (like Steam/Shatter):   
 types.ts
 
@@ -78,7 +110,7 @@ Only add these as the features actually get wired—don't bloat types.ts with un
 
 EnemyDef.rank?: "normal" | "elite" | "boss" (or isBoss?: boolean): Right now there is no way to tell a boss from a normal enemy except checking defId === "boss", which breaks as soon as you add a second boss (e.g. an ice/fire boss). Same idea for optional tags?: string[] if you ever want bonus damage vs. "armored", "flying", etc.
 
-flying?: boolean on EnemyDef + canTargetFlying?: boolean on TowerDef / NpcDef: Only if flying waves are on your roadmap.
+NO FLYING flying?: boolean on EnemyDef + canTargetFlying?: boolean on TowerDef / NpcDef: Only if flying waves are on your roadmap.
 
 Snapshot feedback fields for the matrix & future Phase 4:
 
@@ -95,8 +127,6 @@ Data-driven ELEMENT_REACTIONS (later, not now): Since burn, slow, and freeze alr
 
 4. Existing mismatches & cleanup catches in types.ts
 Good things to tighten while you're already editing the file:
-
-SnapshotEnemy.status.kind is still "slow" | "burn" (and the comment above it still mentions 1 bei slow), even though the slow field comment right below confirms status is now burn-only. Narrow kind to "burn" (and drop factor if unused) so TypeScript catches stray writes.
 
 EnemyDef.statusResistance?: number is optional, whereas immuneChance is required—only tank sets statusResistance: 0.5. Making statusResistance: number required (0 on grunt/runner/boss) removes silent undefined traps like the immuneChance bug from the Frost rework.
 
@@ -119,30 +149,79 @@ Asymmetric status fields: TowerDef.payload uses status (burn/slow) + frostbite, 
 Optional polish: Alias type RGB = [number, number, number] for the repeated color tuples across towers, enemies, buildings, and NPCs.   
 types.ts
 
-If you want, share how your damage / applyHit function applies hits right now, and I can sketch the exact minimal element + statusImmunities diff across types.ts, attack.ts, and snapshot.ts.
+5. Corrected implementation order (Steps 2–8)
 
+> **Supersedes the earlier (inverted) §5/§6 ordering.** The old plan listed `attack.ts` / `snapshot.ts` *before* `world.ts` / the spawners. Because `world.get()` / `entity.get()` returns `any` (ecs.ts), TypeScript cannot catch a missing component field: `en.element`, `en.statusImmunities`, `t.element` would silently read as `undefined` and fall back to defaults, making the element/immunity wiring a silent no-op with **zero compile errors**. The component schemas and the spawn sites must land **before** their consumers. Work top-to-bottom; every step keeps `tsc --noEmit` green.
 
-1. - moved  already done as bugfix
+**Step 2 — `world.ts`: component schemas & stat builders first.**
+- `Enemy` component: add `element: Element`, `statusImmunities?: StatusKind[]`, and `hitEffectiveness: -1 | 0 | 1` (0 = neutral).
+- `Tower` component: add `element: Element`. `Projectile` component: add `element: Element`.
+- The `Npc` component does **not** store attack stats (they are resolved per-hit by `npcStats()`), so it needs **no** new field — instead wire `element` through the `npcStats()` return (`element: npc.element ?? "physical"`).
+- `towerStats()`: pass through `element: payload.element ?? "physical"` — this flows into the Tower component and from there onto spawned Projectiles.
+- Prerequisite helper for Step 4: add `toHitElement(element: Element): number` to `types.ts` next to `HitElement` (physical→PHYSICAL, fire→FIRE, ice→ICE; future elements→PHYSICAL until popups support them). Pure mapping, no deps.
 
-2. What's missing across these three files for Elements + Immunitiestypes_2.ts:Add Element, StatusKind, ELEMENT_MATRIX, and elementMultiplier(atk, def) (replacing or mapping cleanly into HitElement, which currently mixes PHYSICAL, BURN, and ICE).Add element?: Element on Payload, NpcDef, and EnemyDef, plus statusImmunities?: StatusKind[] on EnemyDef, and make statusResistance: number required.Add hitEffectiveness?: -1 | 0 | 1 on SnapshotEnemy and SnapshotDeath if popups will show strong/weak cues, and consider thawing: boolean on SnapshotEnemy if UI/render needs to distinguish freezeMeter === 0 (untouched) from thaw/resist lockout.Narrow SnapshotEnemy.status.kind to "burn" (and drop factor).   attack.ts:Stop deriving hitElement from elementOfStatus(status) inside applyHit—accept an explicit element?: Element so non-DoT elemental hits (e.g., Fire burst without burn, Ice hit without slow) keep the right element.Store element: t.element on spawned Projectile entities in registerAttack, and pass tower.id (instead of 0) as sourceId if towers will ever burn.Apply elementMultiplier(atkElement, targetElement) before subtracting HP and before recording deathEvents.push({ damage: finalDamage, ... }).Check statusImmunities before calling applyBurnStatus, adding Slow, or calling applyFrostbite.   snapshot.ts:Forward hitEffectiveness on SnapshotEnemy (and read hitEffectiveness inside deaths, which drain directly from ctx.deathEvents).Drop factor from status once narrowed to burn-only, and add thawing / element on SnapshotProjectile only if the renderer consumes them.   3. Minimal applyHit sketch (fixes the bugs + wires element & immunities)TypeScriptexport function applyHit(
+**Step 3 — Spawners & creation sites.**
+- `waveSpawner.ts` (`e.add(Enemy, { … })`, ~line 85): copy `element: def.element ?? "physical"` and `statusImmunities: def.statusImmunities` from `EnemyDef` (the existing `statusResistance: enemyWaveStatusRes(def.statusResistance ?? 0, w)` stays).
+- Tests' `spawnTestEnemy`: same two fields, so headless fixtures match the real spawner.
+- `placeTower` (`build.ts:44`): the Tower component is built from `towerStats()`, so `element` arrives automatically once Step 2 wires `towerStats` — confirm no separate field is dropped.
+- `placeBuilding` (`buildings.ts:214`): NPC combat stats come from `npcStats()`, so the NPC element arrives via Step 2's `npcStats` wiring; there is no direct field on the Npc component to update.
+
+**Step 4 — `attack.ts` + `projectile.ts` together (consolidate, don't duplicate).**
+- `applyHit`: add an explicit `element: Element = "physical"` param (see the fixed sketch in §6 — **no** legacy-status fallback). Apply `elementMultiplier(element, defElement)` **before** `hp.current -= …` and **before** `deathEvents.push(…)`. Set `en.hitEffectiveness` from `mult`. Check `en.statusImmunities` before `applyBurnStatus`, Slow, and `applyFrostbite`. Remove the early `return` in the burn branch so a burn + frostbite hit can coexist (future reactions).
+- `registerAttack`: store `element: t.element` on the spawned `Projectile` (`p.add(Projectile, { … })`) and pass `t.element` into the beam branch's direct `applyHit` call.
+- `projectile.ts resolveImpact`: **route it through `applyHit` in this same step** (both AoE and single-target branches) instead of duplicating `markHit`/`applyStatus`/`recordDeath` — keeps the element/immunity math in exactly one place.
+
+**Step 5 — Remaining combat & DoT callers.**
+- `npcCombatSystem` / `blockerCombatSystem` (`buildings.ts`, the `applyHit` call sites ~182 / ~230): pass the resolved `npc.element` (from `npcStats()`) into `applyHit`.
+- `frost.ts`: skip the freeze trigger when `en.statusImmunities?.includes("freeze")` — **without** bumping `resistSeq` (immunity ≠ a resisted roll).
+- Burn & frostbite tick loops: apply `elementMultiplier("fire" | "ice", en.element)` at tick time (DoTs scale with the matrix — the Step 1 design rule, documented next to `FROST_RULES`).
+- Once **every** caller passes `element` explicitly, tighten `applyHit`'s `element` param to **required** (drop the `= "physical"` default) so TS enforces it everywhere.
+- Optional / later: the enemy→NPC melee hit (`buildings.ts:461`) could use the enemy's element for the reverse matchup; leave it physical until elemental enemies ship.
+
+**Step 6 — `snapshot.ts`: forward the new read-only fields.**
+- `SnapshotEnemy`: forward `hitEffectiveness: en.hitEffectiveness` (next to the existing `hitElement` at `snapshot.ts:78`).
+- `deaths` drains `ctx.deathEvents` directly (`splice`, `snapshot.ts:231`) and `ctx.deathEvents` is typed `SnapshotDeath[]` (`context.ts:33`), so the key pushed in `applyHit` **must** match `SnapshotDeath`'s field — this is why §6 standardizes on `hitEffectiveness` everywhere.
+- Only add `thawing` / `SnapshotProjectile.element` here if the renderer will consume them in Step 7.
+
+**Verify (headless):** `npx tsc --noEmit && npm test` — update `buildSnapshot` assertions / `spawnTestEnemy` fixtures as needed — **before** touching visuals.
+
+**Step 7 — Render / UI pass.**
+- `damagePopups.ts`: consume `hitEffectiveness` (super-effective / resisted cue), plus `thawing` / projectile element if added in Step 6.
+- Run `npx tsc --noEmit && npm test` again.
+
+**Step 8 — Cleanup pass (separate commit).**
+- Non-functional `types.ts` tidying: `type RGB` alias, `MapTile`, stale comments (beacon "(19,18)", `immuneChance` "(slow / burn)", `WaveEntry.route`), `hitCrit: number` vs `crit: boolean`, and `BURN_RULES` mirroring `FROST_RULES`.
+- Making `EnemyDef.statusResistance: number` **required** lands here (not Step 2). Step 1 kept it optional; when you make it required, set `0` on grunt/runner/boss so nothing misses it (waveSpawner already does `def.statusResistance ?? 0`).
+- Leave `ELEMENT_REACTIONS`, `flying`/`canTargetFlying`, and `statusImmuneScale` **out** until those features are actually built.
+
+6. applyHit sketch (fixed) — resolved plan mismatches
+
+Four mismatches in the earlier plan, resolved before Step 2:
+
+1. **Field name unified → `hitEffectiveness`.** The old sketch pushed `effectiveness: en.hitEffectiveness` into `ctx.deathEvents`, while §3/§5 named the snapshot field `hitEffectiveness`. `snapshot.ts` drains `deathEvents` straight into `deaths` (and `deathEvents` is typed `SnapshotDeath[]`), so both sides must use the **same** key. Standardized on `hitEffectiveness` across the `Enemy` component, `SnapshotEnemy`, and the death event / `SnapshotDeath`.
+2. **`physicalResist` deferred — not added now.** No step stores or multiplies it and no content uses armor yet. Leave it **out** of `types.ts` until Tanks get armor (consistent with "no unused scaffolding" and Step 8's deferral list). If added later: `physicalResist?: number` on `EnemyDef` + `world.ts` passthrough + `if (element === "physical") finalDamage *= 1 - physRes` in `applyHit`.
+3. **No legacy-status fallback.** `elementFromLegacyStatus(status)` would misclassify a frostbite-only hit (status `null`) as `"physical"`. `applyHit` now takes `element` defaulting to `"physical"` — **never** derived from status. Every caller passes `element` explicitly (Steps 4–5), and once all are updated the param becomes required.
+4. **No early return on burn.** The old sketch `return`ed inside the burn branch, skipping the frostbite block. Restructured to `if burn / else if slow`, with frostbite always able to run — behaviorally neutral today (no caller passes burn + frostbite together) and future-proofs dual-status hits.
+
+```typescript
+export function applyHit(
   c: SimComponents,
   target: any,
   damage: number,
-  status: any,
+  status: StatusPayload | null | undefined,
   crit: boolean,
   ctx?: GameContext,
   sourceId = 0,
   frostbite?: { damagePerSecond: number; duration: number },
-  element?: Element, // explicit; falls back to status only for legacy callers
+  element: Element = "physical", // explicit at every caller; never derived from status
 ) {
   const { Health, Enemy, Slow, Dead, Position } = c;
   if (!target || !target.has(Health) || target.has(Dead)) return;
 
   const hp = target.get(Health);
   const en = target.has(Enemy) ? target.get(Enemy) : null;
-  const atkElement: Element = element ?? elementFromLegacyStatus(status);
   const defElement: Element = en?.element ?? "physical";
-  const mult = elementMultiplier(atkElement, defElement);
+  const mult = elementMultiplier(element, defElement);
   const finalDamage = damage * mult;
   const wasAlive = hp.current > 0;
 
@@ -150,19 +229,19 @@ If you want, share how your damage / applyHit function applies hits right now, a
   if (en) {
     en.hitSeq++;
     en.hitCrit = crit ? 1 : 0;
-    en.hitElement = toHitElement(atkElement);
+    en.hitElement = toHitElement(element);
     en.hitEffectiveness = mult > 1 ? 1 : mult < 1 ? -1 : 0;
     if (wasAlive && hp.current <= 0 && ctx && target.has(Position)) {
       const pos = target.get(Position);
       ctx.deathEvents.push({
         id: target.id,
         x: pos.x,
-        z: pos.z ?? pos.y,
+        z: pos.y,
         defId: en.defId,
         damage: finalDamage,
         element: en.hitElement,
         crit,
-        effectiveness: en.hitEffectiveness,
+        hitEffectiveness: en.hitEffectiveness, // same key as SnapshotDeath
       });
     }
   }
@@ -174,24 +253,29 @@ If you want, share how your damage / applyHit function applies hits right now, a
       if (!immunities?.includes("burn")) {
         applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId);
       }
-      return;
-    }
-    if (!immunities?.includes("slow")) {
-      const res = Math.min(1, Math.max(0, en?.statusResistance ?? 0));
-      const factor = Math.max(0, status.factor * (1 - res));
-      if (target.has(Slow) && target.get(Slow).remaining > 0) {
-        const cur = target.get(Slow);
-        cur.factor = Math.max(cur.factor, factor);
-        cur.remaining = Math.max(cur.remaining, status.duration);
-      } else {
-        target.add(Slow, { factor, remaining: status.duration });
+    } else if (status.kind === "slow") {
+      if (!immunities?.includes("slow")) {
+        const rawRes = en?.statusResistance ?? 0;
+        const resistance = Math.min(1, Math.max(0, rawRes));
+        const factor = Math.max(0, status.factor * (1 - resistance));
+        if (target.has(Slow) && target.get(Slow).remaining > 0) {
+          const cur = target.get(Slow);
+          cur.factor = Math.max(cur.factor, factor);
+          cur.remaining = Math.max(cur.remaining, status.duration);
+        } else {
+          target.add(Slow, { factor, remaining: status.duration });
+        }
       }
     }
   }
 
-  // Runs after slow (whether freshly added or refreshed) AND works without `status`.
+  // Runs after slow (freshly added OR refreshed) AND works without `status`
+  // (e.g. a frostbite-only hit). No early return above, so a burn + frostbite
+  // hit can coexist on one hit (future reactions).
   if (frostbite && !immunities?.includes("frostbite")) {
     applyFrostbite(c, target, frostbite.damagePerSecond, frostbite.duration);
   }
 }
-4. Other files not shown that must change in lockstepBecause world.get() returns any in your ECS, keep these in the same commit so nothing silently evaluates against undefined like Step 10's immuneChance did:world.ts: Add element and statusImmunities to the Enemy component, element to Tower and Projectile (plus visual/tracer if you remove the hardcoded defId chain), and pass them through towerStats() / npcStats().waveSpawner.ts (and spawnTestEnemy): Copy element, statusImmunities, and statusResistance ?? 0 from EnemyDef onto Enemy.projectile.ts: Apply elementMultiplier, statusImmunities, and the res clamp in resolveImpact (both AoE and single-target branches) — or route projectile damage through applyHit so the math lives in one place.frost.ts & the burn early-tick system: If DoTs should also scale with ELEMENT_MATRIX, multiply effDps by elementMultiplier("ice" | "fire", en.element) at tick time; in frost.ts, skip the freeze trigger (or treat as blocked without bumping resistSeq) when en.statusImmunities?.includes("freeze").npcCombatSystem / blockerCombatSystem: Pass npc.element into applyHit.One thing worth checking in movement.ts too: your FrostPlan Step 11 note mentioned a "10% slow floor", whereas applyHit uses Math.max(0, status.factor * (1 - resistance))—double-check that movement.ts actually enforces the minimum walk speed rather than expecting applyHit to clamp factor.
+```
+
+`toHitElement` (Step 2 prerequisite) maps `Element` → `HitElement` numeric; `SnapshotDeath` gains `hitEffectiveness?: -1 | 0 | 1` in Step 6, matching the key pushed above.

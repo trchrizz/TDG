@@ -3,7 +3,15 @@
 // registers every system against them. Multiple independent sims can now run
 // side by side (headless AI, tests, thumbnails).
 import { ECSWorld, type ComponentDef } from "./ecs.ts";
-import { TOWER_DEFS, BUILDING_DEFS, NPC_DEFS, type RouteName, type StatusPayload } from "../data/types.ts";
+import {
+  TOWER_DEFS,
+  BUILDING_DEFS,
+  NPC_DEFS,
+  type RouteName,
+  type StatusPayload,
+  type Element,
+  type StatusKind,
+} from "../data/types.ts";
 
 // Building/ NPC stat resolution — explicit tier-index resolution (rev8).
 // Deviates from the cumulative multiplication in towerStats because
@@ -55,6 +63,11 @@ export function npcStats(buildingDefId: string, tier: number) {
           duration: npc.burn.duration,
         }
       : undefined,
+    // beforeScaling §5 Step 2: Npc stores no attack stats (resolved per-hit
+    // by npcStats), so the element rides along here — combat systems read
+    // stats.element for the ELEMENT_MATRIX matchup instead of a component
+    // field. Fire-thrower NPC resolves to "fire" so its burn scales.
+    element: npc.element ?? "physical",
   };
 }
 
@@ -122,6 +135,10 @@ export function towerStats(defId: string, tier: number) {
     // on defId, so new elemental towers stay data-only.
     projectileVisual: payload.projectileVisual,
     tracer: payload.tracer ?? false,
+    // beforeScaling §5 Step 2: damage element (ELEMENT_MATRIX source side).
+    // Flows into the Tower component and from there onto spawned Projectiles;
+    // frost payload resolves to "ice" (see TOWER_DEFS), default "physical".
+    element: payload.element ?? "physical",
   };
 }
 
@@ -183,6 +200,19 @@ export function defineComponents(world: ECSWorld): SimComponents {
       hitElement: number;
       // 1 = the direct hit that bumped hitSeq crits (rev9, popup coloring).
       hitCrit: number;
+      // beforeScaling §5 Step 2: damage element of this enemy (target side of
+      // ELEMENT_MATRIX). Written at spawn from EnemyDef.element ?? "physical"
+      // (waveSpawner / spawnTestEnemy); read by applyHit / frost systems.
+      element: Element;
+      // Hard per-status immunities (beforeScaling §2) — copied from
+      // EnemyDef.statusImmunities at spawn; checked before burn/slow/frostbite
+      // application in applyHit. Absent = no hard immunities.
+      statusImmunities?: StatusKind[];
+      // -1 resisted / 0 neutral / 1 super-effective (beforeScaling §5 Step 2):
+      // set by applyHit from elementMultiplier; forwarded to SnapshotEnemy and
+      // SnapshotDeath so damagePopups can render the cue without re-looking-up
+      // the ELEMENT_MATRIX. Written in Step 4; render in Steps 6–7.
+      hitEffectiveness: -1 | 0 | 1;
     }>("Enemy"),
     Status: world.defineComponent<{
       // Burn-only since the FrostPlan v2 split (Step 2): slow lives in its own
@@ -245,6 +275,10 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // build.ts). Effective stats: see effectiveCrit().
       critBonusChance: number;
       critBonusBoost: number;
+      // Damage element (ELEMENT_MATRIX source side), from towerStats()
+      // (payload.element ?? "physical"). Flows onto spawned Projectiles and
+      // into registerAttack's beam applyHit call (beforeScaling Step 4).
+      element: Element;
     }>("Tower"),
     Projectile: world.defineComponent<{
       targetId: number | null;
@@ -267,6 +301,10 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // Frostbite-DoT (FrostPlan v2): RAW dps + Dauer, von towerStats
       // gescaled; Türme behalten sourceId = 0 (kein Stacking in v1).
       frostbite?: { damagePerSecond: number; duration: number };
+      // Damage element of this shot (ELEMENT_MATRIX source side), copied from
+      // the Tower component in registerAttack (beforeScaling Step 4). Read
+      // by projectile.ts resolveImpact — which routes through applyHit.
+      element: Element;
     }>("Projectile"),
     Movable: world.defineComponent<null>("Movable"),
     Dead: world.defineComponent<null>("Dead"),

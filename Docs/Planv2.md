@@ -53,7 +53,7 @@
 ### ❌ Remaining Work (Recommended Order)
 
 1. **Save System (`src/save/`):** Port `driver.ts` + `saveManager.ts` from `StoragePlan.md`; serialize `ctx.rng.state` into `active_run_v1`; wire `saveRun()` after every wave and on `visibilitychange`, `clearRun()` on victory/defeat, resume flow in UI.
-2. **Audio:** Web Audio/Howler SFX pools + polyphony rate-limiting (zero audio code exists today).
+
 3. **Dynamic Quality:** Rolling frame-time monitor (>22 ms disables shadows/bloom) + mobile 1.5 DPR cap.
 4. **Balance Testing:** Expand `sim.test.ts` into a headless 1,000-match deterministic balance suite (leaks/wave, gold-efficiency).
 5. **PWA, Polish & Content:** Wake Lock + auto-pause/save, `vite-plugin-pwa`, instanced floating damage/gold popups, `?debug=1` overlay, and `src/data/` expansion — today there are only **4 towers, 4 enemies, 1 map** (`plain-01`).

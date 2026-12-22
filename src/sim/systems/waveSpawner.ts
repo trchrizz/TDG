@@ -91,6 +91,12 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       statusResistance: enemyWaveStatusRes(def.statusResistance ?? 0, w),
       // Static freeze immunity (FrostPlan v2) — no wave scaling.
       immuneChance: def.immuneChance,
+      // Damage element (beforeScaling Step 3): target side of ELEMENT_MATRIX;
+      // copied from the def, default "physical" (grunt/runner/tank/boss).
+      element: def.element ?? "physical",
+      // Hard per-status immunities (beforeScaling Step 3) — passthrough of
+      // EnemyDef.statusImmunities; undefined for all current defs.
+      statusImmunities: def.statusImmunities,
       // speedMult already includes the global -50% walk-speed debuff.
       speed: def.speed * speedMult,
       // Blocker-Bind-State: leerer Bind, Melee-Tick bereit (s. blockers.ts /
@@ -101,6 +107,8 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       hitSeq: 0,
       hitElement: HitElement.PHYSICAL,
       hitCrit: 0,
+      // Neutral until the first applyHit writes the matchup (Step 4).
+      hitEffectiveness: 0,
     });
     e.add(Movable, null);
   }
