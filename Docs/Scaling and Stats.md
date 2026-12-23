@@ -75,7 +75,7 @@ DPS column is direct damage only; with Frostbite at ~100 % uptime on a single
 target, sustained output is ≈ 4.2 / 5.7 / 9.4 (Lv1–3). Frost stays the
 *control* tower — the freeze is the payoff, not the damage.
 
-**Freeze (Frostbite DoT + Freeze rework, FrostPlan v2 + Phases 1–3):** while
+**Freeze (Frostbite DoT + Freeze rework, FrostPlan v2 + Phases 1–4):** while
 Frostbite ticks on a *slowed* enemy, a freeze meter fills from a hit-dominant
 split of **0.12/s passive + 0.18/hit** (1× Lv1 Frost ≈ 0.30/s → ~3.3 s; 2× Lv1
 overlapping ≈ 0.48/s → ~2.1 s). Meter speed scales per tier (**×1.00 / ×1.15 /
@@ -89,6 +89,17 @@ statuses don't scale with tier), followed by a 4 s thaw window that pauses
 meter growth (no perma-lock). A failed roll resets the meter and applies a
 1.5 s resist lockout (same pause) + a visible ICE spark cue. The meter
 pauses while the slow lapses and hard-resets when Frostbite expires.
+
+**Phase 4 (soft-status resists):** burn and slow now also roll — **fresh
+applies only** (refreshes of an active status never re-roll) — against the
+*damped* `immuneChance × 0.5` (`SOFT_STATUS_RULES.immuneDamping`; Grunt 0 % ·
+Runner 12.5 % · Tank 25 % · Boss 37.5 %). Full `immuneChance` stays reserved
+for the hard freeze trigger. A failed roll locks that status path for 1.0 s
+(`resistLockout` — above Lv3 Frost's 0.68 s cd, below Campfire's 1.6 s cd, so
+stacked towers can't flicker) and shows a distinct spark cue (slate-blue slow /
+warm-ash burn); campfire burn rolls **per source** — each open slot locks out
+independently. A resisted slow only removes the movement penalty — frostbite
+still lands — but the freeze meter stays gated on an active slow.
 
 Note: slow strength is mitigated by enemy `statusResistance` — slow amount =
 `factor × (1 − resistance)`, then speed ×= `max(0.1, 1 − amount)` (10 %
@@ -120,7 +131,7 @@ not affected by resistance. Burn + slow + frostbite coexist (separate
 | Crit chance / boost | 5% / ×2.0 | 10% / ×2.0 | 0 / ×2.0 | 25% / ×2.5 |
 | Route odds short/mid/long | 25/50/25 | 5/10/85 | 5/70/25 | 3/91/6 |
 | Melee dmg / cooldown (vs blocker NPC) | 6 / 1.0s | 4 / 1.0s | 12 / 1.0s | 25 / 1.0s |
-| Immunity chance (freeze trigger only) | 0 | 25% | 50% | 75% |
+| Immunity chance (freeze: full · burn/slow: ×0.5 damped, fresh-apply only) | 0 | 25% | 50% | 75% |
 | Gold-multi chance | 5% | 10% | 15% | 100% |
 | Elite chance | 3% | 5% | 10% | 50% |
 | Item drop: shield / dmg / atkspd / gold | 0 / 2% / 2% / 3% | 2% / 5% / 5% / 8% | 10% / 10% / 5% / 15% | 50% / 50% / 25% / 100% |
@@ -345,8 +356,10 @@ plus **code-verified facts** checked against the live repo:
 - **`chanceGoldMulti`** (+50% gold + golden tint) — natural late-game gold
   scaling for Waves 10–20 without touching wave formulas.
 - **Boss item drops** (`probItem*` 50/50/25/100%) — guaranteed drops.
-- **`immuneChance` wiring** — coordinate with the Frost rework so the Freeze
-  roll doesn't double-dip against `statusResistance` (review's warning).
+- **`immuneChance` wiring** — ✅ shipped (FrostPlan v2 Phase 4): full
+  `immuneChance` on the freeze trigger only; burn/slow roll against the damped
+  `×0.5` scale, fresh-apply-only with a 1.0 s lockout — the intended soft-status
+  penalty, no double-dip with `statusResistance` beyond that.
 - Combined effect: ~15–25% extra late-game gold/items.
 
 ## Phase 3 — Playtest gate (Waves 10–20)

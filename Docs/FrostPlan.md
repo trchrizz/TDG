@@ -447,9 +447,27 @@ Before breaking the "status effects don't scale with tier" convention, check two
 - Apply the new duration only when a freeze triggers, never by extending an active `frozenFor` (otherwise hitting a frozen enemy would stretch it indefinitely).
 - Update Tower float panel, `DebugPanel.tsx`, and `Scaling and Stats.md` §1.4 to record the explicit exception to the convention.
 
-### Phase 4 — immuneChance for burn & slow (deferred until after Wave 10–20 balance / items — decisions locked)
+### Phase 4 — immuneChance for burn & slow — ✅ DONE (damped ×0.5, fresh-apply-only, 1.0 s lockout)
 
-**Locked choices (ready to implement after wave balance):**
+- Shipped as locked below: `SOFT_STATUS_RULES` (`immuneDamping: 0.5`,
+  `resistLockout: 1.0`) in `src/data/types.ts`; dedicated `StatusResist`
+  component + lockout tick system in `src/sim/world.ts` (ghost-component trap
+  avoided — lockouts never live in `Status`/`Slow`).
+- `src/sim/systems/attack.ts`: shared `applySlowStatus` helper (refresh
+  bypasses the roll; fresh → lockout check → damped roll); `applyBurnStatus`
+  rolls **per source** with independent `burnLockouts` ("roll per open slot");
+  `applyFrostbite` no longer hard-requires an active slow — a resisted slow
+  only blocks the movement penalty, while the freeze meter stays gated on
+  `slowActive`.
+- Render cues: resisted rolls bump `slowResistSeq` / `burnResistSeq` on
+  `SnapshotEnemy`; `entitySync.ts` diffs them into distinct spark palettes in
+  `shotfx.ts` (slate-blue slow / warm-ash burn), and the freeze cue was
+  retinted to bright icy white-cyan (`freezeresist`).
+- 5 new Phase 4 tests + 2 updated frost tests in `src/sim/sim.test.ts`
+  (damped thresholds, lockout expiry, refresh bypass, per-source burn, hostile
+  rng); `Scaling and Stats.md` §1.4 + §2.1 updated.
+
+**Locked choices (all shipped as listed):**
 - **Roll only on fresh applications** (not refreshes).
 - **Short resist lockout:** `1.0 s` (above Lv3 Frost 0.68 s cd, below Campfire 1.6 s cd).
 - **Damped scale:** `×0.5` for burn and slow; full `immuneChance` strictly for hard Freeze (Grunt 0% · Runner 12.5% · Tank 25% · Boss 37.5%).
@@ -475,7 +493,7 @@ This has **three design traps** that will quietly break your game if you wire it
    - For `Status` and `Slow`, keeping the component alive after expiry just to hold a `resistFor` timer risks breaking any `e.has(Status)` / `e.has(Slow)` checks (and entitySync icons/auras).
    - Cleaner placement: Put `burnResistUntil`/`burnLockout` and `slowLockout` (plus `resistSeq` / `lastResistKind`, or keep separate `slowResistSeq` / `burnResistSeq` on `SnapshotEnemy`) either on a dedicated tiny `StatusResist` component or directly on `Enemy`. And extract a shared `applySlow(c, target, factor, duration)` helper in `attack.ts` so `applyHit` and `projectile.ts` can't drift.
 
-**Decision list to resolve before coding Phase 4:**
+**Decision list (all resolved — shipped as listed above):**
 
 - Fresh-apply-only vs. every-hit roll?
 - Resist lockout duration for burn/slow (yes/no, and value)?

@@ -188,6 +188,11 @@ export class EntitySyncController {
   private frozenNow = new Set<number>();
   // Failed-freeze-roll cue: diffed per enemy like meleeSeq (resistSeq bump).
   private prevEnemyFreezeResistSeq = new Map<number, number>();
+  // Soft-status resist cues (FrostPlan v2 Phase 4): resisted fresh slow/burn
+  // rolls bump StatusResist.slowResistSeq / burnResistSeq — diffed like the
+  // freeze cue for the distinct slate-blue / warm-ash spark cues.
+  private prevEnemySlowResistSeq = new Map<number, number>();
+  private prevEnemyBurnResistSeq = new Map<number, number>();
   private prevProjMeta = new Map<number, { x: number; z: number; visual: string; radius: number }>();
   private enemyFlash = new Map<number, number>();
   // NPC bookkeeping: attacking rising-edge (one lunge per swing), hp-drop
@@ -618,6 +623,8 @@ export class EntitySyncController {
     this.frostbiteNow.clear();
     this.frozenNow.clear();
     this.prevEnemyFreezeResistSeq.clear();
+    this.prevEnemySlowResistSeq.clear();
+    this.prevEnemyBurnResistSeq.clear();
     this.popups.reset();
     // Campfire fire + heal accumulators: world reset drops every emitter.
     this.npcHealAcc.clear();
@@ -799,13 +806,34 @@ export class EntitySyncController {
 
       // Failed freeze roll (FrostPlan v2 Step 8): the sim bumps resistSeq
       // and pauses the meter — diff it for a visible ICE spark cue instead
-      // of a silent meter reset.
+      // of a silent meter reset. Phase 4: dedicated bright icy white-cyan
+      // palette ("freezeresist") so the cue never reads like a landed hit.
       const prevResist = this.prevEnemyFreezeResistSeq.get(e.id) ?? 0;
       if (e.freezeResistSeq !== prevResist) {
         this.prevEnemyFreezeResistSeq.set(e.id, e.freezeResistSeq);
         if (this.hitBudget < 10) {
           this.hitBudget++;
-          this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, "frostbite");
+          this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, "freezeresist");
+        }
+      }
+
+      // Soft-status resist cues (FrostPlan v2 Phase 4): a resisted fresh
+      // slow/burn roll bumps its seq — diff for the muted slate-blue (slow)
+      // / smoky warm-ash (burn) spark cues. Budget-capped like every hit cue.
+      const prevSlowResist = this.prevEnemySlowResistSeq.get(e.id) ?? 0;
+      if (e.slowResistSeq !== prevSlowResist) {
+        this.prevEnemySlowResistSeq.set(e.id, e.slowResistSeq);
+        if (this.hitBudget < 10) {
+          this.hitBudget++;
+          this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, "slowresist");
+        }
+      }
+      const prevBurnResist = this.prevEnemyBurnResistSeq.get(e.id) ?? 0;
+      if (e.burnResistSeq !== prevBurnResist) {
+        this.prevEnemyBurnResistSeq.set(e.id, e.burnResistSeq);
+        if (this.hitBudget < 10) {
+          this.hitBudget++;
+          this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, "burnresist");
         }
       }
 
@@ -954,6 +982,8 @@ export class EntitySyncController {
         this.prevEnemyHitSeq.delete(id);
         this.prevEnemyMeleeSeq.delete(id);
         this.prevEnemyFreezeResistSeq.delete(id);
+        this.prevEnemySlowResistSeq.delete(id);
+        this.prevEnemyBurnResistSeq.delete(id);
         this.enemyLunge.delete(id);
         this.enemyFlash.delete(id);
       }

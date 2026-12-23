@@ -6,6 +6,7 @@ import { effectiveCrit } from "../world.ts";
 import {
   BURN_RULES,
   FROST_RULES,
+  SOFT_STATUS_RULES,
   elementMultiplier,
   toHitElement,
   type Element,
@@ -21,15 +22,57 @@ import {
  * Downgrade-Schutz: die Basis-DPS wird
  * nie unter das Unit-DPS des aktuellen Treffers gedrückt; ein voll besetzter
  * Stack (4. Quelle) ändert nichts.
+ *
+ * Phase 4 (FrostPlan): FRISCH-Ignite würfelt gegen die gedämpfte Chance
+ * (immuneChance × SOFT_STATUS_RULES.immuneDamping — volles immuneChance
+ * bleibt dem Harp-Freeze vorbehalten), PER SOURCE (= pro offenem Slot): ein
+ * geworfener Source setzt seinen EIGENEN Lockout (StatusResist.burnLockouts)
+ * und erhöht burnResistSeq (Render-Cue) — die anderen Slots würfeln
+ * unabhängig weiter („roll per open slot", belohnt 3-Werfer-Setups).
+ * Bekannte Sources (Refresh) und volle Stacks würfeln NIE
+ * (fresh-apply-only). Ohne ctx (headless Fixtures) landet jeder Wurf
+ * ungeprüft.
  */
 export function applyBurnStatus(
   c: SimComponents,
   target: any,
   unitDps: number,
   duration: number,
-  sourceId: number
+  sourceId: number,
+  // Phase 4: enables the damped fresh-ignite roll. Without ctx (headless
+  // fixtures / legacy callers) every application lands unrolled.
+  ctx?: GameContext
 ) {
-  const { Status } = c;
+  const { Status, StatusResist, Enemy } = c;
+
+  // Phase 4 fresh-ignite roll, per source: lockout first (a resisted source
+  // may not re-roll for SOFT_STATUS_RULES.resistLockout s — no flicker under
+  // fast fire rates), then the DAMPED chance. Failure sets THIS source's
+  // lockout + bumps burnResistSeq; other sources are unaffected.
+  const igniteAllowed = (): boolean => {
+    if (!ctx) return true;
+    if (!target.has(StatusResist)) {
+      target.add(StatusResist, {
+        slowLockout: 0,
+        burnLockouts: [],
+        slowResistSeq: 0,
+        burnResistSeq: 0,
+      });
+    }
+    const sr = target.get(StatusResist);
+    const lock = sr.burnLockouts.find((b: { id: number; t: number }) => b.id === sourceId);
+    if (lock && lock.t > 0) return false; // locked out — no roll, no cue
+    const en = target.has(Enemy) ? target.get(Enemy) : null;
+    const immune = (en?.immuneChance ?? 0) * SOFT_STATUS_RULES.immuneDamping;
+    if (ctx.rng.next() < immune) {
+      if (lock) lock.t = SOFT_STATUS_RULES.resistLockout;
+      else sr.burnLockouts.push({ id: sourceId, t: SOFT_STATUS_RULES.resistLockout });
+      sr.burnResistSeq++;
+      return false;
+    }
+    return true;
+  };
+
   if (target.has(Status)) {
     const cur = target.get(Status);
     if (cur.remaining > 0 && cur.kind === "burn") {
@@ -39,7 +82,9 @@ export function applyBurnStatus(
       let added = false;
       if (!known) {
         const free = sources.indexOf(0);
-        if (free >= 0) {
+        // Fresh slot → per-slot ignite roll (Phase 4). A KNOWN source
+        // (refresh) or a full stack never re-rolls — fresh-apply-only.
+        if (free >= 0 && igniteAllowed()) {
           sources[free] = sourceId;
           added = true;
         }
@@ -60,6 +105,8 @@ export function applyBurnStatus(
       return;
     }
   }
+  // Fresh burn on the enemy → the igniting source rolls first (Phase 4).
+  if (!igniteAllowed()) return;
   target.add(Status, {
     kind: "burn",
     factor: 0,
@@ -70,12 +117,84 @@ export function applyBurnStatus(
 }
 
 /**
- * Frostbite-DoT application (FrostPlan v2 Step 5 + Phases 2–3, geteilt von
- * attack.ts + projectile.ts). Refresh-Semantik wie Burn: dps = max(cur, new),
- * remaining = max(cur, duration), meterPerSecond = max(cur, new). Die
- * "only to those which get slowed"-Regel: der Slow muss AKTIV sein
- * (remaining > 0, unabhängig vom Factor — ein Factor-0-Slow aus res 1.0 zählt
- * weiterhin). Therefore slow must land BEFORE this call.
+ * Shared slow application (FrostPlan v2 Phase 4) — the single slow path for
+ * applyHit and any future caller, so the resist rules can't drift.
+ *
+ * Phase 4 resist rules (fresh-apply-only):
+ * - ACTIVE slow (remaining > 0) → plain refresh (max factor / max duration),
+ *   NO roll: punch through the soft immunity once, then maintain uptime
+ *   (design trap #1 — per-hit rolling would collapse the Frostbite + Freeze
+ *   chain against fast fire rates / stacked towers).
+ * - FRESH apply → check the slowLockout first: a resisted roll locks the
+ *   fresh-apply path for SOFT_STATUS_RULES.resistLockout s (1.0 — above
+ *   Lv3 Frost's 0.68 s cd, below Campfire's 1.6 s cd), so stacked towers
+ *   can't collapse into per-hit re-roll flicker (design trap #2).
+ * - Then the DAMPED roll: `immuneChance × SOFT_STATUS_RULES.immuneDamping`
+ *   (×0.5 — full immuneChance stays reserved for hard Freeze). Failure sets
+ *   the lockout + bumps StatusResist.slowResistSeq (render cue) and applies
+ *   nothing; success lands the Slow component.
+ * - Without ctx (headless fixtures) the roll is skipped — everything lands.
+ *
+ * Returns whether a Slow component is active afterwards (landed or refreshed).
+ * A RESISTED slow returns false — but per the Phase 4 rule ("resisted slow
+ * does NOT block Frostbite") callers still apply frostbite regardless; only
+ * the movement penalty is lost. The freeze METER stays gated on slow-active
+ * (frost.ts + applyFrostbite), so resisted slows pause freeze progress
+ * instead of eroding the hard-Freeze chain.
+ */
+export function applySlowStatus(
+  c: SimComponents,
+  target: any,
+  factor: number,
+  duration: number,
+  ctx?: GameContext
+): boolean {
+  const { Slow, StatusResist, Enemy } = c;
+
+  // Refresh path: an active slow never re-rolls (fresh-apply-only).
+  if (target.has(Slow) && target.get(Slow).remaining > 0) {
+    const cur = target.get(Slow);
+    cur.factor = Math.max(cur.factor, factor);
+    cur.remaining = Math.max(cur.remaining, duration);
+    return true;
+  }
+
+  if (ctx) {
+    if (!target.has(StatusResist)) {
+      target.add(StatusResist, {
+        slowLockout: 0,
+        burnLockouts: [],
+        slowResistSeq: 0,
+        burnResistSeq: 0,
+      });
+    }
+    const sr = target.get(StatusResist);
+    if (sr.slowLockout > 0) return false; // locked out — no roll, no cue
+    const en = target.has(Enemy) ? target.get(Enemy) : null;
+    const immune = (en?.immuneChance ?? 0) * SOFT_STATUS_RULES.immuneDamping;
+    if (ctx.rng.next() < immune) {
+      sr.slowLockout = SOFT_STATUS_RULES.resistLockout;
+      sr.slowResistSeq++;
+      return false;
+    }
+  }
+
+  target.add(Slow, { factor, remaining: duration });
+  return true;
+}
+
+/**
+ * Frostbite-DoT application (FrostPlan v2 Step 5 + Phases 2–3 + Phase 4,
+ * geteilt von attack.ts + projectile.ts). Refresh-Semantik wie Burn:
+ * dps = max(cur, new), remaining = max(cur, duration), meterPerSecond =
+ * max(cur, new).
+ *
+ * Phase 4: es gibt KEINEN Slow-Requirement mehr — ein resistierter Slow
+ * blockt nur die Movement-Penalty, der DoT tickt trotzdem ("resisted slow
+ * does NOT block Frostbite"). Der Freeze-METER behält seinen Slow-Gate
+ * (slowActive, unabhängig vom Factor — ein Factor-0-Slow aus res 1.0 zählt
+ * weiterhin; gleiche Regel wie frost.ts): Frost-Fortschritt verlangt einmal
+ * durchpunchen der weichen Immunisierung.
  *
  * Hit-based meter (Phase 2): adds `meterPerHit × (1 − min(res, meterResistCap))`
  * ONLY while slowed + not frozen + not thawing (same gate as frost.ts). Never
@@ -92,12 +211,14 @@ export function applyFrostbite(
 ) {
   const { Freeze, Slow, Health, Enemy, Dead } = c;
   if (!target || target.has(Dead) || !target.has(Health)) return;
-  if (!target.has(Slow) || target.get(Slow).remaining <= 0) return;
+  // Phase 4: slowActive gates ONLY the meter now — the DoT lands regardless
+  // of slow state (resisted slow = movement penalty only).
+  const slowActive = target.has(Slow) && target.get(Slow).remaining > 0;
 
   const en = target.has(Enemy) ? target.get(Enemy) : null;
   const res = Math.min(1, Math.max(0, en?.statusResistance ?? 0));
   const meterRes = 1 - Math.min(res, FROST_RULES.meterResistCap);
-  const hitMeter = meterPerHit * meterRes;
+  const hitMeter = slowActive ? meterPerHit * meterRes : 0;
 
   if (target.has(Freeze)) {
     const cur = target.get(Freeze);
@@ -107,7 +228,7 @@ export function applyFrostbite(
       cur.meterPerSecond ?? FROST_RULES.meterPerSecond,
       meterPerSecond
     );
-    if (cur.frozenFor <= 0 && cur.thawFor <= 0 && hitMeter > 0) {
+    if (slowActive && cur.frozenFor <= 0 && cur.thawFor <= 0 && hitMeter > 0) {
       cur.meter += hitMeter;
     }
     return;
@@ -144,6 +265,11 @@ export function applyFrostbite(
  * Step 5: `element` ist Pflicht (direkt nach `damage`) — TS erzwingt es für
  * jeden Caller; optionale Trailer-Params (ctx/sourceId/frostbite) bleiben
  * dahinter, weil ein Pflicht-Param nach optionalen nicht gelten darf.
+ * Phase 4 (FrostPlan): Burn/Slow laufen über die gemeinsamen Helfer
+ * (applySlowStatus / applyBurnStatus + ctx) mit gedämpfter Fresh-Apply-
+ * Immunisierung (immuneChance × 0.5, 1.0 s Lockout, StatusResist-Component,
+ * slowResistSeq/burnResistSeq Render-Cues); ein resistierter Slow blockt den
+ * Frostbite-DoT NICHT mehr (applyFrostbite verlangt keinen aktiven Slow).
  */
 export function applyHit(
   c: SimComponents,
@@ -167,7 +293,7 @@ export function applyHit(
     meterPerSecond?: number;
   }
 ) {
-  const { Health, Enemy, Slow, Dead, Position } = c;
+  const { Health, Enemy, Dead, Position } = c;
   if (!target || !target.has(Health) || target.has(Dead)) return;
 
   const hp = target.get(Health);
@@ -206,8 +332,9 @@ export function applyHit(
     if (status.kind === "burn") {
       // Burn-Stacking pro Quelle (Plan v2 2c): geteilte Hilfe — projectile.ts
       // routet jetzt durch diesen Helper statt eigene Helfer zu duplizieren.
+      // Phase 4: ctx Enables the damped per-source fresh-ignite roll.
       if (!immunities?.includes("burn")) {
-        applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId);
+        applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId, ctx);
       }
     } else if (status.kind === "slow") {
       if (!immunities?.includes("slow")) {
@@ -217,15 +344,12 @@ export function applyHit(
         const resistance = Math.min(1, Math.max(0, rawRes));
         const factor = Math.max(0, status.factor * (1 - resistance));
 
-        // Slow lives in its own component (FrostPlan v2 Step 2) — no longer
-        // shares the burn slot, so campfire burn + frost slow coexist.
-        if (target.has(Slow) && target.get(Slow).remaining > 0) {
-          const cur = target.get(Slow);
-          cur.factor = Math.max(cur.factor, factor);
-          cur.remaining = Math.max(cur.remaining, status.duration);
-        } else {
-          target.add(Slow, { factor, remaining: status.duration });
-        }
+        // Phase 4: shared helper — refreshes of an active slow bypass the
+        // immunity roll; fresh applies roll against the DAMPED chance
+        // (immuneChance × 0.5) and lock out for 1.0 s on failure
+        // (slowResistSeq render cue). Slow lives in its own component
+        // (FrostPlan v2 Step 2) — burn + frost slow coexist.
+        applySlowStatus(c, target, factor, status.duration, ctx);
       }
     }
   }

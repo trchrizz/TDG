@@ -24,6 +24,17 @@ const SPARK0: Col = [1, 0.9, 0.55];
 const SPARK1: Col = [0.9, 0.3, 0.05];
 const ICE0: Col = [0.8, 0.97, 1];
 const ICE1: Col = [0.15, 0.45, 0.95];
+// Phase 4 resist-cue palettes (FrostPlan v2): a resisted roll must NOT read
+// like a landed status — one distinct spark color per soft/hard status.
+//   Freeze resist = bright icy white-cyan · Slow resist = muted pale slate-
+//   blue · Burn resist = smoky warm grey-ash (vs. the fire palette of a
+//   landed burn hit).
+const CYAN0: Col = [0.75, 1, 1];
+const CYAN1: Col = [0.1, 0.75, 0.95];
+const SLATE0: Col = [0.62, 0.68, 0.82];
+const SLATE1: Col = [0.3, 0.36, 0.55];
+const ASH0: Col = [0.72, 0.66, 0.6];
+const ASH1: Col = [0.42, 0.38, 0.36];
 const MIST: Col = [0.35, 0.65, 0.85];
 const SMOKE0: Col = [0.55, 0.55, 0.6];
 const SMOKE1: Col = [0.3, 0.3, 0.34];
@@ -218,15 +229,30 @@ export class ShotFX {
   }
 
   // --- Enemy hit sparks ---------------------------------------------------------
-  /** `frac` = damage as a fraction of the enemy's max hp; `status` tints the sparks. */
-  hit(x: number, y: number, z: number, frac: number, status: "slow" | "burn" | "frostbite" | null) {
+  /** `frac` = damage as a fraction of the enemy's max hp; `status` tints the sparks.
+   *  Phase 4 adds explicit resist-cue tints (`slowresist` / `burnresist` /
+   *  `freezeresist`) with their own palettes — a resisted roll must never
+   *  read like a landed hit. `slow` / `frostbite` keep the ice palette for
+   *  landed frost hits, `burn` the fire palette. */
+  hit(x: number, y: number, z: number, frac: number, status: "slow" | "burn" | "frostbite" | "slowresist" | "burnresist" | "freezeresist" | null) {
     const fx = this.fx;
     const n = Math.max(3, Math.min(9, Math.round(3 + frac * 40)));
-    // "frostbite" (FrostPlan v2): failed-freeze-roll resist cue — same ice
-    // palette as "slow".
-    const icy = status === "slow" || status === "frostbite";
-    const c0: Col = icy ? ICE0 : status === "burn" ? FIRE0 : SPARK0;
-    const c1: Col = icy ? ICE1 : status === "burn" ? FIRE1 : SPARK1;
+    let c0: Col;
+    let c1: Col;
+    switch (status) {
+      // Phase 4 resist cues (FrostPlan v2): distinct spark colors.
+      case "freezeresist": c0 = CYAN0; c1 = CYAN1; break;
+      case "slowresist": c0 = SLATE0; c1 = SLATE1; break;
+      case "burnresist": c0 = ASH0; c1 = ASH1; break;
+      default: {
+        // Landed-hit tints: ice palette for slow/frostbite, fire for burn,
+        // default sparks otherwise ("frostbite" = failed-freeze-roll cue
+        // used the ice palette since FrostPlan v2 Step 8).
+        const icy = status === "slow" || status === "frostbite";
+        c0 = icy ? ICE0 : status === "burn" ? FIRE0 : SPARK0;
+        c1 = icy ? ICE1 : status === "burn" ? FIRE1 : SPARK1;
+      }
+    }
     fx.emitGlow({ x, y, z, life: 0.07, size: 0.18 + frac * 0.8, size1: 0.3 + frac * 1.2, c0: HOT, c1, fadePow: 1.4 });
     for (let i = 0; i < n; i++) {
       const a = rnd(0, TAU);

@@ -33,6 +33,7 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
     Status,
     Slow,
     Freeze,
+    StatusResist,
     Health,
     Velocity,
     Building,
@@ -49,6 +50,8 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
     const status = e.has(Status) ? e.get(Status) : null;
     const slow = e.has(Slow) ? e.get(Slow) : null;
     const fz = e.has(Freeze) ? e.get(Freeze) : null;
+    // Phase 4: soft-status resist cues (0 until the first resisted roll).
+    const sr = e.has(StatusResist) ? e.get(StatusResist) : null;
     enemies.push({
       id: e.id,
       defId: en.defId,
@@ -74,6 +77,10 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
       freezeMeter: fz ? fz.meter : 0,
       frostbiteDamagePerSecond: fz ? fz.damagePerSecond : 0,
       freezeResistSeq: fz ? fz.resistSeq : 0,
+      // Phase 4 (FrostPlan): resisted fresh slow/burn rolls — the render
+      // diffs these for the slate-blue / warm-ash spark cues.
+      slowResistSeq: sr ? sr.slowResistSeq : 0,
+      burnResistSeq: sr ? sr.burnResistSeq : 0,
         hitSeq: en.hitSeq,
         hitElement: en.hitElement,
         hitCrit: en.hitCrit,

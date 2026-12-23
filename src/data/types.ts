@@ -966,6 +966,24 @@ export const BURN_RULES = Object.freeze({
   maxStacks: 3,
 });
 
+// Soft-status rules (FrostPlan v2 Phase 4) — single source of truth for the
+// damped immunity roll on burn & slow. Full `immuneChance` stays strictly
+// reserved for the hard Freeze trigger (frost.ts); burn and slow roll against
+// `immuneChance × immuneDamping` (Grunt 0 % · Runner 12.5 % · Tank 25 % ·
+// Boss 37.5 %), and a failed roll locks that status path for `resistLockout`
+// seconds — above Lv3 Frost's 0.68 s cd, below Campfire's 1.6 s cd, so stacked
+// towers can't collapse into per-hit re-roll flicker. Refreshes of an ACTIVE
+// status never roll (fresh-apply-only). Consumed by sim/systems/attack.ts
+// (applySlowStatus / applyBurnStatus); the render only reads the resulting
+// snapshot seq fields (slowResistSeq / burnResistSeq).
+export const SOFT_STATUS_RULES = Object.freeze({
+  // Damped scale: soft statuses roll against immuneChance × 0.5.
+  immuneDamping: 0.5,
+  // Resist lockout after a FAILED fresh-apply roll (s), per status kind
+  // (burn: per source — see StatusResist.burnLockouts).
+  resistLockout: 1.0,
+});
+
 export interface SnapshotEnemy {
   id: number;
   defId: string;
@@ -997,6 +1015,12 @@ export interface SnapshotEnemy {
   frostbiteDamagePerSecond: number;
   // Wird bei GESCHEITERTEM Freeze-Roll hochgezählt (Render-Cue: ICE-Spark).
   freezeResistSeq: number;
+  // FrostPlan v2 Phase 4 (soft-status resist cues): bumped on a RESISTED
+  // fresh slow/burn roll — the render diffs them for the distinct slate-blue
+  // (slow) / warm-ash (burn) spark cues. 0 while the enemy carries no
+  // StatusResist component yet.
+  slowResistSeq: number;
+  burnResistSeq: number;
   // Direct-hit attribution (see HitElement above): bumped per direct hit.
   hitSeq: number;
   hitElement: number;

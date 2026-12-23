@@ -12,7 +12,7 @@ import { placeBuilding, upgradeBuilding, sellBuilding, buildingAt } from "./buil
 import { buildingStats, npcStats, effectiveCrit, towerStats } from "./world.ts";
 import { applyFrostbite, applyBurnStatus, applyHit } from "./systems/attack.ts";
 import { buildSnapshot } from "./snapshot.ts";
-import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, type RouteName } from "../data/types.ts";
+import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, SOFT_STATUS_RULES, type RouteName } from "../data/types.ts";
 
 const DT = 1 / 60;
 // Fixed seed for all test contexts: the seed-driven flora scatter must not
@@ -1365,22 +1365,28 @@ test("frost: upgrades scale frostbite dps with the cumulative damageMultiplier",
   assert.ok(Math.abs(res.entity!.get(sim.comps.Tower).frostbite!.damagePerSecond - 2.016) < 1e-9);
 });
 
-test("frost: frostbite requires an active slow; factor-0 slow still gates; effDps 0 stays silent", () => {
+test("frost: frostbite lands without slow (Phase 4: resisted slow blocks movement only); factor-0 slow still meters; effDps 0 stays silent", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
 
-  // A) Gar kein Slow → applyFrostbite ist ein No-op.
+  // A) Phase 4: Gar kein Slow (z. B. resistiert) → der Frostbite-DoT landet
+  //    trotzdem ("resisted slow does NOT block Frostbite"), aber der Meter
+  //    bleibt bei 0 — das Slow-Gate für Frost-Fortschritt bleibt.
   const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   applyFrostbite(sim.comps, e1, 1.2, 10);
-  assert.ok(!e1.has(sim.comps.Freeze), "no slow → no frostbite");
+  assert.ok(e1.has(sim.comps.Freeze), "no slow → frostbite DoT still lands (Phase 4)");
+  assert.equal(e1.get(sim.comps.Freeze).damagePerSecond, 1.2, "frostbite dps intact without slow");
+  assert.equal(e1.get(sim.comps.Freeze).meter, 0, "meter stays 0 without an active slow");
 
-  // B) Abgelaufener Slow (Early-Tick löscht die Component) → kein Frostbite.
+  // B) Abgelaufener Slow (Early-Tick löscht die Component) → Frostbite
+  //    landet/refreshed weiter, Meter pausiert bei 0.
   const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   e2.add(sim.comps.Slow, { factor: 0.5, remaining: DT });
   step(sim, ctx, 2);
   assert.ok(!e2.has(sim.comps.Slow), "expired slow deleted by its system");
   applyFrostbite(sim.comps, e2, 1.2, 10);
-  assert.ok(!e2.has(sim.comps.Freeze), "expired slow → no frostbite");
+  assert.ok(e2.has(sim.comps.Freeze), "expired slow → frostbite still lands (Phase 4)");
+  assert.equal(e2.get(sim.comps.Freeze).meter, 0, "meter 0 after slow expiry");
 
   // C) Injectierte res 1.0 (Wellen cappen bei 0.85): Factor-0-Slow zählt
   //    weiterhin als slowed, aber effDps = 0 → hp unberührt (nichts zu
@@ -1635,4 +1641,161 @@ test("frost phase 3: towerStats scales passive and hit meter by ×1.0 / ×1.15 /
   const fz = e.get(sim.comps.Freeze);
   assert.ok(Math.abs(fz.meterPerSecond - s2.meterPerSecond) < 1e-9, "max wins: Lv3 rate kept");
   assert.ok(Math.abs(fz.meter - (s2.meterPerHit + s0.meterPerHit)) < 1e-9, "both hit bursts added");
+});
+
+// --- FrostPlan v2 Phase 4: damped soft-status immunities (burn & slow) -------
+
+test("phase 4: resisted slow → no Slow component, lockout + slowResistSeq cue; frostbite still lands; snapshot forwards the seq", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  // Tank: immuneChance 0.5 → damped 0.25; rng 0.1 < 0.25 → RESIST.
+  const e = spawnTestEnemy(sim, ctx, "tank", "mid", 100000);
+  const realRng = ctx.rng;
+  ctx.rng = { next: () => 0.1 } as any;
+
+  // Frost-shaped hit: slow payload + frostbite sibling (tower payload shape).
+  applyHit(
+    sim.comps, e, 10, "ice",
+    { kind: "slow", factor: 0.5, damagePerSecond: 0, duration: 1.5 },
+    false, ctx, 0,
+    { damagePerSecond: 1.2, duration: 2.5 }
+  );
+
+  assert.ok(!e.has(sim.comps.Slow), "resisted slow must NOT land");
+  const sr = e.get(sim.comps.StatusResist);
+  assert.equal(sr.slowResistSeq, 1, "slowResistSeq bumped exactly once");
+  assert.ok(sr.slowLockout > 0 && sr.slowLockout <= SOFT_STATUS_RULES.resistLockout, "resistLockout set");
+  assert.equal(sr.burnResistSeq, 0, "burn seq untouched");
+  // "Resisted slow does NOT block Frostbite": DoT landed, meter stayed at 0.
+  assert.ok(e.has(sim.comps.Freeze), "frostbite lands despite resisted slow");
+  assert.equal(e.get(sim.comps.Freeze).damagePerSecond, 1.2, "frostbite dps intact");
+  assert.equal(e.get(sim.comps.Freeze).meter, 0, "no meter without an active slow");
+  // Snapshot forwards the cue counters (render diffs them for the spark cue).
+  const snapE = buildSnapshot(sim, ctx).enemies.find((x) => x.id === e.id);
+  assert.ok(snapE, "enemy present in snapshot");
+  assert.equal(snapE!.slowResistSeq, 1);
+  assert.equal(snapE!.burnResistSeq, 0);
+  ctx.rng = realRng;
+});
+
+test("phase 4: slow lockout blocks fresh re-rolls (no flicker); refresh of an active slow never re-rolls", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "tank", "mid", 100000);
+  const realRng = ctx.rng;
+  let rollValue = 0.1; // < 0.25 (tank damped) → resist
+  let rolls = 0;
+  ctx.rng = { next: () => { rolls++; return rollValue; } } as any;
+  const slow = { kind: "slow", factor: 0.5, damagePerSecond: 0, duration: 1.5 } as const;
+
+  // 1) Fresh apply rolls once and resists → lockout.
+  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  assert.equal(rolls, 1, "fresh apply rolls once");
+  assert.ok(!e.has(sim.comps.Slow), "resisted slow lands nothing");
+
+  // 2) During the lockout a fresh apply neither rolls nor lands (no flicker).
+  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  assert.equal(rolls, 1, "locked-out fresh apply must NOT roll");
+  assert.ok(!e.has(sim.comps.Slow), "locked-out fresh apply lands nothing");
+
+  // 3) Lockout expires after resistLockout s → re-roll allowed (fails again).
+  step(sim, ctx, 66); // 1.1 s > 1.0 s lockout
+  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  assert.equal(rolls, 2, "re-rolls after the lockout expires");
+  assert.equal(e.get(sim.comps.StatusResist).slowResistSeq, 2, "second resist cue");
+
+  // 4) A passing roll lands the Slow (lockout from step 3 must expire first).
+  step(sim, ctx, 66);
+  rollValue = 0.9;
+  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  assert.ok(e.has(sim.comps.Slow), "slow lands once the roll passes");
+  assert.equal(e.get(sim.comps.Slow).factor, 0.25, "tank res 0.5 scales factor 0.5 → 0.25");
+
+  // 5) Refresh bypass: active slow + hostile rng → refreshed, NO roll.
+  rollValue = 0.0;
+  step(sim, ctx, 30); // 0.5 s → remaining ~1.0
+  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  assert.equal(rolls, 3, "refresh of an active slow must NOT roll (fresh-apply-only)");
+  assert.equal(e.get(sim.comps.Slow).remaining, 1.5, "duration refreshed");
+  ctx.rng = realRng;
+});
+
+test("phase 4: damped immunity — runner rolls against 12.5 % (immuneChance × 0.5), not 25 %", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const realRng = ctx.rng;
+  const slow = { kind: "slow", factor: 0.5, damagePerSecond: 0, duration: 1.5 } as const;
+
+  // 0.15 < 0.25 (full chance) but >= 0.125 (damped) → the DAMPED roll LANDS.
+  const e1 = spawnTestEnemy(sim, ctx, "runner", "mid", 100000);
+  ctx.rng = { next: () => 0.15 } as any;
+  applyHit(sim.comps, e1, 10, "ice", slow, false, ctx, 0);
+  assert.ok(e1.has(sim.comps.Slow), "damped roll lands where the full roll would resist");
+  assert.equal(e1.get(sim.comps.Slow).factor, 0.5, "runner res 0 → factor unchanged");
+
+  // 0.11 < 0.125 (damped) → resisted even on the damped scale.
+  const e2 = spawnTestEnemy(sim, ctx, "runner", "mid", 100000);
+  ctx.rng = { next: () => 0.11 } as any;
+  applyHit(sim.comps, e2, 10, "ice", slow, false, ctx, 0);
+  assert.ok(!e2.has(sim.comps.Slow), "0.11 < 12.5 % damped chance → resisted");
+  assert.equal(e2.get(sim.comps.StatusResist).slowResistSeq, 1);
+  ctx.rng = realRng;
+});
+
+test("phase 4: burn rolls per source — resisted source locks out, other slots roll independently; known-source refresh never rolls; lockout expires", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  // Tank: immuneChance 0.5 → damped 0.25.
+  const e = spawnTestEnemy(sim, ctx, "tank", "mid", 100000);
+  const realRng = ctx.rng;
+
+  // Source 7 rolls FAIL (0.1 < 0.25): no burn, own lockout + cue.
+  ctx.rng = { next: () => 0.1 } as any;
+  applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
+  assert.ok(!e.has(sim.comps.Status), "resisted ignite lands no burn");
+  const sr = e.get(sim.comps.StatusResist);
+  assert.equal(sr.burnResistSeq, 1);
+  assert.equal(sr.burnLockouts.length, 1);
+  assert.equal(sr.burnLockouts[0].id, 7);
+
+  // Source 8 (other open slot) rolls INDEPENDENTLY and passes (0.9 >= 0.25).
+  ctx.rng = { next: () => 0.9 } as any;
+  applyBurnStatus(sim.comps, e, 3, 4, 8, ctx);
+  assert.ok(e.has(sim.comps.Status), "second source ignites despite the first failing");
+  const st = e.get(sim.comps.Status);
+  assert.deepEqual(st.sources!.filter((s: number) => s !== 0), [8]);
+
+  // Known-source refresh under a HOSTILE rng: no roll, duration refreshed.
+  let rolls = 0;
+  ctx.rng = { next: () => { rolls++; return 0.0; } } as any;
+  applyBurnStatus(sim.comps, e, 3, 4, 8, ctx);
+  assert.equal(rolls, 0, "known source must not roll (fresh-apply-only)");
+  assert.equal(st.remaining, 4, "duration refreshed");
+  assert.equal(sr.burnResistSeq, 1, "no new cue");
+
+  // After the 1.0 s lockout expires, source 7 may roll again (fails again).
+  ctx.rng = { next: () => 0.1 } as any;
+  step(sim, ctx, 66); // 1.1 s > 1.0 s lockout (burn DoT keeps ticking)
+  applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
+  assert.equal(sr.burnResistSeq, 2, "re-rolls after the lockout expires");
+  assert.deepEqual(st.sources!.filter((s: number) => s !== 0), [8], "resisted source stays out");
+  assert.equal(sr.burnLockouts.length, 1, "fresh lockout for source 7");
+  ctx.rng = realRng;
+});
+
+test("phase 4: grunt (immuneChance 0) never resists slow/burn, even with rng at 0", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const realRng = ctx.rng;
+  ctx.rng = { next: () => 0.0 } as any;
+
+  applyHit(sim.comps, e, 10, "ice", { kind: "slow", factor: 0.5, damagePerSecond: 0, duration: 1.5 }, false, ctx, 0);
+  assert.ok(e.has(sim.comps.Slow), "0 % immune → slow always lands");
+  applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
+  assert.ok(e.has(sim.comps.Status), "0 % immune → burn always lands");
+  const sr = e.get(sim.comps.StatusResist);
+  assert.equal(sr.slowResistSeq, 0, "no resist cue at 0 % immune");
+  assert.equal(sr.burnResistSeq, 0, "no resist cue at 0 % immune");
+  ctx.rng = realRng;
 });

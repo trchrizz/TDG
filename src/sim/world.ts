@@ -170,6 +170,7 @@ export interface SimComponents {
   Status: ComponentDef;
   Slow: ComponentDef;
   Freeze: ComponentDef;
+  StatusResist: ComponentDef;
   Tower: ComponentDef;
   Projectile: ComponentDef;
   Movable: ComponentDef;
@@ -273,6 +274,23 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // Wird bei GESCHEITERTEM Freeze-Roll hochgezählt (Render-Cue).
       resistSeq: number;
     }>("Freeze"),
+    // Soft-status resist state (FrostPlan v2 Phase 4) — a DEDICATED component
+    // on purpose: lockouts must NOT live inside Status/Slow (ghost-component
+    // trap — every reader checks e.has(Status/Slow) for the aura/icon logic).
+    // Added lazily on the first resisted roll and NEVER removed: the seq
+    // counters have to survive for the render's snapshot diff.
+    StatusResist: world.defineComponent<{
+      // Sekunden bis ein FRISCHER Slow-Angewurf erneut würfeln darf
+      // (0 = bereit). Ein gescheiterter Wurf setzt SOFT_STATUS_RULES.resistLockout.
+      slowLockout: number;
+      // Per-Source-Burn-Lockouts (Campfire "roll per open slot"): jeder
+      // Werfer würfelt und sperrt UNABHÄNGIG — ein fehlgeschlagener Ignite
+      // blockiert die anderen Slots nie. { id: Source-Entity-ID, t: Restsekunden }.
+      burnLockouts: { id: number; t: number }[];
+      // Render-Cue-Zähler (entitySync diffed → slate-blue / warm-ash Sparks).
+      slowResistSeq: number;
+      burnResistSeq: number;
+    }>("StatusResist"),
     Tower: world.defineComponent<{
       defId: string;
       tier: number;
@@ -371,7 +389,7 @@ export function defineComponents(world: ECSWorld): SimComponents {
 // Registered per world (were module-level singleton registrations before).
 
 export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
-  const { Position, Velocity, Tower, Health, Status, Slow, Dead, Enemy } = c;
+  const { Position, Velocity, Tower, Health, Status, Slow, Dead, Enemy, StatusResist } = c;
 
   // Advance every movable entity along its velocity vector.
   world.defineSystem(
@@ -431,5 +449,28 @@ export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
       }
     },
     { with: [Slow], without: [Dead] }
+  );
+
+  // Tick soft-status resist lockouts (FrostPlan v2 Phase 4): countdown the
+  // slow lockout and prune expired per-source burn lockouts. The component
+  // itself is NEVER removed — the seq counters must survive for the render's
+  // snapshot diff (removing + re-adding would reset them and false-fire cues).
+  world.defineSystem(
+    (entities, { dt }) => {
+      for (const e of entities) {
+        const sr = e.get(StatusResist);
+        if (sr.slowLockout > 0) sr.slowLockout = Math.max(0, sr.slowLockout - dt);
+        if (sr.burnLockouts.length > 0) {
+          let w = 0;
+          for (let i = 0; i < sr.burnLockouts.length; i++) {
+            const b = sr.burnLockouts[i];
+            b.t -= dt;
+            if (b.t > 0) sr.burnLockouts[w++] = b;
+          }
+          sr.burnLockouts.length = w;
+        }
+      }
+    },
+    { with: [StatusResist], without: [Dead] }
   );
 }
