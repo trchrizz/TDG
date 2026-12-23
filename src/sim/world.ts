@@ -7,12 +7,22 @@ import {
   TOWER_DEFS,
   BUILDING_DEFS,
   NPC_DEFS,
+  FROST_RULES,
   elementMultiplier,
   type RouteName,
   type StatusPayload,
   type Element,
   type StatusKind,
 } from "../data/types.ts";
+
+/** Resolved runtime frostbite payload on Towers and Projectiles (FrostPlan v2 + Phases 2–3). */
+export interface FrostbitePayload {
+  damagePerSecond: number;
+  duration: number;
+  meterPerSecond: number;
+  meterPerHit: number;
+  meterSpeedMultiplier: number;
+}
 
 // Building/ NPC stat resolution — explicit tier-index resolution (rev8).
 // Deviates from the cumulative multiplication in towerStats because
@@ -122,14 +132,21 @@ export function towerStats(defId: string, tier: number) {
             duration: payload.status.duration,
           }
       : undefined,
-    // Frostbite (FrostPlan v2): RAW dps scaled by the cumulative
+    // Frostbite (FrostPlan v2 + Phases 2–3): RAW dps scaled by the cumulative
     // damageMultiplier (Lv1 1.2 / Lv2 1.44 / Lv3 2.016 for frost), mirroring
-    // how campfire burn scales. Duration stays fixed.
+    // how campfire burn scales. Duration stays fixed; meter speed scales via
+    // meterSpeedTiers (×1.0 / ×1.15 / ×1.30) on both passive and hit-based gain.
     frostbite: payload.frostbite
-      ? {
-          damagePerSecond: payload.frostbite.damagePerSecond * dmgMult,
-          duration: payload.frostbite.duration,
-        }
+      ? (() => {
+          const meterSpeed = payload.frostbite.meterSpeedTiers?.[tier] ?? 1;
+          return {
+            damagePerSecond: payload.frostbite.damagePerSecond * dmgMult,
+            duration: payload.frostbite.duration,
+            meterPerSecond: FROST_RULES.meterPerSecond * meterSpeed,
+            meterPerHit: FROST_RULES.meterPerHit * meterSpeed,
+            meterSpeedMultiplier: meterSpeed,
+          };
+        })()
       : undefined,
     // Declarative projectile look (rev10): flows into the Tower component and
     // from there onto spawned Projectiles — registerAttack no longer switches
@@ -245,6 +262,9 @@ export function defineComponents(world: ECSWorld): SimComponents {
       remaining: number;
       // Freeze-Fortschritt 0..1; bei >= 1 wird gegen immuneChance gewürfelt.
       meter: number;
+      // Passive Meter-Rate (FrostPlan Phase 3): höchster aktiver Turm gewinnt
+      // (Math.max); Basis = FROST_RULES.meterPerSecond (0.12/s).
+      meterPerSecond: number;
       // Sekunden bis Auftauen (>= 0 = FROZEN, Harstop).
       frozenFor: number;
       // Fenster ohne Meter-Wachstum: nach einem Freeze (Thaw) UND nach
@@ -266,8 +286,8 @@ export function defineComponents(world: ECSWorld): SimComponents {
       projectileSpeed: number;
       splashRadius: number;
       status?: StatusPayload;
-      // Frostbite-DoT (FrostPlan v2), von towerStats gescaled.
-      frostbite?: { damagePerSecond: number; duration: number };
+      // Frostbite-DoT (FrostPlan v2 + Phases 2–3), von towerStats gescaled.
+      frostbite?: FrostbitePayload;
       // Declarative projectile look (rev10), von towerStats durchgereicht —
       // ersetzt den alten defId-Switch in registerAttack.
       projectileVisual?: string;
@@ -300,9 +320,9 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // 0-Sentinel zu kollidieren). Melee/Direkttreffer ohne Quelle: 0.
       sourceId: number;
       status?: StatusPayload;
-      // Frostbite-DoT (FrostPlan v2): RAW dps + Dauer, von towerStats
-      // gescaled; Türme behalten sourceId = 0 (kein Stacking in v1).
-      frostbite?: { damagePerSecond: number; duration: number };
+      // Frostbite-DoT (FrostPlan v2 + Phases 2–3): RAW dps, Dauer + Meter-Raten,
+      // von towerStats gescaled.
+      frostbite?: FrostbitePayload;
       // Damage element of this shot (ELEMENT_MATRIX source side), copied from
       // the Tower component in registerAttack (beforeScaling Step 4). Read
       // by projectile.ts resolveImpact — which routes through applyHit.

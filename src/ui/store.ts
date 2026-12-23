@@ -53,6 +53,9 @@ export interface SelectedTower {
   // damageMultiplier; next = tier+1 (both null when the def has no frostbite).
   frostbiteDps: number | null;
   nextFrostbiteDps: number | null;
+  // FrostPlan Phase 3: per-tier freeze meter speed multiplier (×1.0 / ×1.15 / ×1.30).
+  freezeMeterMult: number | null;
+  nextFreezeMeterMult: number | null;
 }
 
 // rev7/rev8: the build picker targets EITHER a tower OR a building — the

@@ -61,7 +61,8 @@ export function registerFrost(world: ECSWorld, c: SimComponents) {
           const slowActive = e.has(Slow) && e.get(Slow).remaining > 0;
           if (slowActive && fz.frozenFor <= 0 && fz.thawFor <= 0) {
             const meterRes = 1 - Math.min(res, FROST_RULES.meterResistCap);
-            fz.meter += FROST_RULES.meterPerSecond * tickDt * meterRes;
+            const passiveRate = fz.meterPerSecond ?? FROST_RULES.meterPerSecond;
+            fz.meter += passiveRate * tickDt * meterRes;
             if (fz.meter >= 1) {
               fz.meter = 0; // hard reset either way
               if (en.statusImmunities?.includes("freeze")) {

@@ -352,6 +352,12 @@ slow: { factor: number; remaining: number } | null; // from the new Slow comp
 - **Hit-based meter growth** (e.g. +0.02 per frost hit) — makes multi-tower setups freeze faster; v1 meter is purely time-based (see stacking note).
 - **Frost tower targeting** — once an enemy is frozen/thawing, a tower glued to it instead of retargeting an active runner wastes its control value. Flag explicitly for the playtest; candidate: deprioritize `frozen` targets in `targeting.ts` for `closest`/`first` modes.
 
+
+
+
+
+
+
 ## Phase 2 — Frost follow-up roadmap
 
 > Treat these as **four separate, sequential changes** — don't bundle them into one pass. Each one
@@ -369,7 +375,10 @@ slow: { factor: number; remaining: number } | null; // from the new Slow comp
 | 3b | Per-tier frozen duration (or faster meter/tier) | Low–Med | Pull only if Lv2/Lv3 upgrades still feel flat after #1 (and #3a, if taken). |
 | 4 | immuneChance for burn & slow | High | Own isolated balance PR. Directly couples to campfire DPS and the "only slowed enemies get frostbitten" rule. |
 
-### Phase 1 — Frost tower targeting (do first)
+### Phase 1 — Frost tower targeting (do first)  DONE
+
+- Shipped in `src/sim/systems/targeting.ts` (`preferUnfrozen = Boolean(t.frostbite)`), releasing sticky lock on `frozenFor > 0` and ranking `(isFrozen ? 1 : 0, score)` in a single zero-allocation pass. Thawing stays at normal priority.
+- 4 unit tests added in `src/sim/sim.test.ts`.
 
 **Decisions to lock before coding:**
 
@@ -391,7 +400,11 @@ slow: { factor: number; remaining: number } | null; // from the new Slow comp
 - Only one enemy in range, frozen → frost tower still shoots it.
 - Non-frost tower (e.g. cannon) still picks the frozen enemy normally.
 
-### Phase 2 — Hit-based meter growth (conditional on playtest)
+### Phase 2 — Hit-based meter growth — ✅ DONE (`0.12/s` passive + `0.18/hit`)
+
+- Shipped hit-dominant split: `FROST_RULES.meterPerSecond = 0.12`, `FROST_RULES.meterPerHit = 0.18` (1× Lv1 ≈ 0.30/s / ~3.3 s; 2× Lv1 ≈ 0.48/s / ~2.1 s, +60 %).
+- Applied in `applyFrostbite` with the same `slowActive && frozenFor <= 0 && thawFor <= 0` gate and capped resistance penalty; single RNG roll stays in `frost.ts`.
+- 3 unit tests added in `src/sim/sim.test.ts`.
 
 - **Fix the number before you write code: +0.02 per hit won't be felt.** At `meterPerSecond = 0.28` and cd = 1.0 s (res 0):
   - +0.02/hit: 1 tower = 0.30/s (3.33 s), 2 towers = 0.32/s (3.13 s), 3 towers = 0.34/s (2.94 s) — barely a 0.4 s difference for doubling your spend.
@@ -412,7 +425,12 @@ slow: { factor: number; remaining: number } | null; // from the new Slow comp
 - Frost hits during `thawFor` or `frozenFor` add 0 meter (still refresh frostbite damage/duration).
 - Hit pushing meter >= 1 triggers freeze on the same frame via `frost.ts` (no missed frame, no double roll).
 
-### Phase 3 — Per-tier frozen duration (conditional on playtest)
+### Phase 3 — Per-tier meter speed scaling — ✅ DONE (`×1.0 / ×1.15 / ×1.30`)
+
+- Chose **meter speed scaling** (`meterSpeedTiers: [1.0, 1.15, 1.3]` on `TOWER_DEFS.frost.payload.frostbite`) instead of longer `frozenDuration` (kept fixed at `1.2 s`).
+- Scales both passive `meterPerSecond` and hit-based `meterPerHit` in `towerStats()` with max-wins merging on `Freeze.meterPerSecond`. Paired with cooldown upgrades (1.00s → 0.85s → 0.68s): Lv1 `0.30/s (~3.3 s)` → Lv2 `0.38/s (~2.6 s)` → Lv3 `0.50/s (~2.0 s)`.
+- Surfaced in Tower float panel (`Freeze` row: `×1.00 → ×1.15`) and `DebugPanel.tsx`.
+- Unit test added in `src/sim/sim.test.ts`.
 
 Before breaking the "status effects don't scale with tier" convention, check two things:
 
@@ -429,7 +447,15 @@ Before breaking the "status effects don't scale with tier" convention, check two
 - Apply the new duration only when a freeze triggers, never by extending an active `frozenFor` (otherwise hitting a frozen enemy would stretch it indefinitely).
 - Update Tower float panel, `DebugPanel.tsx`, and `Scaling and Stats.md` §1.4 to record the explicit exception to the convention.
 
-### Phase 4 — immuneChance for burn & slow (isolated balance PR, do last)
+### Phase 4 — immuneChance for burn & slow (deferred until after Wave 10–20 balance / items — decisions locked)
+
+**Locked choices (ready to implement after wave balance):**
+- **Roll only on fresh applications** (not refreshes).
+- **Short resist lockout:** `1.0 s` (above Lv3 Frost 0.68 s cd, below Campfire 1.6 s cd).
+- **Damped scale:** `×0.5` for burn and slow; full `immuneChance` strictly for hard Freeze (Grunt 0% · Runner 12.5% · Tank 25% · Boss 37.5%).
+- **Resisted slow does NOT block Frostbite** — only blocks the movement slow.
+- **Campfire burn (`sources[3]`):** roll & lockout **per source** (open slot).
+- **Distinct resist spark colors in `shotfx.ts`** (no floating "RESIST" text): Freeze = bright icy white-cyan; Slow = muted pale slate-blue; Burn = smoky warm grey-ash.
 
 This has **three design traps** that will quietly break your game if you wire it up directly like `frost.ts`:
 
@@ -472,4 +498,4 @@ Track these four signals so you only implement what the game actually needs:
 - Does a single frost tower waste shots on frozen enemies near a leak? → Solved by Phase 1.
 - Do you avoid building a 2nd frost tower covering the same choke because "one already keeps slow up"? → Pull Phase 2 (hit-based meter).
 - Do you leave frost towers at Lv1 all game because Lv2/Lv3 DPS feels irrelevant next to Cannon? → Pull Phase 3 (prefer scaling `meterPerSecond` or a bigger duration step over +0.2 s).
-- Do Campfire + Frost dominate Runners/Tanks/Bosses so hard that Cannon feels pointless? → Pull Phase 4 (`immuneChance` for burn/slow, starting with damped values and fresh-apply-only rolls).
+- Does Campfire + Frost dominate Runners/Tanks/Bosses so hard that Cannon feels pointless? → Pull Phase 4 (`immuneChance` for burn/slow, starting with damped values and fresh-apply-only rolls).

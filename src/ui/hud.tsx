@@ -347,6 +347,18 @@ export function HUD() {
                       </span>
                     </>
                   )}
+                  {selected.freezeMeterMult != null && (
+                    <>
+                      <span className="fp-stat-label">Freeze</span>
+                      <span className="fp-stat-cur">×{selected.freezeMeterMult.toFixed(2)}</span>
+                      <span className="fp-stat-arrow">→</span>
+                      <span className="fp-stat-next">
+                        {selected.nextFreezeMeterMult != null
+                          ? `×${selected.nextFreezeMeterMult.toFixed(2)}`
+                          : "—"}
+                      </span>
+                    </>
+                  )}
 
                   {/* rev9: crit preview — crit stats are def-based (no tier
                       scaling yet), so next = current. */}
@@ -372,6 +384,12 @@ export function HUD() {
                     <>
                       <span className="fp-stat-label">Frostbite</span>
                       <span className="fp-stat-cur">{selected.frostbiteDps.toFixed(1)}/s</span>
+                    </>
+                  )}
+                  {selected.freezeMeterMult != null && (
+                    <>
+                      <span className="fp-stat-label">Freeze</span>
+                      <span className="fp-stat-cur">×{selected.freezeMeterMult.toFixed(2)}</span>
                     </>
                   )}
 

@@ -75,9 +75,15 @@ DPS column is direct damage only; with Frostbite at ~100 % uptime on a single
 target, sustained output is ≈ 4.2 / 5.7 / 9.4 (Lv1–3). Frost stays the
 *control* tower — the freeze is the payoff, not the damage.
 
-**Freeze (Frostbite DoT + Freeze rework, FrostPlan v2):** while Frostbite
-ticks on a *slowed* enemy, a freeze meter fills at 0.28/s (≈ 3.6 s to the
-first roll at res 0). At 100 % a roll against the enemy's `immuneChance`
+**Freeze (Frostbite DoT + Freeze rework, FrostPlan v2 + Phases 1–3):** while
+Frostbite ticks on a *slowed* enemy, a freeze meter fills from a hit-dominant
+split of **0.12/s passive + 0.18/hit** (1× Lv1 Frost ≈ 0.30/s → ~3.3 s; 2× Lv1
+overlapping ≈ 0.48/s → ~2.1 s). Meter speed scales per tier (**×1.00 / ×1.15 /
+×1.30**) on both passive and hit-based gain — paired with cooldown upgrades
+(1.00s → 0.85s → 0.68s), solo fill rate ramps **0.30/s (~3.3 s) → 0.38/s
+(~2.6 s) → 0.50/s (~2.0 s)**. Frost towers also deprioritize frozen targets
+(`frozenFor > 0`, keeping thawing at normal priority) and fall back to them if
+none are unfrozen. At 100 % a roll against the enemy's `immuneChance`
 (freeze trigger only, v1) lands a **FROZEN** hard stop for 1.2 s (fixed —
 statuses don't scale with tier), followed by a 4 s thaw window that pauses
 meter growth (no perma-lock). A failed roll resets the meter and applies a

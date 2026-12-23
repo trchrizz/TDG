@@ -304,6 +304,8 @@ async function init() {
       critCapBoost: caps.boost,
       frostbiteDps: t.frostbite ? t.frostbite.damagePerSecond : null,
       nextFrostbiteDps: nextFrostbite ? nextFrostbite.damagePerSecond : null,
+      freezeMeterMult: t.frostbite ? t.frostbite.meterSpeedMultiplier : null,
+      nextFreezeMeterMult: nextFrostbite ? nextFrostbite.meterSpeedMultiplier : null,
     });
     if (selectedTile) game.setSelectedTile(selectedTile.col, selectedTile.row, t.range);
   }

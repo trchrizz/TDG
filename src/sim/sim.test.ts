@@ -1135,10 +1135,18 @@ test("frost baseline (pre-rework): slow ×0.5 / 1.5 s; tank's 0.5 resistance hal
 // Manipulation wo der Plan exakte Meter-/Timer-Semantik pinnt.
 
 /** Legt manuell Slow + Frostbite auf einen Enemy (umgeht die Turm-Pipeline).
- *  applyFrostbite verlangt einen aktiven Slow — daher erst Slow, dann DoT. */
-function frostSetup(sim: ReturnType<typeof createSim>, e: any, dps = 1.2, duration = 30, slowRemaining = 30) {
+ *  applyFrostbite verlangt einen aktiven Slow — daher erst Slow, dann DoT.
+ *  Standardmäßig meterPerHit = 0, damit reine Passiv-/Timer-Tests bei 0 starten. */
+function frostSetup(
+  sim: ReturnType<typeof createSim>,
+  e: any,
+  dps = 1.2,
+  duration = 30,
+  slowRemaining = 30,
+  meterPerHit = 0
+) {
   e.add(sim.comps.Slow, { factor: 0.5, remaining: slowRemaining });
-  applyFrostbite(sim.comps, e, dps, duration);
+  applyFrostbite(sim.comps, e, dps, duration, meterPerHit);
   return e.get(sim.comps.Freeze);
 }
 
@@ -1167,9 +1175,12 @@ test("frost: hit applies Slow AND Freeze (Lv1 frostbite = 1.2 dps × 2.5 s)", ()
     fz.remaining > 2.5 - 5 * DT && fz.remaining <= 2.5 + 1e-9,
     `frostbite duration ~2.5 s (got ${fz.remaining})`
   );
-  // Der Frost-System tickt IM selben Frame wie der Treffer (nach Projectile)
-  // → der Meter hat schon einen Tick Wachstum (0.28 × DT ≈ 0.0047).
-  assert.ok(fz.meter >= 0 && fz.meter < 0.02, `meter starts near 0 (got ${fz.meter})`);
+  // Der erste Treffer fügt meterPerHit (0.18) hinzu + ein Tick passives
+  // Wachstum im selben Frame (0.12 × DT ≈ 0.002).
+  assert.ok(
+    fz.meter >= FROST_RULES.meterPerHit && fz.meter < FROST_RULES.meterPerHit + 0.02,
+    `meter starts with hit burst ~${FROST_RULES.meterPerHit} (got ${fz.meter})`
+  );
   assert.ok(e.get(sim.comps.Health).current < 100000, "direct damage landed");
 });
 
@@ -1204,9 +1215,9 @@ test("frost: meter grows only while slowed; freeze triggers at meter >= 1 (immun
   const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000); // immuneChance 0
   const fz = frostSetup(sim, e, 1.2, 30, 30);
 
-  // 1 s Wachstum: 0.28/s (Grunt res 0 → Meter-Faktor 1.0).
+  // 1 s passives Wachstum: 0.12/s (Grunt res 0 → Meter-Faktor 1.0).
   step(sim, ctx, 60);
-  assert.ok(Math.abs(fz.meter - 0.28) < 0.01, `meter ≈ 0.28 after 1 s (got ${fz.meter.toFixed(3)})`);
+  assert.ok(Math.abs(fz.meter - 0.12) < 0.01, `meter ≈ 0.12 after 1 s (got ${fz.meter.toFixed(3)})`);
 
   // Slow weg → Meter PAUSET (hält), kein Decay.
   e.delete(sim.comps.Slow);
@@ -1217,7 +1228,7 @@ test("frost: meter grows only while slowed; freeze triggers at meter >= 1 (immun
   // Slow wieder drauf → Wachstum läuft weiter.
   e.add(sim.comps.Slow, { factor: 0.5, remaining: 30 });
   step(sim, ctx, 60);
-  assert.ok(fz.meter > held + 0.2, "meter grows again once slowed");
+  assert.ok(fz.meter > held + 0.1, "meter grows again once slowed");
 
   // Bis zum Trigger füllen → Freeze landet deterministisch (immuneChance 0).
   fz.meter = 0.999;
@@ -1279,8 +1290,8 @@ test("frost: tank's 0.5 resistance halves frostbite dps and meter rate", () => {
   const drop = hp0 - e.get(sim.comps.Health).current;
   // RAW 1.2 dps × (1 − 0.5) = 0.6 hp in 1 s.
   assert.ok(Math.abs(drop - 0.6) < 0.02, `frostbite dps halved: 0.6 hp in 1 s (got ${drop.toFixed(3)})`);
-  // Meter-Penalty ebenfalls halbiert — hier deckt sich res mit dem Cap 0.5.
-  assert.ok(Math.abs(fz.meter - 0.14) < 0.01, `meter rate halved: 0.14 after 1 s (got ${fz.meter.toFixed(3)})`);
+  // Meter-Penalty ebenfalls halbiert — hier deckt sich res mit dem Cap 0.5 (0.12 × 0.5 = 0.06).
+  assert.ok(Math.abs(fz.meter - 0.06) < 0.01, `meter rate halved: 0.06 after 1 s (got ${fz.meter.toFixed(3)})`);
 });
 
 test("frost: failed immuneChance roll → resist lockout + resistSeq, no freeze", () => {
@@ -1383,7 +1394,8 @@ test("frost: frostbite requires an active slow; factor-0 slow still gates; effDp
   const fz3 = e3.get(sim.comps.Freeze);
   step(sim, ctx, 60);
   assert.equal(e3.get(sim.comps.Health).current, hp0, "effDps 0 → hp untouched");
-  assert.ok(Math.abs(fz3.meter - 0.14) < 0.01, `meter at capped 50 % rate (got ${fz3.meter.toFixed(3)})`);
+  // Capped 50 % meter penalty applies to both hit (0.18 × 0.5 = 0.09) and 1 s passive (0.12 × 0.5 = 0.06).
+  assert.ok(Math.abs(fz3.meter - 0.15) < 0.01, `meter at capped 50 % rate (got ${fz3.meter.toFixed(3)})`);
 });
 
 test("frost: DoT kill is credited — enemy despawned with reward (cleanup path)", () => {
@@ -1425,4 +1437,202 @@ test("frost: campfire burn and frost hit coexist end-to-end (no slot clobbering)
   assert.ok(sawFrost, "frost hit landed");
   assert.equal(e.get(sim.comps.Status).damagePerSecond, 2, "Lv1 burn 2 dps untouched");
   assert.equal(e.get(sim.comps.Freeze).damagePerSecond, 1.2, "Lv1 frostbite 1.2 dps untouched");
+});
+
+// --- FrostPhase2 Step 1: Frost tower targeting (prefer unfrozen) -------------
+
+test("frost targeting: two enemies in range, closer/first one frozen → frost tower picks the unfrozen one (and releases lock)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const placed = placeTower(sim, ctx, 7, 5, "frost");
+  assert.equal(placed.ok, true);
+  const tower = placed.entity!;
+  const tw = tower.get(sim.comps.Tower);
+
+  // A is ahead of B on the mid route (row 6 corridor) and closer to (7.5, 5.5).
+  const a = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  a.get(sim.comps.Position).x = 7.4;
+  a.get(sim.comps.Position).y = 6.5;
+  a.get(sim.comps.Enemy).waypointIndex = 2;
+
+  const b = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  b.get(sim.comps.Position).x = 6.2;
+  b.get(sim.comps.Position).y = 6.5;
+  b.get(sim.comps.Enemy).waypointIndex = 2;
+
+  // Step 1 tick: neither is frozen yet, so frost tower acquires A (first/closest) and locks onto A.
+  tw.cooldownTimer = 999; // keep tower from firing so we test pure targeting
+  step(sim, ctx, 1);
+  assert.equal(tw.targetId, a.id, "initially locks onto lead enemy A");
+
+  // Freeze A while it is still locked: next tick must release the sticky lock and switch to B.
+  const fzA = frostSetup(sim, a, 1.2, 30, 30);
+  fzA.frozenFor = 1.2;
+  step(sim, ctx, 1);
+  assert.equal(tw.targetId, b.id, "frost tower releases lock on frozen A and switches to unfrozen B");
+});
+
+test("frost targeting: only one enemy in range, frozen → frost tower still shoots it", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const placed = placeTower(sim, ctx, 7, 5, "frost");
+  assert.equal(placed.ok, true);
+  const tower = placed.entity!;
+  const tw = tower.get(sim.comps.Tower);
+
+  const a = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  a.get(sim.comps.Position).x = 7.2;
+  a.get(sim.comps.Position).y = 6.5;
+  a.get(sim.comps.Enemy).waypointIndex = 2;
+  const fzA = frostSetup(sim, a, 1.2, 30, 30);
+  fzA.frozenFor = 1.2;
+
+  const hp0 = a.get(sim.comps.Health).current;
+  step(sim, ctx, 20);
+  assert.equal(tw.targetId, a.id, "falls back to the frozen enemy when alone in range");
+  assert.ok(a.get(sim.comps.Health).current < hp0 - 1.0, "frost tower keeps shooting the lone frozen target");
+});
+
+test("frost targeting: non-frost tower (cannon) still picks the frozen enemy normally", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const placed = placeTower(sim, ctx, 7, 5, "cannon");
+  assert.equal(placed.ok, true);
+  const tw = placed.entity!.get(sim.comps.Tower);
+  tw.cooldownTimer = 999;
+
+  const a = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  a.get(sim.comps.Position).x = 7.4;
+  a.get(sim.comps.Position).y = 6.5;
+  a.get(sim.comps.Enemy).waypointIndex = 2;
+  const fzA = frostSetup(sim, a, 1.2, 30, 30);
+  fzA.frozenFor = 1.2;
+
+  const b = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  b.get(sim.comps.Position).x = 6.2;
+  b.get(sim.comps.Position).y = 6.5;
+  b.get(sim.comps.Enemy).waypointIndex = 2;
+
+  step(sim, ctx, 1);
+  assert.equal(tw.targetId, a.id, "cannon ignores frozen deprioritization and targets lead enemy A");
+});
+
+test("frost targeting: thawing enemy (thawFor > 0) stays at normal priority", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const placed = placeTower(sim, ctx, 7, 5, "frost");
+  assert.equal(placed.ok, true);
+  const tw = placed.entity!.get(sim.comps.Tower);
+  tw.cooldownTimer = 999;
+
+  const a = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  a.get(sim.comps.Position).x = 7.4;
+  a.get(sim.comps.Position).y = 6.5;
+  a.get(sim.comps.Enemy).waypointIndex = 2;
+  const fzA = frostSetup(sim, a, 1.2, 30, 30);
+  fzA.frozenFor = 0;
+  fzA.thawFor = 3.0;
+
+  const b = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  b.get(sim.comps.Position).x = 6.2;
+  b.get(sim.comps.Position).y = 6.5;
+  b.get(sim.comps.Enemy).waypointIndex = 2;
+
+  step(sim, ctx, 1);
+  assert.equal(tw.targetId, a.id, "thawing enemy A is NOT deprioritized; frost tower targets lead A");
+});
+
+// --- FrostPhase2 Step 2 & 3: Hit-based meter growth + per-tier meter scaling -
+
+test("frost phase 2: two simultaneous hits grow meter by 2 × meterPerHit × meterRes", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const grunt = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const tank = spawnTestEnemy(sim, ctx, "tank", "mid", 100000); // res 0.5 → meterRes 0.5
+
+  grunt.add(sim.comps.Slow, { factor: 0.5, remaining: 30 });
+  applyFrostbite(sim.comps, grunt, 1.2, 2.5);
+  assert.ok(Math.abs(grunt.get(sim.comps.Freeze).meter - 0.18) < 1e-9, "1st hit adds 0.18");
+  applyFrostbite(sim.comps, grunt, 1.2, 2.5);
+  assert.ok(Math.abs(grunt.get(sim.comps.Freeze).meter - 0.36) < 1e-9, "2nd hit adds another 0.18");
+
+  tank.add(sim.comps.Slow, { factor: 0.25, remaining: 30 });
+  applyFrostbite(sim.comps, tank, 1.2, 2.5);
+  assert.ok(Math.abs(tank.get(sim.comps.Freeze).meter - 0.09) < 1e-9, "tank 1st hit adds 0.18 × 0.5 = 0.09");
+  applyFrostbite(sim.comps, tank, 1.2, 2.5);
+  assert.ok(Math.abs(tank.get(sim.comps.Freeze).meter - 0.18) < 1e-9, "tank 2nd hit adds another 0.09");
+});
+
+test("frost phase 2: hits during thawFor or frozenFor add 0 meter (still refresh frostbite)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const fz = frostSetup(sim, e, 1.2, 1.0, 30, 0);
+
+  // During frozenFor: 0 meter added, frostbite dps/duration still refreshed.
+  fz.frozenFor = 1.0;
+  fz.meter = 0;
+  applyFrostbite(sim.comps, e, 2.0, 2.5);
+  assert.equal(fz.meter, 0, "no meter added while frozen");
+  assert.equal(fz.damagePerSecond, 2.0, "frostbite dps refreshed while frozen");
+  assert.equal(fz.remaining, 2.5, "frostbite duration refreshed while frozen");
+
+  // During thawFor: 0 meter added, frostbite still refreshed.
+  fz.frozenFor = 0;
+  fz.thawFor = 2.0;
+  applyFrostbite(sim.comps, e, 2.5, 3.0);
+  assert.equal(fz.meter, 0, "no meter added while thawing");
+  assert.equal(fz.damagePerSecond, 2.5, "frostbite dps refreshed while thawing");
+  assert.equal(fz.remaining, 3.0, "frostbite duration refreshed while thawing");
+});
+
+test("frost phase 2: hit pushing meter >= 1 triggers freeze on the same frame via frost.ts (single roll)", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "boss", "mid", 100000); // immuneChance 0.75
+  const fz = frostSetup(sim, e, 1.2, 30, 30, 0);
+  fz.meter = 0.9; // + 0.18 * 1.0 = 1.08 >= 1
+
+  let rolls = 0;
+  const realRng = ctx.rng;
+  ctx.rng = { next: () => { rolls++; return 0.99; } } as any; // >= 0.75 → freeze lands
+
+  applyFrostbite(sim.comps, e, 1.2, 2.5);
+  assert.equal(rolls, 0, "applyFrostbite must NOT roll immuneChance itself");
+  assert.ok(fz.meter >= 1, "meter pushed above 1 before frost.ts runs");
+
+  step(sim, ctx, 1);
+  ctx.rng = realRng;
+  assert.equal(rolls, 1, "frost.ts performs exactly one roll on the same frame");
+  assert.equal(fz.meter, 0, "meter hard-reset after roll");
+  assert.ok(fz.frozenFor > 0, "freeze landed on the same frame");
+});
+
+test("frost phase 3: towerStats scales passive and hit meter by ×1.0 / ×1.15 / ×1.30", () => {
+  const s0 = towerStats("frost", 0).frostbite!;
+  const s1 = towerStats("frost", 1).frostbite!;
+  const s2 = towerStats("frost", 2).frostbite!;
+
+  assert.equal(s0.meterSpeedMultiplier, 1.0);
+  assert.equal(s1.meterSpeedMultiplier, 1.15);
+  assert.equal(s2.meterSpeedMultiplier, 1.3);
+
+  assert.ok(Math.abs(s0.meterPerSecond - 0.12) < 1e-9);
+  assert.ok(Math.abs(s1.meterPerSecond - 0.12 * 1.15) < 1e-9);
+  assert.ok(Math.abs(s2.meterPerSecond - 0.12 * 1.3) < 1e-9);
+
+  assert.ok(Math.abs(s0.meterPerHit - 0.18) < 1e-9);
+  assert.ok(Math.abs(s1.meterPerHit - 0.18 * 1.15) < 1e-9);
+  assert.ok(Math.abs(s2.meterPerHit - 0.18 * 1.3) < 1e-9);
+
+  // Max-wins merge: Lv1 hit must not downgrade Lv3 passive meterPerSecond.
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e.add(sim.comps.Slow, { factor: 0.5, remaining: 30 });
+  applyFrostbite(sim.comps, e, s2.damagePerSecond, s2.duration, s2.meterPerHit, s2.meterPerSecond);
+  applyFrostbite(sim.comps, e, s0.damagePerSecond, s0.duration, s0.meterPerHit, s0.meterPerSecond);
+  const fz = e.get(sim.comps.Freeze);
+  assert.ok(Math.abs(fz.meterPerSecond - s2.meterPerSecond) < 1e-9, "max wins: Lv3 rate kept");
+  assert.ok(Math.abs(fz.meter - (s2.meterPerHit + s0.meterPerHit)) < 1e-9, "both hit bursts added");
 });

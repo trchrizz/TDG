@@ -5,6 +5,7 @@ import type { GameContext } from "../context.ts";
 import { effectiveCrit } from "../world.ts";
 import {
   BURN_RULES,
+  FROST_RULES,
   elementMultiplier,
   toHitElement,
   type Element,
@@ -69,32 +70,53 @@ export function applyBurnStatus(
 }
 
 /**
- * Frostbite-DoT application (FrostPlan v2 Step 5, geteilt von attack.ts +
- * projectile.ts). Refresh-Semantik wie Burn: dps = max(cur, new),
- * remaining = max(cur, duration). Die "only to those which get slowed"-
- * Regel (todo-Seed): der Slow muss AKTIV sein (remaining > 0, unabhängig
- * vom Factor — ein Factor-0-Slow aus res 1.0 zählt weiterhin). Therefore
- * slow must land BEFORE this call (Call-Order-Falle aus dem Review).
+ * Frostbite-DoT application (FrostPlan v2 Step 5 + Phases 2–3, geteilt von
+ * attack.ts + projectile.ts). Refresh-Semantik wie Burn: dps = max(cur, new),
+ * remaining = max(cur, duration), meterPerSecond = max(cur, new). Die
+ * "only to those which get slowed"-Regel: der Slow muss AKTIV sein
+ * (remaining > 0, unabhängig vom Factor — ein Factor-0-Slow aus res 1.0 zählt
+ * weiterhin). Therefore slow must land BEFORE this call.
+ *
+ * Hit-based meter (Phase 2): adds `meterPerHit × (1 − min(res, meterResistCap))`
+ * ONLY while slowed + not frozen + not thawing (same gate as frost.ts). Never
+ * runs the immuneChance roll here — frost.ts handles the single meter >= 1
+ * check and roll later on the same frame.
  */
 export function applyFrostbite(
   c: SimComponents,
   target: any,
   damagePerSecond: number,
-  duration: number
+  duration: number,
+  meterPerHit: number = FROST_RULES.meterPerHit,
+  meterPerSecond: number = FROST_RULES.meterPerSecond
 ) {
-  const { Freeze, Slow, Health, Dead } = c;
+  const { Freeze, Slow, Health, Enemy, Dead } = c;
   if (!target || target.has(Dead) || !target.has(Health)) return;
   if (!target.has(Slow) || target.get(Slow).remaining <= 0) return;
+
+  const en = target.has(Enemy) ? target.get(Enemy) : null;
+  const res = Math.min(1, Math.max(0, en?.statusResistance ?? 0));
+  const meterRes = 1 - Math.min(res, FROST_RULES.meterResistCap);
+  const hitMeter = meterPerHit * meterRes;
+
   if (target.has(Freeze)) {
     const cur = target.get(Freeze);
     cur.damagePerSecond = Math.max(cur.damagePerSecond, damagePerSecond);
     cur.remaining = Math.max(cur.remaining, duration);
+    cur.meterPerSecond = Math.max(
+      cur.meterPerSecond ?? FROST_RULES.meterPerSecond,
+      meterPerSecond
+    );
+    if (cur.frozenFor <= 0 && cur.thawFor <= 0 && hitMeter > 0) {
+      cur.meter += hitMeter;
+    }
     return;
   }
   target.add(Freeze, {
     damagePerSecond,
     remaining: duration,
-    meter: 0,
+    meter: Math.max(0, hitMeter),
+    meterPerSecond,
     frozenFor: 0,
     thawFor: 0,
     resistSeq: 0,
@@ -138,7 +160,12 @@ export function applyHit(
   sourceId = 0,
   // Frostbite-DoT (FrostPlan v2): optionales Sibling-Payload; wird NACH dem
   // Slow applied (applyFrostbite verlangt einen aktiven Slow).
-  frostbite?: { damagePerSecond: number; duration: number }
+  frostbite?: {
+    damagePerSecond: number;
+    duration: number;
+    meterPerHit?: number;
+    meterPerSecond?: number;
+  }
 ) {
   const { Health, Enemy, Slow, Dead, Position } = c;
   if (!target || !target.has(Health) || target.has(Dead)) return;
@@ -207,7 +234,14 @@ export function applyHit(
   // (e.g. a frostbite-only hit). No early return above, so a burn + frostbite
   // hit can coexist on one hit (future reactions).
   if (frostbite && !immunities?.includes("frostbite")) {
-    applyFrostbite(c, target, frostbite.damagePerSecond, frostbite.duration);
+    applyFrostbite(
+      c,
+      target,
+      frostbite.damagePerSecond,
+      frostbite.duration,
+      frostbite.meterPerHit,
+      frostbite.meterPerSecond
+    );
   }
 }
 

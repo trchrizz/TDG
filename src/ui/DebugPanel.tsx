@@ -197,7 +197,9 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
                     {payload.radius ? ` r${payload.radius}` : ""}
                     {payload.speed ? ` spd${payload.speed}` : ""}
                     {payload.status ? ` ${payload.status.type}${payload.status.type === "slow" ? ` ×${payload.status.factor}/${payload.status.duration}s` : ` ${payload.status.damagePerSecond}/s ×${payload.status.duration}s`}` : ""}
-                    {payload.frostbite ? ` frostbite ${payload.frostbite.damagePerSecond}/s ×${payload.frostbite.duration}s` : ""}
+                    {payload.frostbite
+                      ? ` frostbite ${payload.frostbite.damagePerSecond}/s ×${payload.frostbite.duration}s${payload.frostbite.meterSpeedTiers ? ` (meter ${payload.frostbite.meterSpeedTiers.map((m) => `×${m}`).join("/")})` : ""}`
+                      : ""}
                   </span>
                 </div>
                 <table className="dp-table">

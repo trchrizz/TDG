@@ -76,7 +76,13 @@ export interface Payload {
   status?: StatusEffect;
   // Frostbite DoT (frost tower, FrostPlan v2) — optional sibling of `status`.
   // damagePerSecond is RAW (status resistance is applied at tick time).
-  frostbite?: { damagePerSecond: number; duration: number };
+  // meterSpeedTiers (FrostPlan Phase 3): optional per-tier multiplier (index =
+  // tier 0..2) applied to BOTH passive meterPerSecond and hit-based meterPerHit.
+  frostbite?: {
+    damagePerSecond: number;
+    duration: number;
+    meterSpeedTiers?: readonly number[];
+  };
   // Declarative projectile look (rev10): render-side visual id
   // ("shell" | "bomb" | "bullet" | "frost" | ...) and the tracer-bolt flag.
   // Keeps new elemental towers data-only — the sim no longer hardcodes a
@@ -515,7 +521,13 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
       status: { type: "slow", factor: 0.5, duration: 1.5 },
       // Frostbite DoT (FrostPlan v2) — scales with the tower's cumulative
       // damageMultiplier (Lv1 1.2 / Lv2 1.44 / Lv3 2.016), like campfire burn.
-      frostbite: { damagePerSecond: 1.2, duration: 2.5 },
+      // Phase 3: meter speed scales ×1.0 / ×1.15 / ×1.30 per tier (both passive
+      // meterPerSecond and hit-based meterPerHit).
+      frostbite: {
+        damagePerSecond: 1.2,
+        duration: 2.5,
+        meterSpeedTiers: [1.0, 1.15, 1.3],
+      },
       projectileVisual: "frost",
       tracer: true,
     },
@@ -917,9 +929,17 @@ export function toHitElement(element: Element): number {
 // ELEMENT_MATRIX ("ice" vs the target's element) alongside direct hits — keep
 // the tick loop in sync with that rule.
 export const FROST_RULES = Object.freeze({
-  // Freeze-meter growth per second while frostbite ticks on a slowed enemy
-  // (before the capped resistance factor): 0.28/s ≈ 3.6 s to first roll.
-  meterPerSecond: 0.28,
+  // Passive freeze-meter growth per second while frostbite ticks on a slowed
+  // enemy (before capped resistance & tier meter multiplier). Paired with
+  // meterPerHit = 0.18 (hit-dominant split, FrostPlan Phase 2):
+  //   1× Lv1 Frost (1.00 s cd) = 0.12 + 0.18 = 0.30/s (~3.3 s to freeze)
+  //   2× Lv1 Frost (overlapping) = 0.12 + 0.36 = 0.48/s (~2.1 s, +60 %)
+  meterPerSecond: 0.12,
+  // Freeze-meter added per landed frostbite hit while slowed, not frozen, and
+  // not thawing (before capped resistance & tier meter multiplier). Never runs
+  // the immuneChance roll itself — frost.ts performs the single roll later on
+  // the same frame.
+  meterPerHit: 0.18,
   // Meter-rate resistance penalty caps at 50 % (DPS keeps full resistance),
   // so late bosses stay rare-freezable instead of near-unfreezable.
   meterResistCap: 0.5,

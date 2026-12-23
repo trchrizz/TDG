@@ -5,7 +5,7 @@ import { SpatialHash } from "../spatial.ts";
 
 // Per-sim scratch (was module-level when a single world was assumed).
 export function registerTargeting(world: ECSWorld, c: SimComponents) {
-  const { Position, Tower, Health, Enemy, Dead } = c;
+  const { Position, Tower, Health, Enemy, Freeze, Dead } = c;
 
   const hash = new SpatialHash(4);
   let px = new Float32Array(4096);
@@ -50,24 +50,32 @@ export function registerTargeting(world: ECSWorld, c: SimComponents) {
         const t = tower.get(Tower);
         const pos = tower.get(Position);
         const rangeSq = t.range * t.range;
+        const preferUnfrozen = Boolean(t.frostbite);
 
-        // Keep tracking the current target as long as it is alive and still in range.
+        // Keep tracking the current target as long as it is alive and still in range
+        // (unless a frostbite tower prefers unfrozen targets and the current target froze).
         if (t.targetId != null) {
           const current = world.getEntity(t.targetId);
           if (current && current.has(Enemy) && current.has(Position) && !current.has(Dead)) {
-            const cpos = current.get(Position);
-            const cdx = cpos.x - pos.x;
-            const cdy = cpos.y - pos.y;
-            if (cdx * cdx + cdy * cdy <= rangeSq) {
-              continue;
+            const frozenLock =
+              preferUnfrozen && current.has(Freeze) && current.get(Freeze).frozenFor > 0;
+            if (!frozenLock) {
+              const cpos = current.get(Position);
+              const cdx = cpos.x - pos.x;
+              const cdy = cpos.y - pos.y;
+              if (cdx * cdx + cdy * cdy <= rangeSq) {
+                continue;
+              }
             }
           }
         }
 
         candidates.length = 0;
         hash.query(pos.x, pos.y, t.range, candidates);
-        let best: number | null = null;
-        let bestScore = Infinity;
+        let bestUnfrozen: number | null = null;
+        let bestUnfrozenScore = Infinity;
+        let bestFallback: number | null = null;
+        let bestFallbackScore = Infinity;
 
         for (let i = 0; i < candidates.length; i++) {
           const e = world.getEntity(candidates[i]);
@@ -103,12 +111,19 @@ export function registerTargeting(world: ECSWorld, c: SimComponents) {
               break;
             }
           }
-          if (score < bestScore) {
-            bestScore = score;
-            best = e.id;
+          if (preferUnfrozen && e.has(Freeze) && e.get(Freeze).frozenFor > 0) {
+            if (score < bestFallbackScore) {
+              bestFallbackScore = score;
+              bestFallback = e.id;
+            }
+          } else {
+            if (score < bestUnfrozenScore) {
+              bestUnfrozenScore = score;
+              bestUnfrozen = e.id;
+            }
           }
         }
-        t.targetId = best;
+        t.targetId = bestUnfrozen ?? bestFallback;
       }
     },
     { with: [Position, Tower] }
