@@ -14,9 +14,9 @@ RTL, additional languages (design noted in Phase 6).
 
 ## Phase 0 — Preparation
 
-- [ ] Create branch `feat/i18n`.
-- [ ] `npm i i18next` (core only — no `react-i18next`, no plugins, no backend).
-- [ ] Baseline gate passes before any code change:
+- [X] Create branch `feat/i18n`.
+- [X] `npm i i18next` (core only — no `react-i18next`, no plugins, no backend).
+- [X] Baseline gate passes before any code change:
   - `npm run typecheck` → clean
   - `npm test` → green (`src/sim/sim.test.ts`)
   - `npm run build` → clean
@@ -41,24 +41,24 @@ src/i18n/
 ```
 
 Tasks:
-- [ ] `en.ts` / `de.ts`: minimal smoke namespace, e.g.
+- [X] `en.ts` / `de.ts`: minimal smoke namespace, e.g.
       `smoke: { hello: "Hello {{name}}", hello_other: "..." }` — enough to
       prove typing, interpolation and `count` plurals work.
-- [ ] `i18next.d.ts`: `declare module "i18next"` with
+- [X] `i18next.d.ts`: `declare module "i18next"` with
       `resources: { translation: typeof en }`, `returnNull: false`,
       `defaultNS: "translation"`.
-- [ ] `index.ts`: implement exactly per §3.1 — `i18next.init` with
+- [X] `index.ts`: implement exactly per §3.1 — `i18next.init` with
       `resources`, `lng`, `supportedLngs`, `fallbackLng: "en"`,
       `returnNull: false`, `interpolation: { escapeValue: false }`;
       `syncHtmlLang()` sets `document.documentElement.lang`.
-- [ ] Add `resolveInitialLanguage(): Lang` here (stored `tdg.lang` ??
+- [X] Add `resolveInitialLanguage(): Lang` here (stored `tdg.lang` ??
       `detectInitialLanguage()`), reusing `loadStoredLang()` so the store
       (§Phase 2) and `main.tsx` init agree on one implementation.
-- [ ] Wire init in `src/main.tsx`: call `initI18n(resolveInitialLanguage())`
+- [X] Wire init in `src/main.tsx`: call `initI18n(resolveInitialLanguage())`
       at the very top of `init()` (before any render / `setMessage`).
       ESM hoisting means no module may call `t()` at load time — currently
       none do (verified: all UI text flows through the store message or HUD).
-- [ ] Smoke check in dev: temporary `t("smoke.hello", { name: "x" })` render
+- [X] Smoke check in dev: temporary `t("smoke.hello", { name: "x" })` render
       or `console.log` in `init()`; confirm no console warnings, `tsc` clean.
 
 **Gate:** `npm run typecheck` + `npm run build` clean; `document.documentElement.lang`
@@ -73,13 +73,13 @@ updates on language change (manual dev check). Remove smoke code before Phase 2.
 
 `src/ui/store.ts` changes:
 
-- [ ] Add to `UIState`: `language: Lang`, `setLanguage: (lng: Lang) => void`.
-- [ ] Initial state: `language: resolveInitialLanguage()` (imported from
+- [X] Add to `UIState`: `language: Lang`, `setLanguage: (lng: Lang) => void`.
+- [X] Initial state: `language: resolveInitialLanguage()` (imported from
       `../i18n/index.ts` — no cycle: i18n never imports the store).
-- [ ] `setLanguage(lng)`: `applyI18nLanguage(lng)` → `set({ language: lng })` →
+- [X] `setLanguage(lng)`: `applyI18nLanguage(lng)` → `set({ language: lng })` →
       persist `tdg.lang` in `try/catch` (mirror the `setControls` /
       `setPopupScale` pattern already at store.ts ~370–400).
-- [ ] **Message refactor** — store keys, never translated strings:
+- [X] **Message refactor** — store keys, never translated strings:
       ```ts
       export interface LocalizedMessage {
         key: string;
@@ -89,7 +89,7 @@ updates on language change (manual dev check). Remove smoke code before Phase 2.
       setMessage: (m: LocalizedMessage | null) => void;
       ```
       Auto-clear timer unchanged (1.6 s); condition becomes `if (m !== null)`.
-- [ ] Migrate **every** `setMessage` call site in `src/main.tsx`
+- [X] Migrate **every** `setMessage` call site in `src/main.tsx`
       (verified inventory, 21 sites):
 
       | main.tsx line(s) | Current | New |
@@ -110,10 +110,10 @@ updates on language change (manual dev check). Remove smoke code before Phase 2.
 
       Note: the plan doc says "8 build-error strings"; the actual `reason()`
       has **9** codes + empty default. Extract all 9.
-- [ ] Add `defName(kind, defId)` helper: `t(\`entities.${kind}.${defId}\`)`
+- [X] Add `defName(kind, defId)` helper: `t(\`entities.${kind}.${defId}\`)`
       with fallback to `displayName` from `data/types.ts` (untouched — sim-facing,
       used by DebugPanel).
-- [ ] HUD render site `hud.tsx:282`:
+- [X] HUD render site `hud.tsx:282`:
       `{ui.message ? t(ui.message.key, ui.message.params) : ""}` — but `t` here
       must come through `useT()` (Phase 3); for Phase 2 a direct `t` import is
       fine since the HUD already re-renders on message change. Wire `useT()`
@@ -131,7 +131,7 @@ screen renders (message null-safety).
 
 ## Phase 3 — String extraction (`src/ui/hud.tsx`)
 
-- [ ] Build out `en.ts` namespaces (full inventory — extract by grep, don't
+- [X] Build out `en.ts` namespaces (full inventory — extract by grep, don't
       hand-type from memory):
       - `hud.*` — `"Start Wave 1"` / `"Next Wave ({{wave}})"` (hud.tsx:295),
         `"MAX"` / `"LV {{level}}"` (hud.tsx:311), `"Copy"` / `"✓ Copied"`
@@ -148,15 +148,15 @@ screen renders (message null-safety).
         grunt/runner/tank/boss, guard/raider/fireThrower, critChip/critCore,
         map ids). **Do not rename or restructure `data/types.ts`.**
       - `legal.*` — deferred to Phase 6 (do not block on it).
-- [ ] Add `useT()` hook in `hud.tsx` (per §4.3): subscribes
+- [X] Add `useT()` hook in `hud.tsx` (per §4.3): subscribes
       `useStore((s) => s.language)` and returns `t`. **Rule:** every component
       calling `t()` calls `useT()` first. Today that's only `HUD` (single
       call site covers the tree) — verify no other component renders text.
-- [ ] Replace every literal string in `hud.tsx` with `t(...)` calls. Keep
+- [X] Replace every literal string in `hud.tsx` with `t(...)` calls. Keep
       `data/types.ts` `displayName` values as the fallback source.
-- [ ] Mirror `de.ts` for every new key (typed by `DeepString<typeof en>` —
+- [X] Mirror `de.ts` for every new key (typed by `DeepString<typeof en>` —
       missing/extra keys are compile errors).
-- [ ] Plurals: only where a count is user-visible (e.g. waves incoming), using
+- [X] Plurals: only where a count is user-visible (e.g. waves incoming), using
       the `count` convention (`_one` / `_other`), never `wave`/`amount`.
 
 **Gate:** `npm run typecheck` clean; `tsc` rejects a deliberate typo like
@@ -170,15 +170,15 @@ symbols/arrows; `de.ts` mirrors `en.ts` exactly.
 
 ## Phase 4 — Language switcher UI
 
-- [ ] One row in the main menu mirroring the controls-row pattern
+- [X] One row in the main menu mirroring the controls-row pattern
       (`hud.tsx:767` `menu-controls-row`, `setControls` at :132):
       `EN | DE` buttons → `useUI.getState().setLanguage(lng)`.
-- [ ] Highlight active language (same `selected` class pattern as speed buttons).
-- [ ] Verify **live switch mid-run**: pause a run, open a tower float panel,
+- [X] Highlight active language (same `selected` class pattern as speed buttons).
+- [X] Verify **live switch mid-run**: pause a run, open a tower float panel,
       trigger a toast, open the death screen, switch language — every open
       surface re-renders in the new language (guaranteed by key-based store +
       `useT()`).
-- [ ] Verify persistence: reload → language kept (`tdg.lang`).
+- [X] Verify persistence: reload → language kept (`tdg.lang`).
 
 **Gate:** manual checklist above passes in `npm run dev`; `npm run build` clean.
 
@@ -192,12 +192,12 @@ symbols/arrows; `de.ts` mirrors `en.ts` exactly.
 variants. ~30-line test, same runner as `sim.test.ts` (`node --test`, picked
 up automatically by the `*.test.ts` convention):
 
-- [ ] Flatten both locale trees to dotted key paths; assert identical key sets
+- [X] Flatten both locale trees to dotted key paths; assert identical key sets
       in both directions (catches missing/extra keys and `_one`/`_other` drift).
-- [ ] Extract `{{token}}` names via `/\{\{(\w+)\}\}/g` per key; assert token
+- [X] Extract `{{token}}` names via `/\{\{(\w+)\}\}/g` per key; assert token
       sets match between `en` and `de`.
-- [ ] Assert no empty-string values.
-- [ ] Wire into `npm test` (automatic — no script change needed).
+- [X] Assert no empty-string values.
+- [X] Wire into `npm test` (automatic — no script change needed).
 
 **Gate:** `npm test` green; deliberately break `de.ts` (drop a key / typo a
 token) → test fails; restore.
@@ -252,12 +252,12 @@ ship silently.
 
 ## Final acceptance criteria (feature complete)
 
-- [ ] `npm run typecheck`, `npm test`, `npm run build` all green.
-- [ ] EN and DE render every user-facing string; switcher works live and persists.
-- [ ] Store contains zero translated strings (keys + params only).
-- [ ] `src/sim` untouched; `data/types.ts` untouched (except nothing).
-- [ ] Parity test fails on deliberate drift; passes on clean tree.
-- [ ] Manual pass on a built artifact (`npm run preview`): menu → run →
+- [X] `npm run typecheck`, `npm test`, `npm run build` all green.
+- [X] EN and DE render every user-facing string; switcher works live and persists.
+- [X] Store contains zero translated strings (keys + params only).
+- [X] `src/sim` untouched; `data/types.ts` untouched (except nothing).
+- [X] Parity test fails on deliberate drift; passes on clean tree.
+- [X] Manual pass on a built artifact (`npm run preview`): menu → run →
       build/upgrade/sell toasts → death screen → privacy modal (EN only for now).
 - [ ] Capacitor/Steam boot check: app starts, language = navigator or stored,
       no console errors from `file://` context.
