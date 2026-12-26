@@ -2,6 +2,7 @@
 import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST, MAPS, CRIT_ITEMS } from "../data/types.ts";
 import { useUI, type Speed } from "./store.ts";
 import { useState, useEffect, useRef } from "preact/hooks";
+import { t as tFn, tDynamic, defName, SUPPORTED_LANGS } from "../i18n/index.ts";
 
 function shallowEqual<T>(a: T, b: T): boolean {
   if (Object.is(a, b)) return true;
@@ -26,6 +27,14 @@ function useStore<T>(selector: (s: ReturnType<typeof useUI.getState>) => T): T {
     return unsub;
   }, []);
   return snap;
+}
+
+// Subscribes to store.language so the HUD re-renders on every language
+// switch, and returns the typed t(). Rule: every component that calls t()
+// must call useT() first (today that is only HUD — it covers the whole tree).
+function useT() {
+  useStore((s) => s.language);
+  return tFn;
 }
 
 function rgbCss(c: [number, number, number]): string {
@@ -83,6 +92,7 @@ function useCopyState(): {
 }
 
 export function HUD() {
+  const t = useT();
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const stats = useStore((s) => ({
     gold: s.gold,
@@ -127,9 +137,11 @@ export function HUD() {
     controlsInverted: s.controlsInverted,
     popupScale: s.popupScale,
     popupPerspective: s.popupPerspective,
+    language: s.language,
   }));
   const selectWorld = useStore((s) => s.selectWorld);
   const setControls = useStore((s) => s.setControls);
+  const setLanguage = useStore((s) => s.setLanguage);
   const setPopupScale = useStore((s) => s.setPopupScale);
   const setPopupPerspective = useStore((s) => s.setPopupPerspective);
   const setMessage = useStore((s) => s.setMessage);
@@ -220,22 +232,24 @@ export function HUD() {
             <button
               type="button"
               className={`hud-seed-btn ${hudSeedCopy.copied ? "copied" : ""}`}
-              title="Click or tap to copy the seed"
+              title={t("hud.seedCopyTitle")}
               onClick={() =>
                 hudSeedCopy.triggerCopy(menu.activeSeed, () =>
-                  setMessage("Seed copied to clipboard.")
+                  setMessage({ key: "toasts.seedCopied" })
                 )
               }
             >
               <span className="hud-seed-label">
-                Seed <strong className="hud-seed-value">{menu.activeSeed}</strong>
+                {t("hud.seedLabel")} <strong className="hud-seed-value">{menu.activeSeed}</strong>
               </span>
-              <span className="hud-seed-action">{hudSeedCopy.copied ? "✓ Copied" : "Copy"}</span>
+              <span className="hud-seed-action">
+                {hudSeedCopy.copied ? t("hud.seedCopied") : t("hud.seedCopy")}
+              </span>
             </button>
 
             {/* Row 2: gold | lives | wave. */}
             <div className="hud-stats-row">
-              <div className="stat-item stat-gold" title="Gold">
+              <div className="stat-item stat-gold" title={t("hud.goldTitle")}>
                 <svg className="stat-icon" viewBox="0 0 24 24" fill="currentColor">
                   <circle cx="12" cy="12" r="9" opacity="0.25" />
                   <circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" strokeWidth="2.2" />
@@ -246,7 +260,7 @@ export function HUD() {
 
               <div className="stat-divider" />
 
-              <div className={`stat-item stat-lives ${stats.lives <= 5 ? "low" : ""}`} title="Lives">
+              <div className={`stat-item stat-lives ${stats.lives <= 5 ? "low" : ""}`} title={t("hud.livesTitle")}>
                 <svg className="stat-icon" viewBox="0 0 24 24" fill="currentColor">
                   <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
                 </svg>
@@ -255,16 +269,16 @@ export function HUD() {
 
               <div className="stat-divider" />
 
-              <div className="stat-item stat-wave" title="Wave">
+              <div className="stat-item stat-wave" title={t("hud.waveTitle")}>
                 <svg className="stat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                 </svg>
-                <span>Wave {stats.waveIndex}</span>
+                <span>{t("hud.wave", { wave: stats.waveIndex })}</span>
               </div>
             </div>
           </div>
 
-          <div id="speedcontrols" className="glass-pill" aria-label="Simulation speed">
+          <div id="speedcontrols" className="glass-pill" aria-label={t("hud.speedAria")}>
             {([1, 2, 3] as Speed[]).map((s) => (
               <button
                 key={s}
@@ -279,7 +293,7 @@ export function HUD() {
         </div>
 
         {/* Status Toast */}
-        <div id="status">{ui.message}</div>
+        <div id="status">{ui.message ? tDynamic(ui.message.key, ui.message.params) : ""}</div>
 
         {/* Bottom Dock: Wave CTA */}
         <div className="hud-bottom">
@@ -292,7 +306,9 @@ export function HUD() {
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
               <path d="M8 5v14l11-7z" />
             </svg>
-            <span>{stats.waveIndex === 0 ? "Start Wave 1" : `Next Wave (${stats.waveIndex + 1})`}</span>
+            <span>
+              {stats.waveIndex === 0 ? t("hud.startWave1") : t("hud.nextWave", { wave: stats.waveIndex + 1 })}
+            </span>
           </button>
         </div>
       </div>
@@ -303,17 +319,15 @@ export function HUD() {
           <>
             <div className="fp-card">
               <div className="fp-header">
-                <span className="fp-title">
-                  {TOWER_DEFS[selected.defId]?.displayName ?? selected.defId}
-                </span>
+                <span className="fp-title">{defName("towers", selected.defId)}</span>
                 <div className="fp-header-right">
                   <span className="fp-tier">
-                    {selected.nextCost != null ? `LV ${selected.tier + 1}` : "MAX"}
+                    {selected.nextCost != null ? t("hud.level", { level: selected.tier + 1 }) : t("hud.max")}
                   </span>
                   <button
                     type="button"
                     className="fp-close"
-                    aria-label="Close"
+                    aria-label={t("hud.closeAria")}
                     onClick={() => closeFloat()}
                   >
                     ✕
@@ -323,12 +337,12 @@ export function HUD() {
 
               {selected.nextCost != null ? (
                 <div className="fp-stats-grid">
-                  <span className="fp-stat-label">Range</span>
+                  <span className="fp-stat-label">{t("hud.statRange")}</span>
                   <span className="fp-stat-cur">{selected.range.toFixed(1)}</span>
                   <span className="fp-stat-arrow">→</span>
                   <span className="fp-stat-next">{selected.nextRange!.toFixed(1)}</span>
 
-                  <span className="fp-stat-label">Damage</span>
+                  <span className="fp-stat-label">{t("hud.statDamage")}</span>
                   <span className="fp-stat-cur">{Math.round(selected.damage)}</span>
                   <span className="fp-stat-arrow">→</span>
                   <span className="fp-stat-next">{Math.round(selected.nextDamage!)}</span>
@@ -337,7 +351,7 @@ export function HUD() {
                       cumulative damageMultiplier — preview the next value. */}
                   {selected.frostbiteDps != null && (
                     <>
-                      <span className="fp-stat-label">Frostbite</span>
+                      <span className="fp-stat-label">{t("hud.statFrostbite")}</span>
                       <span className="fp-stat-cur">{selected.frostbiteDps.toFixed(1)}/s</span>
                       <span className="fp-stat-arrow">→</span>
                       <span className="fp-stat-next">
@@ -349,7 +363,7 @@ export function HUD() {
                   )}
                   {selected.freezeMeterMult != null && (
                     <>
-                      <span className="fp-stat-label">Freeze</span>
+                      <span className="fp-stat-label">{t("hud.statFreeze")}</span>
                       <span className="fp-stat-cur">×{selected.freezeMeterMult.toFixed(2)}</span>
                       <span className="fp-stat-arrow">→</span>
                       <span className="fp-stat-next">
@@ -362,7 +376,7 @@ export function HUD() {
 
                   {/* rev9: crit preview — crit stats are def-based (no tier
                       scaling yet), so next = current. */}
-                  <span className="fp-stat-label">Crit</span>
+                  <span className="fp-stat-label">{t("hud.statCrit")}</span>
                   <span className="fp-stat-cur">
                     {Math.round(selected.critChance * 100)}% · ×{selected.critBoost.toFixed(1)}
                   </span>
@@ -373,28 +387,28 @@ export function HUD() {
                 </div>
               ) : (
                 <div className="fp-stats-grid is-max">
-                  <span className="fp-stat-label">Range</span>
+                  <span className="fp-stat-label">{t("hud.statRange")}</span>
                   <span className="fp-stat-cur">{selected.range.toFixed(1)}</span>
 
-                  <span className="fp-stat-label">Damage</span>
+                  <span className="fp-stat-label">{t("hud.statDamage")}</span>
                   <span className="fp-stat-cur">{Math.round(selected.damage)}</span>
 
                   {/* FrostPlan v2: frostbite DoT row (max tier: no next). */}
                   {selected.frostbiteDps != null && (
                     <>
-                      <span className="fp-stat-label">Frostbite</span>
+                      <span className="fp-stat-label">{t("hud.statFrostbite")}</span>
                       <span className="fp-stat-cur">{selected.frostbiteDps.toFixed(1)}/s</span>
                     </>
                   )}
                   {selected.freezeMeterMult != null && (
                     <>
-                      <span className="fp-stat-label">Freeze</span>
+                      <span className="fp-stat-label">{t("hud.statFreeze")}</span>
                       <span className="fp-stat-cur">×{selected.freezeMeterMult.toFixed(2)}</span>
                     </>
                   )}
 
                   {/* rev9: effective crit incl. stacked item bonuses. */}
-                  <span className="fp-stat-label">Crit</span>
+                  <span className="fp-stat-label">{t("hud.statCrit")}</span>
                   <span className="fp-stat-cur">
                     {Math.round(selected.critChance * 100)}% · ×{selected.critBoost.toFixed(1)}
                   </span>
@@ -418,7 +432,9 @@ export function HUD() {
                         disabled={capped}
                         onClick={() => useCritItem(d.id)}
                       >
-                        {capped ? `${d.displayName} (maxed)` : `Use ${d.displayName} ×${count}`}
+                        {capped
+                          ? t("hud.critMaxed", { name: defName("items", d.id) })
+                          : t("hud.critUse", { name: defName("items", d.id), count })}
                       </button>
                     );
                   })}
@@ -430,7 +446,7 @@ export function HUD() {
                 className="fp-target"
                 onClick={() => cycleTarget()}
               >
-                Target: <strong>{selected.targeting}</strong>
+                {t("hud.targetingPrefix")} <strong>{t(`hud.targeting.${selected.targeting}`)}</strong>
               </button>
 
               <div className="fp-buttons">
@@ -442,15 +458,15 @@ export function HUD() {
                     onMouseLeave={() => upgradeHover(false)}
                     onClick={() => upgrade()}
                   >
-                    Upgrade ({selected.nextCost}g)
+                    {t("hud.upgrade", { cost: selected.nextCost })}
                   </button>
                 ) : (
                   <button type="button" className="max" disabled>
-                    Max Tier
+                    {t("hud.maxTier")}
                   </button>
                 )}
                 <button type="button" className="sell" onClick={() => sell()}>
-                  Sell (+{selected.refund}g)
+                  {t("hud.sell", { refund: selected.refund })}
                 </button>
               </div>
             </div>
@@ -462,11 +478,11 @@ export function HUD() {
           <>
             <div className="fp-card">
               <div className="fp-header">
-                <span className="fp-title">Build Tower</span>
+                <span className="fp-title">{t("hud.buildTower")}</span>
                 <button
                   type="button"
                   className="fp-close"
-                  aria-label="Close"
+                  aria-label={t("hud.closeAria")}
                   onClick={() => closeFloat()}
                 >
                   ✕
@@ -491,7 +507,7 @@ export function HUD() {
                           className="tower-swatch"
                           style={{ color: rgbCss(def.color), backgroundColor: rgbCss(def.color) }}
                         />
-                        <span>{def.displayName}</span>
+                        <span>{defName("towers", def.id)}</span>
                       </span>
                       <span className="fp-opt-cost">{def.cost}g</span>
                     </button>
@@ -500,7 +516,7 @@ export function HUD() {
               </div>
 
               {/* rev8: Buildings section — same popover, own swatches. */}
-              <div className="fp-section-label">Buildings</div>
+              <div className="fp-section-label">{t("hud.buildings")}</div>
               <div className="fp-build-grid">
                 {buildings.map((def, idx) => {
                   const affordable = stats.gold >= def.cost;
@@ -519,7 +535,7 @@ export function HUD() {
                           className="tower-swatch"
                           style={{ color: rgbCss(def.color), backgroundColor: rgbCss(def.color) }}
                         />
-                        <span>{def.displayName}</span>
+                        <span>{defName("buildings", def.id)}</span>
                       </span>
                       <span className="fp-opt-cost">{def.cost}g</span>
                     </button>
@@ -535,8 +551,11 @@ export function HUD() {
                   onClick={() => confirmBuild()}
                 >
                   {canAffordPreview
-                    ? `Build ${previewDef.displayName} (${previewDef.cost}g)`
-                    : `Need ${previewDef.cost}g`}
+                    ? t("hud.buildConfirm", {
+                        name: defName(buildMenu.target.kind, buildMenu.target.defId),
+                        cost: previewDef.cost,
+                      })
+                    : t("hud.needGold", { cost: previewDef.cost })}
                 </button>
               </div>
             </div>
@@ -549,17 +568,15 @@ export function HUD() {
           <>
             <div className="fp-card">
               <div className="fp-header">
-                <span className="fp-title">
-                  {BUILDING_DEFS[selectedBuilding.defId]?.displayName ?? selectedBuilding.defId}
-                </span>
+                <span className="fp-title">{defName("buildings", selectedBuilding.defId)}</span>
                 <div className="fp-header-right">
                   <span className="fp-tier">
-                    {selectedBuilding.nextCost != null ? `LV ${selectedBuilding.tier + 1}` : "MAX"}
+                    {selectedBuilding.nextCost != null ? t("hud.level", { level: selectedBuilding.tier + 1 }) : t("hud.max")}
                   </span>
                   <button
                     type="button"
                     className="fp-close"
-                    aria-label="Close"
+                    aria-label={t("hud.closeAria")}
                     onClick={() => closeFloat()}
                   >
                     ✕
@@ -573,26 +590,26 @@ export function HUD() {
                   Damage scales with the building's tier damageMultiplier. */}
               {selectedBuilding.nextCost != null ? (
                 <div className="fp-stats-grid">
-                  <span className="fp-stat-label">Garrison</span>
+                  <span className="fp-stat-label">{t("hud.statGarrison")}</span>
                   <span className="fp-stat-cur fp-stat-wide">
                     {selectedBuilding.npcAlive} / {selectedBuilding.npcMax}
                   </span>
 
-                  <span className="fp-stat-label">Range</span>
+                  <span className="fp-stat-label">{t("hud.statRange")}</span>
                   <span className="fp-stat-cur">{selectedBuilding.range.toFixed(1)}</span>
                   <span className="fp-stat-arrow">→</span>
                   <span className="fp-stat-next">
                     {selectedBuilding.nextRange != null ? selectedBuilding.nextRange.toFixed(1) : "—"}
                   </span>
 
-                  <span className="fp-stat-label">Damage</span>
+                  <span className="fp-stat-label">{t("hud.statDamage")}</span>
                   <span className="fp-stat-cur">{Math.round(selectedBuilding.damage)}</span>
                   <span className="fp-stat-arrow">→</span>
                   <span className="fp-stat-next">
                     {selectedBuilding.nextDamage != null ? Math.round(selectedBuilding.nextDamage) : "—"}
                   </span>
 
-                  <span className="fp-stat-label">Crit</span>
+                  <span className="fp-stat-label">{t("hud.statCrit")}</span>
                   <span className="fp-stat-cur">
                     {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
                   </span>
@@ -605,7 +622,7 @@ export function HUD() {
                       with the tier damageMultiplier). Guard/Outpost: hidden. */}
                   {selectedBuilding.burnDps != null && (
                     <>
-                      <span className="fp-stat-label">Burn</span>
+                      <span className="fp-stat-label">{t("hud.statBurn")}</span>
                       <span className="fp-stat-cur">{selectedBuilding.burnDps.toFixed(1)}/s</span>
                       <span className="fp-stat-arrow">→</span>
                       <span className="fp-stat-next">
@@ -618,18 +635,18 @@ export function HUD() {
                 </div>
               ) : (
                 <div className="fp-stats-grid is-max">
-                  <span className="fp-stat-label">Garrison</span>
+                  <span className="fp-stat-label">{t("hud.statGarrison")}</span>
                   <span className="fp-stat-cur">
                     {selectedBuilding.npcAlive} / {selectedBuilding.npcMax}
                   </span>
 
-                  <span className="fp-stat-label">Range</span>
+                  <span className="fp-stat-label">{t("hud.statRange")}</span>
                   <span className="fp-stat-cur">{selectedBuilding.range.toFixed(1)}</span>
 
-                  <span className="fp-stat-label">Damage</span>
+                  <span className="fp-stat-label">{t("hud.statDamage")}</span>
                   <span className="fp-stat-cur">{Math.round(selectedBuilding.damage)}</span>
 
-                  <span className="fp-stat-label">Crit</span>
+                  <span className="fp-stat-label">{t("hud.statCrit")}</span>
                   <span className="fp-stat-cur">
                     {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
                   </span>
@@ -637,7 +654,7 @@ export function HUD() {
                   {/* Campfire only, max tier: current burn DPS. */}
                   {selectedBuilding.burnDps != null && (
                     <>
-                      <span className="fp-stat-label">Burn</span>
+                      <span className="fp-stat-label">{t("hud.statBurn")}</span>
                       <span className="fp-stat-cur">{selectedBuilding.burnDps.toFixed(1)}/s</span>
                     </>
                   )}
@@ -647,7 +664,7 @@ export function HUD() {
               {/* Campfire warmth hint — deliberately vague: no heal strength
                   or revive numbers, just "may benefit nearby troops". */}
               {BUILDING_DEFS[selectedBuilding.defId]?.warmth && (
-                <div className="fp-note">Its warmth may benefit nearby troops.</div>
+                <div className="fp-note">{t("hud.campfireNote")}</div>
               )}
 
               <div className="fp-buttons">
@@ -659,15 +676,15 @@ export function HUD() {
                     onMouseLeave={() => upgradeHover(false)}
                     onClick={() => upgradeBuilding()}
                   >
-                    Upgrade ({selectedBuilding.nextCost}g)
+                    {t("hud.upgrade", { cost: selectedBuilding.nextCost })}
                   </button>
                 ) : (
                   <button type="button" className="max" disabled>
-                    Max Tier
+                    {t("hud.maxTier")}
                   </button>
                 )}
                 <button type="button" className="sell" onClick={() => sellBuilding()}>
-                  Sell (+{selectedBuilding.refund}g)
+                  {t("hud.sell", { refund: selectedBuilding.refund })}
                 </button>
               </div>
             </div>
@@ -679,19 +696,17 @@ export function HUD() {
       {/* Main Menu Modal (im Stil der Privacy-Card) */}
       {menu.menuOpen && (
         <div id="mainmenu-overlay">
-          <div className="menu-card" role="dialog" aria-modal="true" aria-label="Main Menu">
+          <div className="menu-card" role="dialog" aria-modal="true" aria-label={t("menu.ariaLabel")}>
             <div className="menu-header">
               <div>
-                <div className="menu-title">TDG — Tower Defense</div>
-                <div className="menu-subtitle">Main Menu</div>
+                <div className="menu-title">{t("menu.title")}</div>
+                <div className="menu-subtitle">{t("menu.subtitle")}</div>
               </div>
             </div>
             <div className="menu-body">
               {/* 1. Select World */}
               <div className="menu-section">
-                <label className="menu-label" htmlFor="menu-world">
-                  Select World
-                </label>
+                <label className="menu-label" htmlFor="menu-world">{t("menu.selectWorld")}</label>
                 <select
                   id="menu-world"
                   className="menu-select"
@@ -699,9 +714,7 @@ export function HUD() {
                   onChange={(e) => selectWorld((e.target as HTMLSelectElement).value)}
                 >
                   {worldList.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.displayName}
-                    </option>
+                    <option key={m.id} value={m.id}>{defName("maps", m.id)}</option>
                   ))}
                 </select>
               </div>
@@ -711,7 +724,7 @@ export function HUD() {
                   the URL and rebuilds the run in-place (no page reload;
                   stable in Android + Steam wrappers). */}
               <div className="menu-section">
-                <span className="menu-label">Seed (Edit / Paste — Copy or Load)</span>
+                <span className="menu-label">{t("menu.seedLabel")}</span>
                 <div className="menu-seed-row">
                   <input
                     class="menu-input menu-seed-input"
@@ -719,7 +732,7 @@ export function HUD() {
                     inputmode="text"
                     autocomplete="off"
                     spellcheck={false}
-                    placeholder="Seed or URL (empty = TDG)"
+                    placeholder={t("menu.seedPlaceholder")}
                     value={menu.seedDraft}
                     onInput={(e) => setSeedDraft((e.target as HTMLInputElement).value)}
                     onKeyDown={(e) => {
@@ -732,62 +745,80 @@ export function HUD() {
                   <button
                     type="button"
                     class={`menu-seed-copy ${menuSeedCopy.copied ? "copied" : ""}`}
-                    title="Copy the active seed to the clipboard"
+                    title={t("menu.seedCopyTitle")}
                     onClick={() => menuSeedCopy.triggerCopy(menu.activeSeed)}
                   >
-                    {menuSeedCopy.copied ? "✓" : "Copy"}
+                    {menuSeedCopy.copied ? t("menu.seedCopied") : t("menu.seedCopy")}
                   </button>
                   <button
                     type="button"
                     class="menu-seed-apply"
                     onClick={() => applySeed(menu.seedDraft)}
                   >
-                    Load
+                    {t("menu.seedLoad")}
                   </button>
                 </div>
               </div>
 
               {/* 3. Save / Continue — Slot für das Save-System in src/save/ */}
               <div className="menu-section">
-                <span className="menu-label">Saved Run</span>
+                <span className="menu-label">{t("menu.savedRun")}</span>
                 <div className="menu-save-box">
                   <span>
                     {menu.savedRun
-                      ? `Wave ${menu.savedRun.waveIndex} · ${menu.savedRun.gold}g · ${
-                          MAPS[menu.savedRun.mapId]?.displayName ?? menu.savedRun.mapId
-                        }`
-                      : "No saved game"}
+                      ? t("menu.savedRunSummary", {
+                          wave: menu.savedRun.waveIndex,
+                          gold: menu.savedRun.gold,
+                          map: defName("maps", menu.savedRun.mapId),
+                        })
+                      : t("menu.noSavedGame")}
                   </span>
-                  {menu.savedRun && <button type="button" disabled>Continue</button>}
+                  {menu.savedRun && <button type="button" disabled>{t("menu.continue")}</button>}
                 </div>
               </div>
 
               <div className="menu-section">
-                <span className="menu-label">Controls</span>
+                <span className="menu-label">{t("menu.controls")}</span>
                 <div className="menu-controls-row">
                   <button
                     type="button"
                     className={`speed-btn ${menu.controlsInverted ? "" : "selected"}`}
                     onClick={() => setControls(false)}
                   >
-                    Default
+                    {t("menu.controlsDefault")}
                   </button>
                   <button
                     type="button"
                     className={`speed-btn ${menu.controlsInverted ? "selected" : ""}`}
                     onClick={() => setControls(true)}
                   >
-                    Inverted
+                    {t("menu.controlsInverted")}
                   </button>
                 </div>
               </div>
 
               <div className="menu-section">
-                <span className="menu-label">Damage Popups</span>
+                <span className="menu-label">{t("menu.language")}</span>
+                <div className="menu-controls-row">
+                  {SUPPORTED_LANGS.map((lng) => (
+                    <button
+                      key={lng}
+                      type="button"
+                      className={`speed-btn ${menu.language === lng ? "selected" : ""}`}
+                      onClick={() => setLanguage(lng)}
+                    >
+                      {lng.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="menu-section">
+                <span className="menu-label">{t("menu.damagePopups")}</span>
                 <div className="menu-slider-group">
                   <div className="menu-slider-row">
                     <div className="menu-slider-head">
-                      <span>Popup Scale</span>
+                      <span>{t("menu.popupScale")}</span>
                       <span className="menu-slider-val">{menu.popupScale.toFixed(1)}×</span>
                     </div>
                     <input
@@ -803,7 +834,7 @@ export function HUD() {
 
                   <div className="menu-slider-row">
                     <div className="menu-slider-head">
-                      <span>Perspective Compensation</span>
+                      <span>{t("menu.popupPerspective")}</span>
                       <span className="menu-slider-val">{menu.popupPerspective.toFixed(1)}</span>
                     </div>
                     <input
@@ -827,14 +858,14 @@ export function HUD() {
                         setPopupPerspective(0.6);
                       }}
                     >
-                      Reset Defaults (1.0 / 0.6)
+                      {t("menu.resetDefaults")}
                     </button>
                   )}
                 </div>
               </div>
 
               <button id="menu-start" type="button" onClick={() => startGame()}>
-                Start Game
+                {t("menu.startGame")}
               </button>
             </div>
             <div className="menu-footer">
@@ -843,7 +874,7 @@ export function HUD() {
                 className="menu-privacy-btn"
                 onClick={() => setPrivacyOpen(true)}
               >
-                Privacy Policy
+                {t("menu.privacyPolicy")}
               </button>
             </div>
           </div>
@@ -991,47 +1022,47 @@ export function HUD() {
       {stats.gameOver && (
         <div id="gameover">
           <div className="gameover-card">
-            <div className="gameover-title">Defeat</div>
+            <div className="gameover-title">{t("death.title")}</div>
             <div className="gameover-sub">
-              Your shrine fell on Wave {stats.waveIndex}
+              {t("death.subtitle", { wave: stats.waveIndex })}
             </div>
 
             {/* Seed of the run just played — one click/tap copies it. */}
             <button
               type="button"
               className={`menu-seed-box ${overSeedCopy.copied ? "copied" : ""}`}
-              title="Click or tap to copy the seed you played"
+              title={t("death.seedCopyTitle")}
               onClick={() => overSeedCopy.triggerCopy(menu.activeSeed)}
             >
-              <span className="menu-seed-value">Seed: {menu.activeSeed}</span>
+              <span className="menu-seed-value">{t("death.seedLabel", { seed: menu.activeSeed })}</span>
               <span className="menu-seed-right">
                 <span className="menu-copy-hint">
-                  {overSeedCopy.copied ? "✓ Copied!" : "Copy"}
+                  {overSeedCopy.copied ? t("death.copied") : t("death.copy")}
                 </span>
               </span>
             </button>
 
             {/* Run statistics — placeholder values until the sim tracks them. */}
-            <div className="gameover-stats" aria-label="Run Statistics">
-              <div className="gameover-stats-header">Run Statistics</div>
-              <span className="gameover-stat-label">Waves Reached</span>
+            <div className="gameover-stats" aria-label={t("death.runStatistics")}>
+              <div className="gameover-stats-header">{t("death.runStatistics")}</div>
+              <span className="gameover-stat-label">{t("death.wavesReached")}</span>
               <span className="gameover-stat-val">{stats.waveIndex}</span>
-              <span className="gameover-stat-label">Enemies Defeated</span>
+              <span className="gameover-stat-label">{t("death.enemiesDefeated")}</span>
               <span className="gameover-stat-val">—</span>
-              <span className="gameover-stat-label">Towers Built</span>
+              <span className="gameover-stat-label">{t("death.towersBuilt")}</span>
               <span className="gameover-stat-val">—</span>
-              <span className="gameover-stat-label">Total Damage</span>
+              <span className="gameover-stat-label">{t("death.totalDamage")}</span>
               <span className="gameover-stat-val">—</span>
-              <span className="gameover-stat-label">Gold Earned</span>
+              <span className="gameover-stat-label">{t("death.goldEarned")}</span>
               <span className="gameover-stat-val">—</span>
             </div>
 
             <div className="gameover-actions">
               <button id="gameover-menu" type="button" onClick={() => openMenu()}>
-                Menu
+                {t("death.menu")}
               </button>
               <button id="restart" type="button" onClick={() => restart()}>
-                Play Again
+                {t("death.playAgain")}
               </button>
             </div>
           </div>

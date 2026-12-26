@@ -2,6 +2,12 @@
 import { createStore } from "zustand/vanilla";
 import type { TargetingMode, BuildTarget } from "../data/types.ts";
 import { MAPS } from "../data/types.ts";
+import {
+  applyI18nLanguage,
+  resolveInitialLanguage,
+  saveStoredLang,
+  type Lang,
+} from "../i18n/index.ts";
 export type Speed = 1 | 2 | 3;
 // Re-export so existing consumers can keep importing TargetingMode from the store.
 export type { TargetingMode, BuildTarget };
@@ -218,6 +224,14 @@ export interface SavedRun {
   lives: number;
 }
 
+// Localized toast message: the store carries keys + params, never translated
+// strings, so a mid-run language switch re-renders every open toast/panel
+// immediately (see Docs/i18n Plan.md §4.2).
+export interface LocalizedMessage {
+  key: string;
+  params?: Record<string, string | number>;
+}
+
 export interface UIState {
   // Main menu.
   menuOpen: boolean;
@@ -249,7 +263,9 @@ export interface UIState {
   buildMenu: BuildMenuState | null;
   selected: SelectedTower | null;
   selectedBuilding: SelectedBuilding | null;
-  message: string;
+  message: LocalizedMessage | null;
+  // Active UI language (saved tdg.lang → navigator → "en").
+  language: Lang;
   // Handlers wired in by the run layer (main.tsx).
   handlers: HUDHandlers;
   bindHandlers: (h: HUDHandlers) => void;
@@ -260,7 +276,8 @@ export interface UIState {
   setBuildMenu: (b: BuildMenuState | null) => void;
   setSelected: (s: SelectedTower | null) => void;
   setSelectedBuilding: (s: SelectedBuilding | null) => void;
-  setMessage: (m: string) => void;
+  setMessage: (m: LocalizedMessage | null) => void;
+  setLanguage: (lng: Lang) => void;
   setControls: (inverted: boolean) => void;
   setActiveSeed: (seed: string) => void;
   setSeedDraft: (draft: string) => void;
@@ -357,7 +374,8 @@ export const useUI = createStore<UIState>((set, get) => ({
   buildMenu: null,
   selected: null,
   selectedBuilding: null,
-  message: "",
+  message: null,
+  language: resolveInitialLanguage(),
   handlers: noopHandlers,
 
   bindHandlers: (h) => set({ handlers: h }),
@@ -404,13 +422,18 @@ export const useUI = createStore<UIState>((set, get) => ({
   setMessage: (m) => {
     if (msgTimer) clearTimeout(msgTimer);
     set({ message: m });
-    // Auto-fade transient toasts (e.g. "Cannot build there.") after 1.6s.
-    if (m) {
+    // Auto-fade transient toasts (e.g. errors.invalidTile) after 1.6s.
+    if (m !== null) {
       msgTimer = setTimeout(() => {
         msgTimer = null;
-        set({ message: "" });
+        set({ message: null });
       }, 1600);
     }
+  },
+  setLanguage: (lng) => {
+    applyI18nLanguage(lng);
+    set({ language: lng });
+    saveStoredLang(lng);
   },
 
   startWave: () => get().handlers.onStartWave(),

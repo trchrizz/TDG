@@ -11,13 +11,16 @@ import {
 } from "./sim/buildings.ts";
 import { buildingStats, npcStats, towerStats } from "./sim/world.ts";
 import { Game } from "./render/game.ts";
-import { TOWER_DEFS, BUILDING_DEFS, CRIT_ITEMS } from "./data/types.ts";
-import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers } from "./ui/store.ts";
+import { TOWER_DEFS, BUILDING_DEFS } from "./data/types.ts";
+import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers, type LocalizedMessage } from "./ui/store.ts";
+import { initI18n, resolveInitialLanguage, defName } from "./i18n/index.ts";
 import { HUD } from "./ui/hud.tsx";
 import { DebugPanel } from "./ui/DebugPanel.tsx";
 import { render } from "preact";
 
 async function init() {
+  // i18n must be initialized before anything renders or calls t().
+  initI18n(resolveInitialLanguage());
   const canvas = document.createElement("canvas");
   document.getElementById("app")!.appendChild(canvas);
 
@@ -80,7 +83,7 @@ async function init() {
     bindRunCallbacks(ctx);
     lastBuildDefId = "cannon";
     closeAllPopovers();
-    useUI.getState().setMessage("");
+    useUI.getState().setMessage(null);
     useUI.getState().setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, false);
     startSim(sim, ctx, () => game.renderFrame());
   }
@@ -100,7 +103,7 @@ async function init() {
     useUI.getState().setSeedDraft(runSeed.value);
     saveLastSeed(clean);
     startRunWithWorld(worldId);
-    useUI.getState().setMessage(`Seed: ${runSeed.value}`);
+    useUI.getState().setMessage({ key: "toasts.seedApplied", params: { seed: runSeed.value } });
   }
 
   const handlers: HUDHandlers = {
@@ -141,20 +144,19 @@ async function init() {
           ? placeTower(sim, ctx, col, row, target.defId)
           : placeBuilding(sim, ctx, col, row, target.defId);
       if (!res.ok) {
-        useUI.getState().setMessage(reason(res.reason));
+        useUI.getState().setMessage(reasonMessage(res.reason));
         return;
       }
       if (target.kind === "tower") lastBuildDefId = target.defId;
-      const name =
-        target.kind === "tower"
-          ? TOWER_DEFS[target.defId].displayName
-          : BUILDING_DEFS[target.defId].displayName;
       closeAllPopovers();
-      useUI.getState().setMessage(`${name} built.`);
+      useUI.getState().setMessage({
+        key: "toasts.built",
+        params: { name: defName(target.kind, target.defId) },
+      });
     },
     onCloseFloat: () => {
       closeAllPopovers();
-      useUI.getState().setMessage("");
+      useUI.getState().setMessage(null);
     },
     onSpeed: (s) => setSpeed(s),
     onControls: (inverted) => {
@@ -179,12 +181,12 @@ async function init() {
       if (selected) {
         const res = upgradeTower(sim, ctx, selected);
         if (!res.ok) {
-          useUI.getState().setMessage(reason(res.reason));
+          useUI.getState().setMessage(reasonMessage(res.reason));
         } else {
           refreshSelected();
           const t = selected.get(Tower);
           if (selectedTile) game.spawnLevelPop(selectedTile.col, selectedTile.row);
-          useUI.getState().setMessage(`Upgraded to Lv ${t.tier + 1}!`);
+          useUI.getState().setMessage({ key: "toasts.upgraded", params: { level: t.tier + 1 } });
         }
       }
     },
@@ -192,19 +194,19 @@ async function init() {
       if (selected) {
         sellTower(sim, ctx, selected);
         closeAllPopovers();
-        useUI.getState().setMessage("Tower sold.");
+        useUI.getState().setMessage({ key: "toasts.towerSold" });
       }
     },
     onUpgradeBuilding: () => {
       if (selectedBuilding) {
         const res = upgradeBuilding(sim, ctx, selectedBuilding);
         if (!res.ok) {
-          useUI.getState().setMessage(reason(res.reason));
+          useUI.getState().setMessage(reasonMessage(res.reason));
         } else {
           refreshSelectedBuilding();
           const b = selectedBuilding.get(sim.comps.Building);
           if (selectedBuildingTile) game.spawnLevelPop(selectedBuildingTile.col, selectedBuildingTile.row);
-          useUI.getState().setMessage(`Upgraded to Lv ${b.tier + 1}!`);
+          useUI.getState().setMessage({ key: "toasts.upgraded", params: { level: b.tier + 1 } });
         }
       }
     },
@@ -212,7 +214,7 @@ async function init() {
       if (selectedBuilding) {
         sellBuilding(sim, ctx, selectedBuilding);
         closeAllPopovers();
-        useUI.getState().setMessage("Building sold.");
+        useUI.getState().setMessage({ key: "toasts.buildingSold" });
       }
     },
     onCycleTarget: () => {
@@ -225,12 +227,17 @@ async function init() {
       if (!selected) return;
       const res = applyCritItem(sim, ctx, selected, itemId);
       if (!res.ok) {
-        useUI.getState().setMessage(reason(res.reason));
+        useUI.getState().setMessage(reasonMessage(res.reason));
         return;
       }
       refreshSelected();
-      const def = TOWER_DEFS[selected.get(Tower).defId];
-      useUI.getState().setMessage(`${CRIT_ITEMS[itemId].displayName} applied to ${def.displayName}.`);
+      useUI.getState().setMessage({
+        key: "toasts.critApplied",
+        params: {
+          item: defName("items", itemId),
+          tower: defName("towers", selected.get(Tower).defId),
+        },
+      });
     },
     onPopupScale: (scale) => {
       game.setPopupScale(scale);
@@ -372,7 +379,7 @@ async function init() {
     document.getElementById("hud")!
   );
   if (runSeed.source === "url") {
-    useUI.getState().setMessage(`Seed: ${runSeed.value}`);
+    useUI.getState().setMessage({ key: "toasts.seedApplied", params: { seed: runSeed.value } });
   }
 
   game.camera.onHover = (e) => {
@@ -385,7 +392,10 @@ async function init() {
       runCtx.gold += bonus;
       runCtx.onGoldChange(runCtx.gold);
       refreshSelected();
-      useUI.getState().setMessage(`Wave ${runCtx.waveIndex} cleared! +${bonus}g bonus.`);
+      useUI.getState().setMessage({
+        key: "toasts.waveCleared",
+        params: { wave: runCtx.waveIndex, bonus },
+      });
     };
     // rev9: crit-item inventory mirrors ctx.critItems into the store.
     runCtx.onCritItemsChange = (items) => useUI.getState().setCritItems(items);
@@ -419,7 +429,10 @@ async function init() {
       refreshSelected();
       useUI
         .getState()
-        .setMessage(`${TOWER_DEFS[t.defId]?.displayName ?? t.defId} (Lv ${t.tier + 1}) selected.`);
+        .setMessage({
+          key: "toasts.selected",
+          params: { name: defName("towers", t.defId), level: t.tier + 1 },
+        });
       return;
     }
 
@@ -437,10 +450,12 @@ async function init() {
       selectedBuildingTile = { col, row };
       refreshSelectedBuilding();
       const b = existingBuilding.get(sim.comps.Building);
-      const def = BUILDING_DEFS[b.defId];
       useUI
         .getState()
-        .setMessage(`${def?.displayName ?? b.defId} (Lv ${b.tier + 1}) selected.`);
+        .setMessage({
+          key: "toasts.selected",
+          params: { name: defName("buildings", b.defId), level: b.tier + 1 },
+        });
       return;
     }
 
@@ -448,7 +463,7 @@ async function init() {
     if (canPlaceAt(sim, ctx, col, row)) {
       if (buildTile && buildTile.col === col && buildTile.row === row) {
         closeAllPopovers();
-        useUI.getState().setMessage("");
+        useUI.getState().setMessage(null);
         return;
       }
       selected = null;
@@ -464,7 +479,7 @@ async function init() {
       game.setPlacement(buildTile.target);
       game.setHover(e.clientX, e.clientY);
       game.setSelectedTile(col, row, TOWER_DEFS[previewDefId].range);
-      useUI.getState().setMessage("");
+      useUI.getState().setMessage(null);
       return;
     }
 
@@ -472,7 +487,7 @@ async function init() {
     // highlighted red (like the hover indicator) until the next tap/move.
     const hadOpen = Boolean(selected || buildTile);
     closeAllPopovers();
-    useUI.getState().setMessage(hadOpen ? "" : "Cannot build there.");
+    useUI.getState().setMessage(hadOpen ? null : { key: "errors.invalidTile" });
     game.setHover(e.clientX, e.clientY);
   };
 
@@ -507,7 +522,7 @@ async function init() {
       if (e.key === "F9") {
         e.preventDefault();
         game.debugSpawnPopups();
-        useUI.getState().setMessage("Debug: spawned 150 popups.");
+        useUI.getState().setMessage({ key: "toasts.debugPopups" });
       }
     });
   }
@@ -523,27 +538,21 @@ async function init() {
 
 init();
 
-function reason(r?: string) {
-  switch (r) {
-    case "not-enough-gold":
-      return "Not enough gold.";
-    case "invalid-tile":
-      return "Cannot build there.";
-    case "occupied":
-      return "Tile occupied.";
-    case "max-tier":
-      return "Already at max tier.";
-    case "unknown-building":
-      return "Unknown building.";
-    case "no-adjacent-path":
-      return "Guard posts need a free path tile next to them.";
-    case "no-items":
-      return "No crit items.";
-    case "capped":
-      return "This tower's crit is fully stacked.";
-    case "unknown-item":
-      return "Unknown item.";
-    default:
-      return "";
-  }
+// Map sim error codes to localized message keys. The sim emits clean codes
+// (locale-free); translation happens at render time via the store message.
+const ERROR_KEYS: Record<string, string> = {
+  "not-enough-gold": "errors.notEnoughGold",
+  "invalid-tile": "errors.invalidTile",
+  "occupied": "errors.occupied",
+  "max-tier": "errors.maxTier",
+  "unknown-building": "errors.unknownBuilding",
+  "no-adjacent-path": "errors.noAdjacentPath",
+  "no-items": "errors.noItems",
+  "capped": "errors.capped",
+  "unknown-item": "errors.unknownItem",
+};
+
+function reasonMessage(r?: string): LocalizedMessage | null {
+  const key = r ? ERROR_KEYS[r] : undefined;
+  return key ? { key } : null;
 }
