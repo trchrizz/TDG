@@ -10,6 +10,9 @@ import {
   ENEMY_DEFS,
   BUILDING_LIST,
   NPC_DEFS,
+  FROST_RULES,
+  BURN_RULES,
+  SOFT_STATUS_RULES,
   type MapDef,
 } from "../data/types.ts";
 import { towerStats, npcStats, buildingStats } from "../sim/world.ts";
@@ -317,6 +320,174 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
             <div className="dp-note">
               Elite / gold-multi / item-drop chances are defined but not wired
               into the sim yet (TBD).
+            </div>
+          </div>
+        </section>
+
+        {/* ---------------- Frost & Status mechanics ---------------- */}
+        <section>
+          <div className="dp-section-title">Frost &amp; Status mechanics (FrostPlan v2)</div>
+          <div className="dp-card">
+            <div className="dp-card-head">
+              <strong>Rules (fixed — no wave/tier scaling)</strong>
+            </div>
+            <table className="dp-table">
+              <thead>
+                <tr>
+                  <th>Rule</th>
+                  <th>Value</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Freeze meter / s (passive)</td>
+                  <td>{fmt(FROST_RULES.meterPerSecond)}</td>
+                </tr>
+                <tr>
+                  <td>Freeze meter / landed hit</td>
+                  <td>{fmt(FROST_RULES.meterPerHit)}</td>
+                </tr>
+                <tr>
+                  <td>Meter resistance cap</td>
+                  <td>{Math.round(FROST_RULES.meterResistCap * 100)}%</td>
+                </tr>
+                <tr>
+                  <td>Frozen duration</td>
+                  <td>{fmt(FROST_RULES.frozenDuration, 1)}s</td>
+                </tr>
+                <tr>
+                  <td>Thaw window (no meter growth)</td>
+                  <td>{fmt(FROST_RULES.thawDuration, 1)}s</td>
+                </tr>
+                <tr>
+                  <td>Freeze resist lockout (failed roll)</td>
+                  <td>{fmt(FROST_RULES.resistLockout, 1)}s</td>
+                </tr>
+                <tr>
+                  <td>Soft-status damping (burn/slow)</td>
+                  <td>&times;{fmt(SOFT_STATUS_RULES.immuneDamping)}</td>
+                </tr>
+                <tr>
+                  <td>Soft-status resist lockout</td>
+                  <td>{fmt(SOFT_STATUS_RULES.resistLockout, 1)}s</td>
+                </tr>
+                <tr>
+                  <td>Burn max stacks</td>
+                  <td>{BURN_RULES.maxStacks}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div className="dp-formula">
+              Freeze rolls vs <strong>full</strong> immuneChance &middot; burn/slow roll vs
+              immuneChance &times; damping &middot; hard <code>statusImmunities</code> bypass the
+              roll entirely (no lockout, no resist cue).
+            </div>
+          </div>
+          <div className="dp-card">
+            <div className="dp-card-head">
+              <strong>Per-enemy immunity &amp; resistance</strong>
+            </div>
+            <table className="dp-table">
+              <thead>
+                <tr>
+                  <th>Enemy</th>
+                  <th>Freeze Immune</th>
+                  <th>Soft Immune (burn/slow)</th>
+                  <th>Status Res (base)</th>
+                  <th>Res @wave {wave}</th>
+                  <th>Hard Immunities</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.values(ENEMY_DEFS).map((d) => (
+                  <tr key={d.id}>
+                    <td>{d.displayName}</td>
+                    <td>{Math.round(d.immuneChance * 100)}%</td>
+                    <td>
+                      {fmt(d.immuneChance * SOFT_STATUS_RULES.immuneDamping * 100, 1)}%
+                    </td>
+                    <td>{fmt(d.statusResistance)}</td>
+                    <td>{fmt(enemyWaveStatusRes(d.statusResistance, wave))}</td>
+                    <td>
+                      {d.statusImmunities && d.statusImmunities.length > 0
+                        ? d.statusImmunities.join(", ")
+                        : "\u2014"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="dp-note">
+              Freeze Immune = the single freeze-trigger roll (frost.ts). Soft Immune =
+              damped burn/slow roll (attack.ts). Hard Immunities column stays &ldquo;&mdash;&rdquo;
+              until a def sets <code>statusImmunities</code>.
+            </div>
+          </div>
+          <div className="dp-card">
+            <div className="dp-card-head">
+              <strong>Freeze meter fill time &mdash; Frost tower</strong>
+              <span className="dp-meta">
+                seconds until the meter hits 1.0 at wave {wave} (then a roll vs Freeze Immune%)
+              </span>
+            </div>
+            {(() => {
+              const frost = TOWER_DEFS.frost;
+              const tiers = frost.payload.frostbite?.meterSpeedTiers ?? [1, 1, 1];
+              const enemies = Object.values(ENEMY_DEFS);
+              const stacks = [1, 2]; // overlapping same-tier Frost towers
+              return (
+                <table className="dp-table">
+                  <thead>
+                    <tr>
+                      <th>Lv</th>
+                      <th>CD</th>
+                      <th>Stack</th>
+                      {enemies.map((d) => (
+                        <th key={d.id}>{d.displayName}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[0, 1, 2].flatMap((tier) =>
+                      stacks.map((n) => {
+                        const cd = towerStats(frost.id, tier).cooldown;
+                        const meterSpeed = tiers[tier] ?? 1;
+                        // Sustained meter rate: passive (per s) + hit gain (per
+                        // landed hit x hits/s), both scaled by the tier multiplier.
+                        // N overlapping same-tier towers stack ONLY the hit gain —
+                        // the passive rate is shared via Math.max across sources
+                        // (attack.ts applyFrostbite: meterPerSecond = max, but
+                        // cur.meter += hitMeter per tower). Hence n x hitRate.
+                        const baseRate =
+                          FROST_RULES.meterPerSecond * meterSpeed +
+                          n * (1 / cd) * FROST_RULES.meterPerHit * meterSpeed;
+                        return (
+                          <tr key={`${tier}-${n}`}>
+                            <td>{tier + 1}</td>
+                            <td>{fmt(cd, 2)}s</td>
+                            <td>{n}&times;</td>
+                            {enemies.map((d) => {
+                              const resWave = enemyWaveStatusRes(d.statusResistance, wave);
+                              const meterRes =
+                                1 - Math.min(resWave, FROST_RULES.meterResistCap);
+                              return (
+                                <td key={d.id}>{fmt(1 / (baseRate * meterRes), 1)}s</td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              );
+            })()}
+            <div className="dp-note">
+              Meter resistance caps at {Math.round(FROST_RULES.meterResistCap * 100)}% (worst case =
+              2&times; the res-0 time). <strong>Stack</strong> = overlapping same-tier towers: the
+              passive meter rate is shared (max), only the per-hit gain stacks. A full meter triggers
+              the freeze roll vs Freeze Immune%; a failed roll resets the meter and adds a{" "}
+              {fmt(FROST_RULES.resistLockout, 1)}s lockout.
             </div>
           </div>
         </section>

@@ -455,7 +455,9 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
     range: 2.5,
     cooldown: 1.2,
     targeting: "first",
-    payload: { type: "projectile", damage: 12, speed: 24, radius: 0.8, projectileVisual: "shell" },
+    // M10a: small splash tower — "aoe" makes radius: 0.8 live (splash = full
+    // damage to everyone within the radius of the impact point, no falloff).
+    payload: { type: "aoe", damage: 12, speed: 24, radius: 0.8, projectileVisual: "shell" },
     critChance: 0.03,
     critBoost: 1.1,
     meshRecipe: "cannon",

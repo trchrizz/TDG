@@ -1799,3 +1799,42 @@ test("phase 4: grunt (immuneChance 0) never resists slow/burn, even with rng at 
   assert.equal(sr.burnResistSeq, 0, "no resist cue at 0 % immune");
   ctx.rng = realRng;
 });
+
+test("M10a: aoe splash — everyone within the impact radius takes full damage, outside stays untouched", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const { Position, Health, Projectile, Velocity, Movable } = sim.comps;
+
+  // Impact point at the mid-route start: one enemy exactly on it, one 0.5
+  // tiles away (inside cannon radius 0.8), one 3 tiles away (outside).
+  const startIdx = ctx.map.routes!.mid[0];
+  const sx = ctx.tileCenterX[startIdx];
+  const sy = ctx.tileCenterY[startIdx];
+  const atPoint = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const inRadius = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const outside = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  atPoint.get(Position).x = sx; atPoint.get(Position).y = sy;
+  inRadius.get(Position).x = sx + 0.5; inRadius.get(Position).y = sy;
+  outside.get(Position).x = sx + 3; outside.get(Position).y = sy;
+
+  // Shell spawned already at the impact point → resolveImpact fires on the
+  // first step. Mirrors the shape attack.ts spawns for aoe payloads
+  // (sourceId 0 = towerless test shot; aggroFromSource no-ops on 0).
+  const p = sim.world.createEntity();
+  p.add(Position, { x: sx, y: sy });
+  p.add(Velocity, { dx: 0, dy: 0 });
+  p.add(Movable, null);
+  p.add(Projectile, {
+    targetId: null, targetX: sx, targetY: sy,
+    speed: 24, damage: 12, radius: 0.8, kind: "aoe",
+    crit: false, visual: "shell", tracer: false, sourceId: 0,
+    status: null, frostbite: null, element: "physical",
+  });
+
+  sim.world.step(DT, ctx);
+
+  assert.equal(atPoint.get(Health).current, 100000 - 12, "enemy at the impact point takes full damage");
+  assert.equal(inRadius.get(Health).current, 100000 - 12, "enemy within splash radius takes full damage");
+  assert.equal(outside.get(Health).current, 100000, "enemy outside splash radius untouched");
+  assert.equal(sim.world.query(Projectile).length, 0, "projectile removed after impact");
+});

@@ -41,12 +41,7 @@
 
  Vague / undecided
 
- - Nothing structurally vague left — the four §6 plan mismatches were all resolved, design rules
-   (1.3/0.77, DoT scaling, physical-neutral) are locked, and the ordering inversion was fixed.
+
  - The only soft spot: the Element union lists 9 elements but the matrix only ships fire↔ice.
    That's by design ("add matchups as elements ship"), but it means 7 elements currently have zero
    gameplay content — worth deciding if you ever prune the union.
-
- Bottom line: the element/immunity pipeline is complete and verified. The only genuinely open work
- is (1) the drop/gold/elite tuning TBDs and (2) the cannon-radius comment; everything else is
- deliberately parked behind feature triggers.
