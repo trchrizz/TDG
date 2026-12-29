@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { MapDef } from "../data/types.ts";
 import { ruinSites } from "./ruins.ts";
+import { buildCaveGate } from "./cave.ts";
 
 const TAU = Math.PI * 2;
 
@@ -427,6 +428,8 @@ export function buildBackMountainsAndCave(
 
   const mountainParts: THREE.BufferGeometry[] = [];
   const foothills: Array<{ x: number; z: number; r: number }> = [];
+  // flanking cave peaks: separate meshes (cave.ts) so they can slide when the cave collapses
+  const flankPeaks: Array<{ geo: THREE.BufferGeometry; x: number; y: number; z: number }> = [];
   const allPeaks: PeakInfo[] = [];
 
   const distToBoard = (x: number, z: number): number => {
@@ -690,8 +693,7 @@ export function buildBackMountainsAndCave(
     const fz = caveZ + offset.z;
     if (isOutsideBoard(fx, fz, 1.3, 1.25) && !hitsRuin(fx, fz, 1.3, 0.7)) {
       flank.translate(fx, offset.y, fz);
-      mountainParts.push(flank);
-      foothills.push({ x: fx, z: fz, r: 1.3 });
+      flankPeaks.push({ geo: flank, x: fx, y: offset.y, z: fz });
     }
   }
 
@@ -789,77 +791,9 @@ export function buildBackMountainsAndCave(
     group.add(mountainMesh);
   }
 
-  // 2. Open Hollow Cave
-  const caveGroup = new THREE.Group();
-  caveGroup.position.set(caveX, 0, caveZ);
-  caveGroup.rotation.y = caveYaw;
-
-  const cStoneDark = new THREE.Color(0x374151);
-  const cStoneLight = new THREE.Color(0x64748b);
-  const cWood = new THREE.Color(0x4a321f);
-  const caveParts: THREE.BufferGeometry[] = [];
-
-  const archStones = 11;
-  const archR = 0.58;
-  for (let i = 0; i < archStones; i++) {
-    const theta = (i / (archStones - 1)) * Math.PI;
-    const stone = new THREE.DodecahedronGeometry(0.22, 0);
-    stone.scale(1.15, 0.95, 1.5);
-    stone.rotateZ(theta - Math.PI / 2);
-    stone.translate(Math.cos(theta) * archR, Math.sin(theta) * archR + 0.06, -0.05);
-    caveParts.push(colorizeGeometry(stone, (_x, y) => (y > 0.45 ? cStoneLight : cStoneDark), 0.08));
-  }
-
-  const brow = new THREE.DodecahedronGeometry(0.88, 1);
-  brow.scale(1.25, 0.65, 0.85);
-  brow.translate(0, 0.98, -0.35);
-  caveParts.push(colorizeGeometry(brow, () => cStoneLight, 0.08));
-
-  const backWall = new THREE.BoxGeometry(1.6, 1.2, 0.5);
-  backWall.translate(0, 0.55, -1.05);
-  caveParts.push(colorizeGeometry(backWall, () => cStoneDark));
-
-  for (const side of [-1, 1]) {
-    const post = new THREE.BoxGeometry(0.11, 0.62, 0.14);
-    post.translate(side * 0.44, 0.31, -0.08);
-    caveParts.push(colorizeGeometry(post, () => cWood));
-  }
-  const lintel = new THREE.BoxGeometry(1.02, 0.11, 0.16);
-  lintel.translate(0, 0.63, -0.08);
-  caveParts.push(colorizeGeometry(lintel, () => cWood));
-
-  const caveMesh = new THREE.Mesh(
-    mergeGeometries(caveParts, false),
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })
-  );
-  caveMesh.castShadow = true;
-  caveMesh.receiveShadow = true;
-  caveGroup.add(caveMesh);
-
-  const tunnel = new THREE.Mesh(
-    new THREE.BoxGeometry(0.84, 0.62, 0.82),
-    new THREE.MeshBasicMaterial({ color: 0x030508 })
-  );
-  tunnel.position.set(0, 0.31, -0.44);
-  caveGroup.add(tunnel);
-
-  const crystalGeo = new THREE.OctahedronGeometry(0.09, 0);
-  const crystalMat = new THREE.MeshStandardMaterial({
-    color: 0xffb347,
-    emissive: 0xff6b00,
-    emissiveIntensity: 2.0,
-    roughness: 0.25,
-  });
-  for (const side of [-1, 1]) {
-    const crystal = new THREE.Mesh(crystalGeo, crystalMat);
-    crystal.position.set(side * 0.56, 0.48, 0.12);
-    caveGroup.add(crystal);
-  }
-
-  const caveLight = new THREE.PointLight(0xff8833, 2.2, 4.0, 1.5);
-  caveLight.position.set(0, 0.55, 0.35);
-  caveGroup.add(caveLight);
-
-  group.add(caveGroup);
+  // 2. Open Hollow Cave: collapsible pieces (cave.ts); handle exposed for the victory sequence
+  const cave = buildCaveGate({ x: caveX, z: caveZ, yaw: caveYaw, flanks: flankPeaks });
+  group.add(cave.group);
+  group.userData.cave = cave;
   return group;
 }

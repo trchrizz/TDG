@@ -159,7 +159,10 @@ export function HUD() {
   const selectedBuilding = ui.selectedBuilding;
   const buildMenu = ui.buildMenu;
   const floatOpen = Boolean(selected || selectedBuilding || buildMenu);
-  const showNextWave = stats.betweenWaves && !stats.gameOver && stats.lives > 0;
+  const ended = useStore((s) => s.ended);
+  const victory = useStore((s) => s.victory);
+  const banner = useStore((s) => s.banner);
+  const showNextWave = stats.betweenWaves && !stats.gameOver && stats.lives > 0 && !ended;
   const towers = Object.values(TOWER_DEFS);
   const buildings = BUILDING_LIST;
 
@@ -193,7 +196,7 @@ export function HUD() {
         e.preventDefault();
         confirmBuild();
       } else if (e.key === " " || e.code === "Space") {
-        if (s.betweenWaves && !s.gameOver && s.lives > 0) {
+        if (s.betweenWaves && !s.gameOver && s.lives > 0 && !s.ended) {
           e.preventDefault();
           startWave();
         }
@@ -1013,6 +1016,26 @@ export function HUD() {
                 </a>
                 .
               </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {banner && <div id="milestone-banner">{banner}</div>}
+
+      {/* Victory Modal */}
+      {victory && (
+        <div id="gameover" className="victory">
+          <div className="gameover-card">
+            <div className="gameover-title">Victory!</div>
+            <p>The cave is sealed. You survived wave {stats.waveIndex}.</p>
+            <div className="gameover-actions">
+              <button id="gameover-menu" type="button" onClick={() => openMenu()}>
+                Main menu
+              </button>
+              <button id="restart" type="button" onClick={() => restart()}>
+                Play again
+              </button>
             </div>
           </div>
         </div>

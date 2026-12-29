@@ -33,6 +33,7 @@ import {
   type SnapshotNpc,
   type SimSnapshot,
 } from "../data/types.ts";
+import type { SimSnapshot as VictorySnap } from "../data/types.ts";
 
 export class EntitySyncController {
   private fleet!: EnemyFleet;
@@ -121,6 +122,10 @@ export class EntitySyncController {
   private towerHoldYaw = new Map<number, number>();
   private towerIdleT = new Map<number, number>();
   private prevRecoil = new Map<number, number>();
+  // victory sequence (read by Game): last snapshot, where the last enemy fell, cheering flag
+  private lastSnap: VictorySnap | null = null;
+  private lastDeath: { x: number; z: number } | null = null;
+  private cheering = false;
   private prevTier = new Map<number, number>();
   private levelPop = new Map<number, number>();
   // Building-side mirror of the two above: tier rising-edge detection drives
@@ -660,6 +665,15 @@ export class EntitySyncController {
       else this.enemyFlash.set(id, next);
     }
 
+    this.lastSnap = snap;
+    // where did the last enemy fall? (victory kill-cam; read BEFORE syncEnemies forgets the enemy)
+    for (const d of snap.deaths) {
+      const dd = d as { id?: number; enemyId?: number; x?: number; z?: number };
+      const meta = this.prevEnemyMeta.get(dd.id ?? dd.enemyId ?? -1);
+      const x = dd.x ?? meta?.x;
+      const z = dd.z ?? meta?.z;
+      if (x !== undefined && z !== undefined) this.lastDeath = { x, z };
+    }
     this.syncEnemies(snap, dt);
     // rev9b: killing blows — the entity is gone from snap.enemies (despawned
     // in the same step), so spawn the popup from the death log at the
@@ -988,6 +1002,25 @@ export class EntitySyncController {
         this.enemyFlash.delete(id);
       }
     }
+  }
+
+  // --- victory sequence API (used by Game) ---
+  getSnapshot(): VictorySnap | null {
+    return this.lastSnap;
+  }
+
+  getLastDeath(): { x: number; z: number } | null {
+    return this.lastDeath;
+  }
+
+  setCheering(on: boolean) {
+    this.cheering = on;
+  }
+
+  /** every tower hops once (re-uses the level-up spring) */
+  popTowers() {
+    if (!this.lastSnap) return;
+    for (const t of this.lastSnap.towers) this.levelPop.set(t.id, 0);
   }
 
   // Damage-popup accessibility settings (main-menu sliders): forwarded from
@@ -1746,6 +1779,7 @@ export class EntitySyncController {
         }
       }
     }
+    for (const n of snap.npcs) this.allyFleet.setCheer(n.id, this.cheering);
     this.npcSeen.clear();
     for (const id of this.activeNpcIds) this.npcSeen.add(id);
   }

@@ -142,6 +142,7 @@ function birdWingGeometry(side: 1 | -1): THREE.BufferGeometry {
 }
 
 interface Flock {
+  orb?: { a: number; r: number; rt: number; alt: number; altT: number; w: number };
   active: boolean;
   delay: number;
   far: boolean; // far flocks are bigger, higher, faster and more numerous
@@ -160,6 +161,42 @@ interface Flock {
 }
 
 export class Birds {
+  // victory: flocks circle above a point instead of flying through
+  private circle: { x: number; z: number } | null = null;
+
+  setCelebrate(on: boolean, x = 0, z = 0) {
+    this.circle = on ? { x, z } : null;
+  }
+
+  private orbit(f: Flock, dt: number) {
+    const c = this.circle!;
+    if (!f.orb) {
+      if (!f.active) this.spawn(f); // sets up the formation, far away: it spirals in from there
+      const dx = f.x - c.x;
+      const dz = f.z - c.z;
+      f.orb = {
+        a: Math.atan2(dz, dx),
+        r: Math.hypot(dx, dz),
+        rt: f.far ? rnd(6.5, 9) : rnd(2.8, 4.4),
+        alt: f.alt,
+        altT: f.far ? rnd(8, 11) : rnd(3.8, 5.6),
+        w: (f.far ? 0.32 : 0.62) * (Math.random() < 0.5 ? -1 : 1),
+      };
+    }
+    const o = f.orb;
+    const k = Math.min(1, dt * 0.7);
+    o.r += (o.rt - o.r) * k;
+    o.alt += (o.altT - o.alt) * k;
+    o.a += o.w * dt;
+    const sgn = Math.sign(o.w);
+    f.x = c.x + Math.cos(o.a) * o.r;
+    f.z = c.z + Math.sin(o.a) * o.r;
+    f.dirX = -Math.sin(o.a) * sgn;
+    f.dirZ = Math.cos(o.a) * sgn;
+    f.alt = o.alt;
+    f.travelled = 0; // after the party it flies off along its tangent
+  }
+
   readonly meshes: THREE.InstancedMesh[];
   private bodies: THREE.InstancedMesh;
   private wings: THREE.InstancedMesh;
@@ -237,19 +274,24 @@ export class Birds {
 
   update(time: number, dt: number) {
     for (const f of this.flocks) {
-      if (!f.active) {
-        f.delay -= dt;
-        if (f.delay <= 0) this.spawn(f);
-        else continue;
-      }
-      f.x += f.dirX * f.speed * dt;
-      f.z += f.dirZ * f.speed * dt;
-      f.travelled += f.speed * dt;
-      if (f.travelled > f.total) {
-        f.active = false;
-        f.delay = f.far ? rnd(8, 22) : rnd(5, 16);
-        for (let k = 0; k < f.n; k++) this.hide(f.slot + k);
-        continue;
+      if (this.circle) {
+        this.orbit(f, dt);
+      } else {
+        f.orb = undefined;
+        if (!f.active) {
+          f.delay -= dt;
+          if (f.delay <= 0) this.spawn(f);
+          else continue;
+        }
+        f.x += f.dirX * f.speed * dt;
+        f.z += f.dirZ * f.speed * dt;
+        f.travelled += f.speed * dt;
+        if (f.travelled > f.total) {
+          f.active = false;
+          f.delay = f.far ? rnd(8, 22) : rnd(5, 16);
+          for (let k = 0; k < f.n; k++) this.hide(f.slot + k);
+          continue;
+        }
       }
       const px = -f.dirZ, pz = f.dirX; // perpendicular
       const yaw = Math.atan2(f.dirX, f.dirZ);
@@ -311,6 +353,11 @@ const EMBER0: readonly [number, number, number] = [1, 0.7, 0.2];
 const EMBER1: readonly [number, number, number] = [0.6, 0.08, 0];
 
 export class Ambient {
+  /** victory: birds circle above (x, z) */
+  setCelebrate(on: boolean, x: number, z: number) {
+    this.birds.setCelebrate(on, x, z);
+  }
+
   readonly group = new THREE.Group();
   private birds: Birds;
   private fx: FxLike | null = null;

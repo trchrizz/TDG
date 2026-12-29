@@ -1,0 +1,461 @@
+// Zustand store for the HUD overlay.
+import { createStore } from "zustand/vanilla";
+import type { TargetingMode, BuildTarget } from "../data/types.ts";
+import { MAPS } from "../data/types.ts";
+import {
+  applyI18nLanguage,
+  resolveInitialLanguage,
+  saveStoredLang,
+  type Lang,
+} from "../i18n/index.ts";
+export type Speed = 1 | 2 | 3;
+// Re-export so existing consumers can keep importing TargetingMode from the store.
+export type { TargetingMode, BuildTarget };
+
+export interface HUDHandlers {
+  onStartWave: () => void;
+  onSelectWorld: (worldId: string) => void;
+  onStartGame: () => void;
+  // Apply a pasted seed / seed-URL / "Seed: XYZ" text without a page reload
+  // (URL is updated via history.replaceState; the run restarts in-place).
+  onApplySeed: (rawSeed: string) => void;
+  onSelectBuildTower: (defId: string) => void;
+  onSelectBuildBuilding: (defId: string) => void;
+  onConfirmBuild: () => void;
+  onCloseFloat: () => void;
+  onSpeed: (s: Speed) => void;
+  onUpgrade: () => void;
+  onSell: () => void;
+  onUpgradeBuilding: () => void;
+  onSellBuilding: () => void;
+  onCycleTarget: () => void;
+  onUpgradeHover: (hovering: boolean) => void;
+  onRestart: () => void;
+  onControls: (inverted: boolean) => void;
+  // Crit booster items (rev9): spend one item of `itemId` on the selected tower.
+  onUseCritItem: (itemId: string) => void;
+  // Damage-popup accessibility settings (main-menu sliders → DamagePopupSystem).
+  onPopupScale: (scale: number) => void;
+  onPopupPerspective: (factor: number) => void;
+}
+
+export interface SelectedTower {
+  defId: string;
+  tier: number;
+  targeting: TargetingMode;
+  range: number;
+  damage: number;
+  nextCost: number | null;
+  nextRange: number | null;
+  nextDamage: number | null;
+  refund: number;
+  // Effective crit stats incl. stacked item bonuses (rev9).
+  critChance: number;
+  critBoost: number;
+  // Bonus headroom per kind (0 = capped): drives item-button disabled state.
+  critCapChance: number;
+  critCapBoost: number;
+  // FrostPlan v2: frostbite DoT row — raw dps scaled by the cumulative
+  // damageMultiplier; next = tier+1 (both null when the def has no frostbite).
+  frostbiteDps: number | null;
+  nextFrostbiteDps: number | null;
+  // FrostPlan Phase 3: per-tier freeze meter speed multiplier (×1.0 / ×1.15 / ×1.30).
+  freezeMeterMult: number | null;
+  nextFreezeMeterMult: number | null;
+}
+
+// rev7/rev8: the build picker targets EITHER a tower OR a building — the
+// kind disambiguates the defId namespace (TOWER_DEFS vs BUILDING_DEFS).
+// BuildTarget lives in data/types.ts and is re-exported above.
+
+export interface SelectedBuilding {
+  defId: string;
+  tier: number;
+  npcAlive: number;
+  npcMax: number;
+  nextCost: number | null;
+  refund: number;
+  // Garrison stats — same rows as the tower float panel. Range is per-tier
+  // (nextRange = value at the next tier, null at max; flat for non-campfire
+  // buildings), crit is def-based (next = current), damage scales with the
+  // building's damageMultiplier (nextDamage = value at the next tier, null at max).
+  range: number;
+  nextRange: number | null;
+  damage: number;
+  nextDamage: number | null;
+  critChance: number;
+  critBoost: number;
+  // Campfire (fire-thrower garrison) only: burn DPS applied on hit — scales
+  // with the building's damageMultiplier, duration stays fixed. null for
+  // guard/outpost (no burn) so the panel can hide the row.
+  burnDps: number | null;
+  nextBurnDps: number | null;
+}
+
+export interface BuildMenuState {
+  col: number;
+  row: number;
+  target: BuildTarget;
+}
+
+// Seed info for the main menu: parsed from ?seed= (or the #/ hash fallback).
+export interface SeedInfo {
+  // Display string — the NORMALIZED seed ("TDG" when nothing usable was
+  // passed in the URL). Also the value the Copy buttons put on the clipboard.
+  value: string;
+  source: "url" | "default";
+  // Resolved uint32 seed handed to buildContext. Always set now: even the
+  // default "TDG" goes through the same hashing as any text seed.
+  seed?: number;
+}
+
+// Fixed fallback seed when the URL carries nothing usable.
+export const DEFAULT_SEED_TEXT = "TDG";
+
+// Seed normalization: UPPERCASE LETTERS + NUMBERS + GERMAN UMLAUTS
+// (Ä Ö Ü ß→ẞ). Everything else (accents like é, spaces, dashes, symbols)
+// is excluded — "tdg-2024!" becomes "TDG2024", "mäher" becomes "MÄHER".
+// Length is unbounded: text seeds are hashed (FNV-1a) to a uint32,
+// pure-digit seeds are used directly.
+export function normalizeSeed(raw: string): string {
+  return raw
+    .replace(/ß/g, "ẞ") // ß has no uppercase form in toUpperCase(); fold it explicitly
+    .toUpperCase()
+    .replace(/[^A-Z0-9ÄÖÜẞ]/g, "");
+}
+
+function fnv1a(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+// Testing seed override: ?seed=TDG / ?seed=42 / #/abcds. The raw string is
+// normalized first (A-Z + 0-9 + ÄÖÜẞ only); an empty result falls back to
+// "TDG". Rerolling a seed = edit the URL and reload.
+export function parseSeedInfo(override?: string): SeedInfo {
+  let raw: string | null;
+  if (override !== undefined) {
+    // Explicit value (e.g. right after applySeedToUrl) — never fall back to
+    // the hash, the caller already normalized the input.
+    raw = override;
+  } else {
+    raw = new URLSearchParams(window.location.search).get("seed");
+    if (raw == null || raw === "") raw = window.location.hash.replace(/^#\/?/, "");
+    // App-restart fallback (APK / Steam wrappers always boot with the bare
+    // index.html): reuse the last seed the player applied via the menu.
+    if (raw == null || raw === "") raw = loadLastSeed();
+  }
+  const value = normalizeSeed(raw ?? "");
+  if (!value) {
+    return { value: DEFAULT_SEED_TEXT, source: "default", seed: fnv1a(DEFAULT_SEED_TEXT) };
+  }
+  const seed = /^\d+$/.test(value) ? Number(value) >>> 0 : fnv1a(value);
+  return { value, source: "url", seed };
+}
+
+// Extracts the pure seed from whatever the user pasted: a plain seed text,
+// "Seed: XYZ", a ?seed= query string, or a full share URL (…/?seed=ABC).
+export function extractSeedInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    if (trimmed.includes("://") || trimmed.startsWith("?")) {
+      const u = new URL(trimmed, window.location.origin);
+      const fromParam = u.searchParams.get("seed");
+      if (fromParam !== null) return fromParam.trim();
+    }
+  } catch {
+    // Not a valid URL shape -> treat the whole string as seed text.
+  }
+  return trimmed.replace(/^seed:\s*/i, "").trim();
+}
+
+// Writes ?seed= cleanly into the current URL WITHOUT reloading the page.
+// history.replaceState can throw on file:// inside some Android/Steam
+// wrappers — that is fine, the caller keeps the cleaned seed in memory and
+// passes it straight to parseSeedInfo(override).
+export function applySeedToUrl(rawInput: string): string {
+  const clean = extractSeedInput(rawInput);
+  try {
+    const url = new URL(window.location.href);
+    if (clean) url.searchParams.set("seed", clean);
+    else url.searchParams.delete("seed");
+    window.history.replaceState(null, "", url.toString());
+  } catch {
+    // file:// restriction in some wrappers — in-memory seed still works.
+  }
+  return clean;
+}
+
+// Seed persistence across app restarts (APK / Steam wrappers boot with the
+// bare index.html, so ?seed= is gone). parseSeedInfo() falls back to this
+// key when the URL carries nothing; main.tsx saves it on every applied seed.
+const LAST_SEED_KEY = "tdg.lastSeed";
+
+function loadLastSeed(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(LAST_SEED_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastSeed(seed: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LAST_SEED_KEY, seed);
+  } catch {
+    // Private mode / wrapper restriction — session still works in memory.
+  }
+}
+
+// Placeholder for the save system in src/save/ (active_run_v1). null = no
+// save game yet; the menu shows the "No saved game" box instead.
+export interface SavedRun {
+  mapId: string;
+  seed: number;
+  waveIndex: number;
+  gold: number;
+  lives: number;
+}
+
+// Localized toast message: the store carries keys + params, never translated
+// strings, so a mid-run language switch re-renders every open toast/panel
+// immediately (see Docs/i18n Plan.md §4.2).
+export interface LocalizedMessage {
+  key: string;
+  params?: Record<string, string | number>;
+}
+
+export interface UIState {
+  // Main menu.
+  menuOpen: boolean;
+  selectedWorldId: string;
+  seedInfo: SeedInfo;
+  savedRun: SavedRun | null;
+  // Resolved seed of the ACTIVE run (uint32 as string) — the shareable value
+  // shown in HUD, menu and death screen (one-click copy). Set by main.tsx
+  // from ctx.seed after every buildContext().
+  activeSeed: string;
+  // Draft text of the "paste seed / URL" input in the main menu (not applied
+  // until Enter / Load / Start Game).
+  seedDraft: string;
+  // Damage-popup settings (menu sliders): uScale + perspective compensation.
+  popupScale: number;
+  popupPerspective: number;
+  // Main-menu control scheme: true = Inverted (legacy), false = Default.
+  controlsInverted: boolean;
+  // Run stats.
+  gold: number;
+  // Crit booster item inventory (rev9): counts per item id, like gold.
+  critItems: Record<string, number>;
+  lives: number;
+  waveIndex: number;
+  betweenWaves: boolean;
+  gameOver: boolean;
+  // UI state.
+  speed: Speed;
+  buildMenu: BuildMenuState | null;
+  selected: SelectedTower | null;
+  selectedBuilding: SelectedBuilding | null;
+  message: LocalizedMessage | null;
+  // Active UI language (saved tdg.lang → navigator → "en").
+  language: Lang;
+  // Handlers wired in by the run layer (main.tsx).
+  handlers: HUDHandlers;
+  bindHandlers: (h: HUDHandlers) => void;
+  // Mutators.
+  setStats: (g: number, l: number, w: number, between: boolean, over: boolean) => void;
+  setCritItems: (items: Record<string, number>) => void;
+  setSpeed: (s: Speed) => void;
+  setBuildMenu: (b: BuildMenuState | null) => void;
+  setSelected: (s: SelectedTower | null) => void;
+  setSelectedBuilding: (s: SelectedBuilding | null) => void;
+  setMessage: (m: LocalizedMessage | null) => void;
+  setLanguage: (lng: Lang) => void;
+  setControls: (inverted: boolean) => void;
+  setActiveSeed: (seed: string) => void;
+  setSeedDraft: (draft: string) => void;
+  setPopupScale: (scale: number) => void;
+  setPopupPerspective: (factor: number) => void;
+  // Actions.
+  startWave: () => void;
+  selectWorld: (worldId: string) => void;
+  startGame: () => void;
+  // Opens the main menu on top of the running/dead game (death-screen "Menu").
+  openMenu: () => void;
+  selectBuildTower: (defId: string) => void;
+  selectBuildBuilding: (defId: string) => void;
+  confirmBuild: () => void;
+  closeFloat: () => void;
+  useCritItem: (itemId: string) => void;
+  upgrade: () => void;
+  cycleTarget: () => void;
+  sell: () => void;
+  upgradeBuilding: () => void;
+  sellBuilding: () => void;
+  restart: () => void;
+}
+
+// Auto-clear timer for transient toast messages.
+let msgTimer: ReturnType<typeof setTimeout> | null = null;
+
+const noopHandlers: HUDHandlers = {
+  onStartWave: () => {},
+  onSelectWorld: () => {},
+  onStartGame: () => {},
+  onApplySeed: (_rawSeed: string) => {},
+  onSelectBuildTower: () => {},
+  onSelectBuildBuilding: () => {},
+  onConfirmBuild: () => {},
+  onCloseFloat: () => {},
+  onSpeed: () => {},
+  onUpgrade: () => {},
+  onSell: () => {},
+  onUpgradeBuilding: () => {},
+  onSellBuilding: () => {},
+  onCycleTarget: () => {},
+  onUpgradeHover: () => {},
+  onRestart: () => {},
+  onControls: () => {},
+  onUseCritItem: () => {},
+  onPopupScale: () => {},
+  onPopupPerspective: () => {},
+};
+
+// Control scheme persistence (main-menu "Controls": Default vs. Inverted).
+// localStorage key tdg_controls_inverted — absent or "1" = Inverted (legacy
+// behaviour), "0" = Default. Both axes flip together in Default mode.
+function loadControlsInverted(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    return window.localStorage.getItem("tdg_controls_inverted") !== "0";
+  } catch {
+    return true;
+  }
+}
+
+// Numeric setting persistence (popup scale / perspective compensation):
+// missing or non-finite values fall back to the engine defaults (1 / 0.6).
+function loadNumberSetting(key: string, fallback: number): number {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw == null) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export const useUI = createStore<UIState>((set, get) => ({
+  menuOpen: true,
+  selectedWorldId: Object.keys(MAPS)[0],
+  seedInfo: typeof window !== "undefined" ? parseSeedInfo() : { value: DEFAULT_SEED_TEXT, source: "default" },
+  savedRun: null,
+  activeSeed: typeof window !== "undefined" ? parseSeedInfo().value : DEFAULT_SEED_TEXT,
+  seedDraft: typeof window !== "undefined" ? parseSeedInfo().value : DEFAULT_SEED_TEXT,
+  popupScale: loadNumberSetting("tdg_popup_scale", 1),
+  popupPerspective: loadNumberSetting("tdg_popup_perspective", 0.6),
+  controlsInverted: loadControlsInverted(),
+  gold: 200,
+  critItems: {},
+  lives: 20,
+  waveIndex: 0,
+  betweenWaves: true,
+  gameOver: false,
+  speed: 1,
+  buildMenu: null,
+  selected: null,
+  selectedBuilding: null,
+  message: null,
+  language: resolveInitialLanguage(),
+  handlers: noopHandlers,
+
+  bindHandlers: (h) => set({ handlers: h }),
+
+  setStats: (g, l, w, between, over) =>
+    set({ gold: g, lives: l, waveIndex: w, betweenWaves: between, gameOver: over }),
+  setCritItems: (items) => set({ critItems: { ...items } }),
+  setSpeed: (s) => {
+    set({ speed: s });
+    get().handlers.onSpeed(s);
+  },
+  setControls: (inverted) => {
+    set({ controlsInverted: inverted });
+    try {
+      window.localStorage.setItem("tdg_controls_inverted", inverted ? "1" : "0");
+    } catch {
+      // Private mode etc. — the run still works, the choice just isn't kept.
+    }
+    get().handlers.onControls(inverted);
+  },
+  setActiveSeed: (seed) => set({ activeSeed: seed }),
+  setSeedDraft: (draft) => set({ seedDraft: draft }),
+  setPopupScale: (scale) => {
+    set({ popupScale: scale });
+    try {
+      window.localStorage.setItem("tdg_popup_scale", String(scale));
+    } catch {
+      // Private mode etc. — the run still works, the choice just isn't kept.
+    }
+    get().handlers.onPopupScale(scale);
+  },
+  setPopupPerspective: (factor) => {
+    set({ popupPerspective: factor });
+    try {
+      window.localStorage.setItem("tdg_popup_perspective", String(factor));
+    } catch {
+      // Private mode etc.
+    }
+    get().handlers.onPopupPerspective(factor);
+  },
+  setBuildMenu: (b) => set({ buildMenu: b }),
+  setSelected: (s) => set({ selected: s }),
+  setSelectedBuilding: (s) => set({ selectedBuilding: s }),
+  setMessage: (m) => {
+    if (msgTimer) clearTimeout(msgTimer);
+    set({ message: m });
+    // Auto-fade transient toasts (e.g. errors.invalidTile) after 1.6s.
+    if (m !== null) {
+      msgTimer = setTimeout(() => {
+        msgTimer = null;
+        set({ message: null });
+      }, 1600);
+    }
+  },
+  setLanguage: (lng) => {
+    applyI18nLanguage(lng);
+    set({ language: lng });
+    saveStoredLang(lng);
+  },
+
+  startWave: () => get().handlers.onStartWave(),
+  selectWorld: (worldId) => {
+    if (!MAPS[worldId]) return;
+    set({ selectedWorldId: worldId });
+    get().handlers.onSelectWorld(worldId);
+  },
+  startGame: () => {
+    set({ menuOpen: false });
+    get().handlers.onStartGame();
+  },
+  openMenu: () => set({ menuOpen: true }),
+  selectBuildTower: (defId) => get().handlers.onSelectBuildTower(defId),
+  selectBuildBuilding: (defId) => get().handlers.onSelectBuildBuilding(defId),
+  confirmBuild: () => get().handlers.onConfirmBuild(),
+  closeFloat: () => get().handlers.onCloseFloat(),
+  useCritItem: (itemId) => get().handlers.onUseCritItem(itemId),
+  upgrade: () => get().handlers.onUpgrade(),
+  sell: () => get().handlers.onSell(),
+  cycleTarget: () => get().handlers.onCycleTarget(),
+  upgradeBuilding: () => get().handlers.onUpgradeBuilding(),
+  sellBuilding: () => get().handlers.onSellBuilding(),
+  restart: () => get().handlers.onRestart(),
+}));

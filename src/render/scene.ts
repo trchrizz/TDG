@@ -21,6 +21,7 @@ import type { FxLike } from "./ambient.ts";
 import type { RiverBuildResult } from "./river.ts";
 import { buildBackdrop, buildGroundDetail, fbm, grassColorAt, SUN_OFFSET } from "./terrain.ts";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import type { CaveGate } from "./cave.ts";
 
 // scene.background and fog color: use this in game.ts so the sky dome, fog and
 // background all agree (new THREE.Color(SKY_HORIZON)).
@@ -50,6 +51,20 @@ export interface ShrineHandle {
 }
 
 export interface Scene {
+  /** Victory: the spawn cave collapses and seals the entrance (resetCave on restart). */
+  startCaveCollapse: () => void;
+  resetCave: () => void;
+  readonly caveCollapsing: boolean;
+  /** world position of the cave mouth (camera target) */
+  caveWorld: THREE.Vector3;
+  /** 0..1: the spawn vortex pinches shut; above 1 it is gone */
+  setCavePull: (p: number) => void;
+  /** 0..1 victory celebration: pillar of light above the beacon */
+  setCelebrate: (v: number, time: number) => void;
+  /** birds circle over the beacon instead of flying through */
+  setBirdsCelebrate: (on: boolean) => void;
+  /** cave collapse impacts, strength 0..1 (camera shake) */
+  onCaveImpact?: (strength: number) => void;
   root: THREE.Group;
   floor: THREE.Mesh;
   path: THREE.InstancedMesh;
@@ -642,7 +657,9 @@ export function buildScene(
   if (pathDecor) root.add(pathDecor);
 
   // 5. Back mountains + spawn cave
-  root.add(buildBackMountainsAndCave(map, river.riverColsAtNorth));
+  const backGroup = buildBackMountainsAndCave(map, river.riverColsAtNorth);
+  root.add(backGroup);
+  const cave = backGroup.userData.cave as CaveGate;
 
   // 6. Beacon tower at the end of the road, door facing the road the enemies arrive on
   const lastWp = map.waypoints[map.waypoints.length - 1];
@@ -795,6 +812,22 @@ export function buildScene(
       return tower.collapsing;
     },
     shrineWorld: new THREE.Vector3(bx, 0, bz),
+    caveWorld: cave.world,
+    startCaveCollapse: () => cave.startCollapse(),
+    resetCave: () => {
+      cave.reset();
+      spawnVortex.setPull(0);
+      spawnVortex.setIntensity(1);
+    },
+    get caveCollapsing() {
+      return cave.collapsing;
+    },
+    setCavePull: (p: number) => {
+      spawnVortex.setPull(Math.min(1, p));
+      spawnVortex.setIntensity(p >= 1.0 ? 0 : 1);
+    },
+    setCelebrate: (v: number, time: number) => tower.setCelebrate(v, time),
+    setBirdsCelebrate: (on: boolean) => ambient.setCelebrate(on, bx, bz),
     update: (time: number, zoomDistance = 24, dt?: number) => {
       ambient.update(time); // advances the wind first
       telegraph.update(time, dt);
@@ -807,6 +840,7 @@ export function buildScene(
       mysticShrine.crystal.position.y = shrineCrystalBaseY + Math.sin(time * 2.4) * 0.05;
       tower.setState(ratio, time);
       tower.updateCollapse(dt ?? 1 / 60);
+      cave.update(dt ?? 1 / 60);
       // once the tower lies in ruins the smoke rises from the rubble, not from the vanished flame
       if (tower.collapsing && !smokeMoved && tower.collapseTime > 2.2) {
         ambient.setTower(bx, 0.7, bz);
@@ -829,6 +863,11 @@ export function buildScene(
       collapseFx?.crystal(x, y, z);
       sceneApi.onShrineImpact?.(0.7);
     }
+  });
+  cave.setImpactHandler((kind, x, y, z, s) => {
+    if (kind === "brk") collapseFx?.brk(x, y, z, s * 0.9);
+    else collapseFx?.land(x, y, z, s * 0.9);
+    sceneApi.onCaveImpact?.(kind === "land" ? s : s * 0.3);
   });
   return sceneApi;
 }

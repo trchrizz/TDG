@@ -666,6 +666,23 @@
         margin-bottom: -1px;
       }
 
+      /* --- Victory / milestone --- */
+      #gameover { animation: gameoverFade 0.9s ease both; }
+      @keyframes gameoverFade { from { opacity: 0; } to { opacity: 1; } }
+      #gameover.victory .gameover-title { color: #ffd76a; text-shadow: 0 0 18px rgba(255, 190, 80, 0.65); }
+      #milestone-banner {
+        position: fixed; top: 18%; left: 50%; transform: translateX(-50%); z-index: 40;
+        padding: 10px 22px; border-radius: 12px; background: rgba(20, 24, 40, 0.8); color: #ffd76a;
+        font: 800 22px system-ui, sans-serif; letter-spacing: 0.04em; pointer-events: none;
+        white-space: nowrap; animation: bannerIn 3.5s ease both;
+      }
+      @keyframes bannerIn {
+        0% { opacity: 0; transform: translate(-50%, -12px) scale(0.9); }
+        10%, 85% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        100% { opacity: 0; }
+      }
+      body.cinematic #milestone-banner { display: none; }
+
       /* --- Game Over Modal --- */
       #gameover {
         position: fixed;

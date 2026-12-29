@@ -258,6 +258,12 @@ export interface UIState {
   waveIndex: number;
   betweenWaves: boolean;
   gameOver: boolean;
+  // victory sequence
+  ended: boolean; // run is over (defeat or victory): wave controls are closed
+  victory: boolean; // show the victory screen
+  banner: string | null; // milestone banner
+  setEnded: (ended: boolean, victory: boolean) => void;
+  showBanner: (text: string, ms?: number) => void;
   // UI state.
   speed: Speed;
   buildMenu: BuildMenuState | null;
@@ -370,6 +376,14 @@ export const useUI = createStore<UIState>((set, get) => ({
   waveIndex: 0,
   betweenWaves: true,
   gameOver: false,
+  ended: false,
+  victory: false,
+  banner: null,
+  setEnded: (ended, victory) => set({ ended, victory }),
+  showBanner: (text, ms = 3500) => {
+    set({ banner: text });
+    setTimeout(() => set((s) => (s.banner === text ? { banner: null } : {})), ms);
+  },
   speed: 1,
   buildMenu: null,
   selected: null,

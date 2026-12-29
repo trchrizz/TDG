@@ -85,6 +85,7 @@ async function init() {
     closeAllPopovers();
     useUI.getState().setMessage(null);
     useUI.getState().setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, false);
+    useUI.getState().setEnded(false, false);
     startSim(sim, ctx, () => game.renderFrame());
   }
 
@@ -497,6 +498,7 @@ async function init() {
 
   startSim(sim, ctx, () => game.renderFrame());
 
+  game.onMilestone = (wave) => useUI.getState().showBanner(`Wave ${wave} cleared!`);
   const tick = () => {
     const s = useUI.getState();
     // Game over erst, wenn die Kamerafahrt + der Einsturz durchgelaufen sind (Game.DEFEAT_UI_DELAY, 4.5 s)
@@ -510,6 +512,11 @@ async function init() {
     ) {
       s.setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, over);
     }
+    // victory: wave controls close at once, the screen waits for the choreography
+    const ended = ctx.victory || ctx.lives <= 0;
+    const won = ctx.victory && game.isVictorySequenceDone();
+    const ui = useUI.getState();
+    if (ui.ended !== ended || ui.victory !== won) ui.setEnded(ended, won);
     requestAnimationFrame(tick);
   };
   tick();

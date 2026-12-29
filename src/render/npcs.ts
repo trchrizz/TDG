@@ -363,6 +363,7 @@ attribute float aBlock;
 attribute float aGlow;
 attribute float aPart;
 attribute float aPose;
+attribute float aCheer;
 uniform float uBob;
 uniform float uSwing;
 uniform float uStyle;
@@ -397,7 +398,8 @@ float swing = aState.y;
 float die = aState.z;
 float spawn = aState.w;
 float blk = aBlock;
-float pose = aPose; // 0 = standing, 1 = seated by the fire (fire thrower)
+float cheer = aCheer;
+float pose = aPose * (1.0 - cheer); // 0 = standing, 1 = seated by the fire (fire thrower)
 
 // Combat attack timeline: t = 0 (start) -> 1 (end)
 float t = 1.0 - swing;
@@ -506,6 +508,18 @@ if (uStyle < 0.5) {
   transformed.z -= pose * 0.12;
 }
 
+// === CHEER (victory / milestone): hop with both arms thrown up ===
+if (cheer > 0.001) {
+  float jp = abs(sin(ph * 3.2));
+  if (abs(aPart - 2.0) < 0.1 || abs(aPart - 5.0) < 0.1) {
+    transformed = rotX(transformed, vec3(0.18, 0.47, 0.0), (-3.0 + 0.3 * sin(ph * 6.0)) * cheer);
+  } else if (abs(aPart - 3.0) < 0.1) {
+    transformed = rotX(transformed, vec3(-0.18, 0.47, 0.0), (-3.0 + 0.3 * sin(ph * 6.0 + 1.7)) * cheer);
+  }
+  if (aPart > 0.5) transformed = rotX(transformed, vec3(0.0, 0.26, 0.0), -0.12 * cheer * jp);
+  transformed.y += jp * 0.2 * cheer;
+}
+
 // Root step-in on strike & knockback absorb on block
 transformed.z += (-windup * 0.03 + strike * uSwing) - brace * 0.045;
 
@@ -550,7 +564,7 @@ function createAllyMaterial(recipe: AllyRecipe): THREE.Material {
       .replace("#include <common>", "#include <common>\n" + FRAG_DECL)
       .replace("#include <emissivemap_fragment>", FRAG_EMISSIVE);
   };
-  mat.customProgramCacheKey = () => "allyfleet-v3";
+  mat.customProgramCacheKey = () => "allyfleet-v4";
   return mat;
 }
 
@@ -567,6 +581,7 @@ class AllyBatch {
   private stateAttr: THREE.InstancedBufferAttribute;
   private blockAttr: THREE.InstancedBufferAttribute;
   private poseAttr: THREE.InstancedBufferAttribute;
+  private cheerAttr: THREE.InstancedBufferAttribute;
   private phase: Float32Array;
   private swing: Float32Array;
   private die: Float32Array;
@@ -574,6 +589,8 @@ class AllyBatch {
   private blockVal: Float32Array;
   private pose: Float32Array;
   private poseGoal: Float32Array;
+  private cheer: Float32Array;
+  private cheerGoal: Float32Array;
   private swingTime: number;
   private dyingById = new Map<number, number>();
   private dyingSlots: number[] = [];
@@ -598,6 +615,10 @@ class AllyBatch {
     this.poseAttr.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute("aPose", this.poseAttr);
 
+    this.cheerAttr = new THREE.InstancedBufferAttribute(new Float32Array(requested), 1);
+    this.cheerAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("aCheer", this.cheerAttr);
+
     const mat = createAllyMaterial(recipe);
     this.mesh = new THREE.InstancedMesh(geo, mat, requested);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -614,6 +635,8 @@ class AllyBatch {
     this.blockVal = new Float32Array(requested);
     this.pose = new Float32Array(requested);
     this.poseGoal = new Float32Array(requested);
+    this.cheer = new Float32Array(requested);
+    this.cheerGoal = new Float32Array(requested);
     this.swingTime = recipe.swingTime ?? SWING_TIME;
     this.yaw = new Float32Array(requested);
     this.lastX = new Float32Array(requested);
@@ -651,6 +674,8 @@ class AllyBatch {
     this.blockAttr.needsUpdate = true;
 
     this.poseAttr.array[slot] = this.pose[slot];
+    this.cheerAttr.array[slot] = this.cheer[slot];
+    this.cheerAttr.needsUpdate = true;
     this.poseAttr.needsUpdate = true;
   }
 
@@ -682,6 +707,7 @@ class AllyBatch {
       this.spawn[slot] = 0.001;
       this.blockVal[slot] = 0;
       this.pose[slot] = this.poseGoal[slot] = 0;
+      this.cheer[slot] = this.cheerGoal[slot] = 0;
       this.yaw[slot] = Math.atan2(facingX, facingZ);
       this.lastX[slot] = x;
       this.lastZ[slot] = z;
@@ -701,6 +727,8 @@ class AllyBatch {
     this.swing[slot] = Math.max(0, this.swing[slot] - dt / this.swingTime);
     const pStep = dt / 0.35; // sit down / stand up in ~0.35 s
     this.pose[slot] += Math.max(-pStep, Math.min(pStep, this.poseGoal[slot] - this.pose[slot]));
+    const cStep = dt / 0.25;
+    this.cheer[slot] += Math.max(-cStep, Math.min(cStep, this.cheerGoal[slot] - this.cheer[slot]));
     this.blockVal[slot] = Math.max(0, this.blockVal[slot] - dt / BLOCK_TIME);
     this.spawn[slot] = Math.min(1, this.spawn[slot] + dt / SPAWN_TIME);
 
@@ -719,6 +747,11 @@ class AllyBatch {
   }
 
   /** Fire thrower: sit by the fire (true) or stand ready (false). Smoothed over ~0.35 s. */
+  setCheer(id: number, on: boolean) {
+    const slot = this.indexById.get(id);
+    if (slot !== undefined) this.cheerGoal[slot] = on ? 1 : 0;
+  }
+
   setSitting(id: number, sit: boolean) {
     const slot = this.indexById.get(id);
     if (slot !== undefined) this.poseGoal[slot] = sit ? 1 : 0;
@@ -851,6 +884,11 @@ export class AllyFleet {
   /** Fire thrower: sit by the fire when idle, stand when it has a target. */
   setSitting(id: number, sit: boolean) {
     this.idToBatch.get(id)?.setSitting(id, sit);
+  }
+
+  /** Victory / milestone: hop and cheer with both arms up. */
+  setCheer(id: number, on: boolean) {
+    this.idToBatch.get(id)?.setCheer(id, on);
   }
 
   /** World position of the throwing hand (for the projectile's visual start). */
