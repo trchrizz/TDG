@@ -85,6 +85,16 @@ export default {
     menu: "Menu",
     playAgain: "Play Again",
   },
+  victory: {
+    title: "Victory!",
+    subtitle: "The cave is sealed. You survived wave {{wave}}.",
+    seedCopyTitle: "Click or tap to copy the seed you played",
+    seedLabel: "Seed: {{seed}}",
+    copy: "Copy",
+    copied: "✓ Copied!",
+    menu: "Main menu",
+    playAgain: "Play again",
+  },
   errors: {
     notEnoughGold: "Not enough gold.",
     invalidTile: "Cannot build there.",

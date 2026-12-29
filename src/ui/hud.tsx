@@ -91,6 +91,28 @@ function useCopyState(): {
   return { copied, triggerCopy };
 }
 
+// Run statistics block shared by the defeat and victory end screens —
+// placeholder values until the sim tracks them.
+function RunStatsBlock() {
+  const t = useT();
+  const waveIndex = useStore((s) => s.waveIndex);
+  return (
+    <div className="gameover-stats" aria-label={t("death.runStatistics")}>
+      <div className="gameover-stats-header">{t("death.runStatistics")}</div>
+      <span className="gameover-stat-label">{t("death.wavesReached")}</span>
+      <span className="gameover-stat-val">{waveIndex}</span>
+      <span className="gameover-stat-label">{t("death.enemiesDefeated")}</span>
+      <span className="gameover-stat-val">—</span>
+      <span className="gameover-stat-label">{t("death.towersBuilt")}</span>
+      <span className="gameover-stat-val">—</span>
+      <span className="gameover-stat-label">{t("death.totalDamage")}</span>
+      <span className="gameover-stat-val">—</span>
+      <span className="gameover-stat-label">{t("death.goldEarned")}</span>
+      <span className="gameover-stat-val">—</span>
+    </div>
+  );
+}
+
 export function HUD() {
   const t = useT();
   const [privacyOpen, setPrivacyOpen] = useState(false);
@@ -150,10 +172,11 @@ export function HUD() {
   const applySeed = useStore((s) => s.handlers.onApplySeed);
   const worldList = Object.values(MAPS);
 
-  // Seed copy-to-clipboard states: HUD row, menu box, death screen.
+  // Seed copy-to-clipboard states: HUD row, menu box, death and victory screens.
   const menuSeedCopy = useCopyState();
   const hudSeedCopy = useCopyState();
   const overSeedCopy = useCopyState();
+  const victorySeedCopy = useCopyState();
 
   const selected = ui.selected;
   const selectedBuilding = ui.selectedBuilding;
@@ -1027,14 +1050,32 @@ export function HUD() {
       {victory && (
         <div id="gameover" className="victory">
           <div className="gameover-card">
-            <div className="gameover-title">Victory!</div>
-            <p>The cave is sealed. You survived wave {stats.waveIndex}.</p>
+            <div className="gameover-title">{t("victory.title")}</div>
+            <p>{t("victory.subtitle", { wave: stats.waveIndex })}</p>
+
+            {/* Seed of the run just played — one click/tap copies it. */}
+            <button
+              type="button"
+              className={`menu-seed-box ${victorySeedCopy.copied ? "copied" : ""}`}
+              title={t("victory.seedCopyTitle")}
+              onClick={() => victorySeedCopy.triggerCopy(menu.activeSeed)}
+            >
+              <span className="menu-seed-value">{t("victory.seedLabel", { seed: menu.activeSeed })}</span>
+              <span className="menu-seed-right">
+                <span className="menu-copy-hint">
+                  {victorySeedCopy.copied ? t("victory.copied") : t("victory.copy")}
+                </span>
+              </span>
+            </button>
+
+            <RunStatsBlock />
+
             <div className="gameover-actions">
               <button id="gameover-menu" type="button" onClick={() => openMenu()}>
-                Main menu
+                {t("victory.menu")}
               </button>
               <button id="restart" type="button" onClick={() => restart()}>
-                Play again
+                {t("victory.playAgain")}
               </button>
             </div>
           </div>
@@ -1065,20 +1106,7 @@ export function HUD() {
               </span>
             </button>
 
-            {/* Run statistics — placeholder values until the sim tracks them. */}
-            <div className="gameover-stats" aria-label={t("death.runStatistics")}>
-              <div className="gameover-stats-header">{t("death.runStatistics")}</div>
-              <span className="gameover-stat-label">{t("death.wavesReached")}</span>
-              <span className="gameover-stat-val">{stats.waveIndex}</span>
-              <span className="gameover-stat-label">{t("death.enemiesDefeated")}</span>
-              <span className="gameover-stat-val">—</span>
-              <span className="gameover-stat-label">{t("death.towersBuilt")}</span>
-              <span className="gameover-stat-val">—</span>
-              <span className="gameover-stat-label">{t("death.totalDamage")}</span>
-              <span className="gameover-stat-val">—</span>
-              <span className="gameover-stat-label">{t("death.goldEarned")}</span>
-              <span className="gameover-stat-val">—</span>
-            </div>
+            <RunStatsBlock />
 
             <div className="gameover-actions">
               <button id="gameover-menu" type="button" onClick={() => openMenu()}>

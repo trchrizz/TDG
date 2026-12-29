@@ -146,6 +146,10 @@ export class Game {
   // provider closure handed to it in start().
   setContext(ctx: GameContext) {
     this.ctx = ctx;
+    // New run: re-sync the milestone counter WITHOUT firing — the fresh ctx
+    // starts at milestoneSeq 0, and the old run's value would otherwise
+    // trigger a bogus "Wave 0 cleared!" banner on the first frame.
+    this.prevMilestoneSeq = ctx.milestoneSeq;
     this.endDefeat(); // restart: camera back, tower rebuilt, HUD visible again
     this.endVictory();
   }
@@ -417,6 +421,8 @@ export class Game {
   // re-attached and the camera re-focuses on the new board center.
   loadMap(_mapId: string, ctx: GameContext) {
     this.ctx = ctx;
+    // New run (world switch): same milestone re-sync as setContext().
+    this.prevMilestoneSeq = ctx.milestoneSeq;
     this.endDefeat();
     this.endVictory();
     const map = ctx.map;

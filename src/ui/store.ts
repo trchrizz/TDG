@@ -335,14 +335,14 @@ const noopHandlers: HUDHandlers = {
 };
 
 // Control scheme persistence (main-menu "Controls": Default vs. Inverted).
-// localStorage key tdg_controls_inverted — absent or "1" = Inverted (legacy
-// behaviour), "0" = Default. Both axes flip together in Default mode.
+// localStorage key tdg_controls_inverted — "1" = Inverted, absent or "0" =
+// Default. Both axes flip together in Default mode.
 function loadControlsInverted(): boolean {
-  if (typeof window === "undefined") return true;
+  if (typeof window === "undefined") return false;
   try {
-    return window.localStorage.getItem("tdg_controls_inverted") !== "0";
+    return window.localStorage.getItem("tdg_controls_inverted") === "1";
   } catch {
-    return true;
+    return false;
   }
 }
 

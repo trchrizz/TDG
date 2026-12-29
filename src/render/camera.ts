@@ -21,9 +21,9 @@ export class CameraController {
   private last = { x: 0, y: 0 };
   private pointers = new Map<number, { x: number; y: number }>();
   private lastPinch = 0;
-  // Control scheme (main-menu setting): true = Inverted (current/legacy drag
-  // behaviour), false = Default (drag flips the pan on BOTH axes).
-  private invertPan = true;
+  // Control scheme (main-menu setting): true = Inverted (drag keeps the pan
+  // direction), false = Default (drag flips the pan on BOTH axes).
+  private invertPan = false;
 
   setControls(inverted: boolean) {
     this.invertPan = inverted;

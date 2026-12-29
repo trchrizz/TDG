@@ -8,10 +8,10 @@ import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
 
 // --- Victory (two stages) ---------------------------------------------------
 // Stage 1: every MILESTONE_EVERY-th cleared wave is a celebration; the run goes on.
-export const MILESTONE_EVERY = 10;
+export const MILESTONE_EVERY = 5;
 // Stage 2: clearing this wave WINS the run: `victory` flips, the sim pauses (runner.ts) and
 // the render layer plays the victory sequence (kill-cam, cave collapse, beacon celebration).
-export const VICTORY_WAVE = 30;
+export const VICTORY_WAVE = 20;
 
 export interface GameContext {
   map: MapDef;

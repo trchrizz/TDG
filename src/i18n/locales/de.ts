@@ -90,6 +90,16 @@ const de: DeepString<typeof en> = {
     menu: "Menü",
     playAgain: "Nochmal spielen",
   },
+  victory: {
+    title: "Sieg!",
+    subtitle: "Die Höhle ist versiegelt. Du hast Welle {{wave}} überstanden.",
+    seedCopyTitle: "Klicken oder tippen, um den gespielten Seed zu kopieren",
+    seedLabel: "Seed: {{seed}}",
+    copy: "Kopieren",
+    copied: "✓ Kopiert!",
+    menu: "Hauptmenü",
+    playAgain: "Nochmal spielen",
+  },
   errors: {
     notEnoughGold: "Nicht genug Gold.",
     invalidTile: "Dort kann man nicht bauen.",
