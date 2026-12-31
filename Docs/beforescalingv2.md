@@ -64,16 +64,32 @@ The "7 elements with zero gameplay content" point still stands.
  │                                                   │ renderer consumes them                     │ (no element field on     │
  │                                                   │                                            │ SnapshotProjectile)     │
  ├───────────────────────────────────────────────────┼────────────────────────────────────────────┼──────────────────────────────┤
- │ Normalize asymmetric status fields                │ When more DoTs (poison/shock/bleed) are    │ ⬜ still deferred           │
- │ (TowerDef.status+frostbite vs NpcDef.burn)        │ added                                      │ (shapes still asymmetric; │
- │                                                   │                                            │ note: RunStats'          │
- │                                                   │                                            │ recordDamage kind enum   │
- │                                                   │                                            │ would need a new kind    │
- │                                                   │                                            │ per new DoT type)       │
+ │ Normalize asymmetric status fields                │ When more DoTs (poison/shock/bleed) are    │ ✅ DONE — no longer deferred  │
+ │ (TowerDef.status+frostbite vs NpcDef.burn)        │ added                                      │  (DotKind + DOT_RULES + Dots │
+ │                                                   │                                            │  comp; adding a kind is now  │
+ │                                                   │                                            │  data-only: registry entry   │
+ │                                                   │                                            │  + i18n label. RunStats keys │
+ │                                                   │                                            │  byDot per DotKind (no enum).│
  ├───────────────────────────────────────────────────┼────────────────────────────────────────────┼──────────────────────────────┤
  │ Per-enemy elementResist table                     │ Doc recommends against ever adding it      │ ⬜ correctly absent         │
  │                                                   │ alongside ELEMENT_MATRIX                   │                          │
  └───────────────────────────────────────────────────┴──────────────────────────────┴──────────────────────────┘
+
+ **Normalize asymmetric status fields — LANDED** (`Docs/StatusNormalizationPlan.md`,
+Phases 0–8, all green). Shipped: `DotKind` / `DotEffect` / `DOT_RULES` /
+`DOT_KINDS` in `data/types.ts`, one unified `Dots` ECS component (parallel
+arrays per kind, zero allocations per frame), keyed `StatusResist.dotLockouts`
+/ `dotResistSeq`, `SnapshotEnemy.dots` + keyed `resistSeq`, `DamageStats.byDot`,
+and the UI iterating `DOT_KINDS` through a `DotKind → i18n` label registry.
+The asymmetry this row described is gone: `TowerDef` and `NpcDef` both declare
+`dots?: Partial<Record<DotKind, DotEffect>>`, and the flat `status` /
+`frostbite` / `burn` fields plus the `applyBurnStatus` / `applyFrostbite`
+wrappers are retired. The `recordDamage` note no longer applies either — it now
+takes `DamageKind = "direct" | DotKind` and writes `byDot[kind]`, so a new DoT
+gets its own bucket with **no enum edit** (regression-tested with a
+hypothetical `"poison"` kind). Adding a DoT is data-only: one `DotKind` + one
+`DOT_RULES` entry + one i18n label. Balance untouched — per-kind `resistAt` /
+`softRoll` reproduce the previous behaviour exactly (§4.1). Suite **74/74**.
 
  **physicalResist / tank armor — LANDED (2026-12-31).** Shipped as flat
  `defense: number` on `EnemyDef` (grunt 5 · runner 2 · tank 10 · boss 20),
