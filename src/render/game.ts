@@ -14,6 +14,7 @@ import { EntitySyncController } from "./entitySync.ts";
 import { TOWER_GLOW_ANCHORS } from "./meshes.ts";
 import { VictoryFX } from "./victoryFx.ts";
 import { EnemyFleet } from "./enemies.ts";
+import type { AudioEngine } from "../audio/audio.ts";
 
 export class Game {
   private scene!: Scene;
@@ -101,7 +102,10 @@ export class Game {
   // Lives in EntitySyncController (Phase 2.3 extraction); created in start().
   private entitySync!: EntitySyncController;
 
-  constructor(private canvas: HTMLCanvasElement) {
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private audio: AudioEngine
+  ) {
     this.camera = new CameraController(this.canvas);
   }
 
@@ -143,7 +147,7 @@ export class Game {
 
     // ECS-to-render sync: enemy fleet + hp bars, projectile visuals, tower
     // instanced meshes. Owns and adds all of its own meshes to the scene.
-    this.entitySync = new EntitySyncController(this.threeScene, this.camera, this.particles, this.sim, () => this.ctx);
+    this.entitySync = new EntitySyncController(this.threeScene, this.camera, this.particles, this.sim, () => this.ctx, this.audio);
 
     // Placement indicators (tile highlight + range ring) and selection
     // feedback (float panel, tier badges, level pops).
@@ -311,6 +315,7 @@ export class Game {
 
   private beginVictory() {
     const V = Game.VICTORY;
+    this.audio.play("victory");
     this.victoryT = 0;
     this.victoryDone = false;
     this.vStep = 0;
@@ -464,6 +469,7 @@ export class Game {
   }
 
   private beginDefeat() {
+    this.audio.play("defeat");
     this.defeatT = 0;
     this.defeatDone = false;
     // no building / selecting / hovering while the beacon falls
@@ -616,8 +622,11 @@ export class Game {
     const shrinePos = this.scene.shrine.group.position; // (the crystal is re-parented during the collapse)
 
     // A leak: dark rubble puff at the beacon + crack reveal happens below.
+    // beacon.hit is SKIPPED on the final leak (lives <= 0) so the defeat
+    // sting lands cleanly instead of stacking (Docs/Audio.md §5).
     if (ctx.lives < this.prevLives && shrinePos) {
       this.particles.burst(shrinePos.x, 0.5, shrinePos.z, 2.5, 0.4, 0.35, 0.33, 0.38, 8);
+      if (ctx.lives > 0) this.audio.play("beacon.hit");
     }
     this.prevLives = ctx.lives;
 

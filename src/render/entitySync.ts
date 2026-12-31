@@ -21,6 +21,7 @@ import { buildSnapshot } from "../sim/snapshot.ts";
 import { DamagePopupSystem, DamageType } from "./damagePopups.ts";
 import type { Sim } from "../sim/sim.ts";
 import type { GameContext } from "../sim/context.ts";
+import type { AudioEngine } from "../audio/audio.ts";
 import {
   ENEMY_DEFS,
   TOWER_DEFS,
@@ -153,6 +154,21 @@ export class EntitySyncController {
   // shot travels, so it blends onto its real trajectory.
   private projOrigin = new Map<number, { sx: number; sz: number; ox: number; oy: number; oz: number; L: number }>();
   private static readonly VISUAL_RECIPE: Record<string, string> = { bullet: "sniper", bomb: "bomber", frost: "frost", ember: "fireThrowerNpc" };
+  // Explicit SFX maps (Docs/Audio.md §5): unknown recipes/visuals are silent
+  // no-ops — NEVER default to a generic boom (an unlisted visual would read
+  // as a cannon shot). bullet/ember are deliberately absent: they have no
+  // dedicated cue (the hit/death cues cover them).
+  private static readonly SHOT_SFX: Record<string, string> = {
+    cannon: "tower.cannon.shot",
+    sniper: "tower.sniper.shot",
+    bomber: "tower.bomber.launch",
+    frost: "tower.frost.shot",
+  };
+  private static readonly IMPACT_SFX: Record<string, string> = {
+    bomb: "tower.bomber.explosion",
+    frost: "tower.frost.impact",
+    shell: "tower.cannon.boom",
+  };
   private static readonly PROJ_BASE_Y: Record<string, number> = { bomb: 0.5, bullet: 0.55, frost: 0.55, ember: 0.45 };
   private shotFx: ShotFX;
   // Campfire fire: flames/smoke/embers/warmth rings per campfire, burning
@@ -236,7 +252,9 @@ export class EntitySyncController {
     private particles: FX,
     private sim: Sim,
     // Getter, weil game.ts beim Restart einen neuen ctx erzeugt.
-    private getCtx: () => GameContext
+    private getCtx: () => GameContext,
+    // Audio cues fire from these render diffs (Docs/Audio.md §5) — sim stays silent.
+    private audio: AudioEngine
   ) {
     this.fleet = new EnemyFleet(ENEMY_DEFS, 1024);
     this.allyFleet = new AllyFleet(NPC_DEFS, 64);
@@ -691,6 +709,15 @@ export class EntitySyncController {
     // enemy's last position instead. The death log carries the matchup cue
     // (beforeScaling Step 7), so a super/resisted kill reads on the number.
     for (const d of snap.deaths) {
+      // Death SFX keyed by enemy defId (death.grunt / runner / tank / boss).
+      // Uses the death log, NOT the despawn diff, so beacon leaks stay silent;
+      // unknown ids are silent no-ops inside the engine.
+      // KNOWN GAP (report): DoT kills — cleanup.ts turns HP <= 0 into Dead
+      // WITHOUT pushing to ctx.deathEvents — never reach this log, so
+      // burn/frostbite kills stay silent until a kill-only/no-popup death
+      // event is added. Do NOT push DoT kills into deathEvents here: those
+      // entries spawn damage popups.
+      this.audio.play(`death.${d.defId}`);
       const type = d.crit
         ? DamageType.CRIT
         : d.element === HitElement.FIRE
@@ -770,6 +797,9 @@ export class EntitySyncController {
         const drop = prevHp - hp;
         const prevSeq = this.prevEnemyHitSeq.get(e.id) ?? 0;
         if (e.hitSeq !== prevSeq) {
+          // Direct-hit SFX (deliberately outside the hitBudget cap so spark
+          // limits never starve audio — the engine's cooldown/voice caps do).
+          this.audio.play("hit.physical");
           const type =
             e.hitCrit === 1
               ? DamageType.CRIT
@@ -808,6 +838,12 @@ export class EntitySyncController {
           // identical arithmetic to the old 2-kind split and drift-free for N.
           const dots = e.dots;
           if (dots) {
+            // DoT tick SFX: burn sizzles, frostbite crackles. Checked
+            // INDEPENDENTLY (not else-if) so an enemy with both dots ticking
+            // triggers each cue's own cooldown; the 90 ms / 2-voice limits
+            // keep bursts readable.
+            if (dots.burn && dots.burn.damagePerSecond > 0) this.audio.play("status.burn");
+            if (dots.frostbite && dots.frostbite.damagePerSecond > 0) this.audio.play("status.frostbite");
             let total = 0;
             let positives = 0;
             for (const kind of DOT_KINDS) {
@@ -855,6 +891,11 @@ export class EntitySyncController {
       const prevResist = this.prevEnemyFreezeResistSeq.get(e.id) ?? 0;
       if (e.freezeResistSeq !== prevResist) {
         this.prevEnemyFreezeResistSeq.set(e.id, e.freezeResistSeq);
+        // A failed freeze roll is a RESIST, not a thaw/shatter. freeze.break
+        // belongs on real frozen true→false transitions (not diffed yet —
+        // hook it onto the ice-block disappearance later); status.resist is
+        // the correct cue here.
+        this.audio.play("status.resist"); // outside the spark budget cap
         if (this.hitBudget < 10) {
           this.hitBudget++;
           this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, "freezeresist");
@@ -868,11 +909,24 @@ export class EntitySyncController {
       // its seq > 0), so `?? 0` on both sides keeps the diff exact. Budget-
       // capped like every hit cue.
       const prevCues = this.prevEnemyResistSeq.get(e.id);
+      // At most ONE status.resist per enemy per frame (several keys can bump
+      // in the same tick; the cooldown/voice caps would swallow the rest,
+      // but an explicit flag keeps the intent clear). Seqs of ALL changed
+      // keys are still recorded so nothing re-fires next frame.
+      let resistCuePlayed = false;
       for (const key of RESIST_KEYS) {
         const seq = e.resistSeq?.[key] ?? 0;
         if (seq === (prevCues?.get(key) ?? 0)) continue;
-        if (prevCues) prevCues.set(key, seq);
-        else this.prevEnemyResistSeq.set(e.id, new Map([[key, seq]]));
+        let cues = prevCues;
+        if (!cues) {
+          cues = new Map();
+          this.prevEnemyResistSeq.set(e.id, cues);
+        }
+        cues.set(key, seq);
+        if (!resistCuePlayed) {
+          resistCuePlayed = true;
+          this.audio.play("status.resist"); // outside the spark budget cap
+        }
         if (this.hitBudget < 10) {
           this.hitBudget++;
           this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, RESIST_CUE[key]);
@@ -894,6 +948,8 @@ export class EntitySyncController {
       const prevMelee = this.prevEnemyMeleeSeq.get(e.id) ?? 0;
       if (e.meleeSeq !== prevMelee) {
         this.prevEnemyMeleeSeq.set(e.id, e.meleeSeq);
+        // Outside `if (boundNpc)` so snapshot ordering can't drop the swing cue.
+        this.audio.play("melee.slash");
         if (boundNpc) {
           const dx = boundNpc.x - e.x;
           const dz = boundNpc.z - e.z;
@@ -1154,6 +1210,10 @@ export class EntitySyncController {
       if (!origin) {
         const recipe = EntitySyncController.VISUAL_RECIPE[p.visual] ?? "cannon";
         if (p.visual === "ember") {
+          // Release sync: the heave plays on the frame the log actually
+          // spawns — the NPC "attacking" rising edge is only the 0.15 s
+          // windup, so syncNpcs deliberately does NOT cue here.
+          this.audio.play("npc.fireThrower");
           // Thrown log: the visual start is the THROWING HAND, not a tower
           // muzzle — the nearest fire-thrower NPC (VISUAL_RECIPE maps the
           // visual to its NPC defId), same offset blend as the tower path.
@@ -1276,6 +1336,11 @@ export class EntitySyncController {
     for (const [id, meta] of this.prevProjMeta) {
       if (!this.activeProjIds.has(id)) {
         this.particles.impact(meta.visual, meta.x, meta.z, meta.radius);
+        // Impact SFX per payload via the explicit IMPACT_SFX map: bomb
+        // explodes, frost cracks, the cannon shell booms. Bullets, thrown
+        // embers and any unknown visual are silent no-ops — never a default.
+        const impactSfx = EntitySyncController.IMPACT_SFX[meta.visual];
+        if (impactSfx) this.audio.play(impactSfx);
         this.prevProjMeta.delete(id);
         this.projOrigin.delete(id);
       }
@@ -1434,6 +1499,10 @@ export class EntitySyncController {
       const prev = this.prevRecoil.get(t.id) ?? 0;
       this.prevRecoil.set(t.id, t.recoil);
       if (anchor && t.recoil > prev + 0.25) {
+        // Shot SFX on the recoil rising edge (same trigger as the muzzle FX),
+        // via the explicit SHOT_SFX map — unknown recipes are silent no-ops.
+        const shotSfx = EntitySyncController.SHOT_SFX[recipe];
+        if (shotSfx) this.audio.play(shotSfx);
         const lift = layout?.lift ?? 0;
         let dx = Math.sin(yaw) * Math.cos(lift);
         let dy = Math.sin(lift);
@@ -1660,6 +1729,11 @@ export class EntitySyncController {
         if (def.mode === "ranged" && this.allyFleet.handWorld(n.id, this.tmpHand)) {
           this.fireFx.emberGrab(this.tmpHand.x, this.tmpHand.y, this.tmpHand.z);
         }
+        // Attack SFX: guards/raiders slash here (the enemy meleeSeq cue
+        // covers monster-vs-NPC clashes; this covers NPC swings). Fire
+        // throwers do NOT cue here — this rising edge is only the windup;
+        // their heave plays from syncProjectiles on the ember-spawn frame.
+        if (def.mode !== "ranged") this.audio.play("melee.slash");
       }
       this.prevNpcAttacking.set(n.id, n.attacking);
 

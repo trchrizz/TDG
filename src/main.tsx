@@ -12,6 +12,8 @@ import {
 import { buildingStats, npcStats, towerStats } from "./sim/world.ts";
 import { recordGoldEarned } from "./sim/stats.ts";
 import { Game } from "./render/game.ts";
+import { AudioEngine } from "./audio/audio.ts";
+import { SOUNDS, SFX_LIMITS, MUSIC_DEFAULT } from "./data/sounds.ts";
 import { TOWER_DEFS, BUILDING_DEFS, DOT_KINDS, type DotKind, type DotPayload } from "./data/types.ts";
 import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers, type LocalizedMessage, type DotStatRow } from "./ui/store.ts";
 import { initI18n, resolveInitialLanguage, defName } from "./i18n/index.ts";
@@ -60,7 +62,37 @@ async function init() {
   // usable ?seed=), not the resolved uint32 — ?seed=TDG reproduces the run.
   useUI.getState().setActiveSeed(runSeed.value);
 
-  const game = new Game(canvas);
+  // Audio engine (Docs/Audio.md): one engine for all worlds. Register every
+  // sound with its rate limits; the fallback track plays until ElementWorlds
+  // supplies per-world music. Unlock on the first gesture (mobile WebView
+  // autoplay rules); pause when the tab/app is backgrounded.
+  const audio = new AudioEngine(MUSIC_DEFAULT);
+  for (const [id, url] of Object.entries(SOUNDS)) {
+    audio.register(id, url, SFX_LIMITS[id] ?? {});
+  }
+  audio.setWorldAudio({ music: MUSIC_DEFAULT });
+  // Capture phase: unlock before any HUD handler can swallow the gesture.
+  window.addEventListener("pointerdown", () => audio.unlock(), { capture: true });
+  window.addEventListener("keydown", () => audio.unlock(), { capture: true });
+  document.addEventListener("visibilitychange", () => audio.setSuspended(document.hidden));
+  // UI click cue: #hud is pointer-events:none except its controls, so only
+  // real (enabled) buttons/sliders bubble through this delegated listener.
+  document
+    .getElementById("hud")
+    ?.addEventListener("pointerdown", (e) => {
+      const el = e.target as Element | null;
+      if (el?.closest('button:not(:disabled), input[type="range"]:not(:disabled)')) {
+        audio.play("ui.click");
+      }
+    });
+  // Game speed scales every SFX cooldown (real time): x2 mild, x3 stronger,
+  // so rapid waves stay readable instead of turning into white noise.
+  function applySpeed(s: 1 | 2 | 3) {
+    setSpeed(s);
+    audio.cooldownScale = s === 3 ? 1.3 : s === 2 ? 1.15 : 1;
+  }
+
+  const game = new Game(canvas, audio);
   await game.start(ctx.map.id, sim, ctx);
 
   let selected: any = null;
@@ -77,21 +109,9 @@ async function init() {
   // map, not the world (all worlds may share one map). onResumeGame restores
   // this instead of ctx.map.id.
   let activeWorldId = useUI.getState().selectedWorldId;
-
-  // Hook for your future audio engine (Web Audio / Howler / HTMLAudioElement).
-  // Effective gain per channel = muted ? 0 : volume.
-  function applyAudioSettings(audio: {
-    sfxVolume: number;
-    sfxMuted: boolean;
-    musicVolume: number;
-    musicMuted: boolean;
-  }) {
-    const _sfxGain = audio.sfxMuted ? 0 : audio.sfxVolume;
-    const _musicGain = audio.musicMuted ? 0 : audio.musicVolume;
-    // TODO: audio.setSettings(...) once src/audio/audio.ts exists (Docs/Audio.md).
-    void _sfxGain;
-    void _musicGain;
-  }
+  // Sell refunds flow through onGoldChange — suppress the gold cue there so
+  // selling plays ui.sell only (Docs/Audio.md).
+  let sellRefund = false;
 
   function pickDefaultTower(): string {
     const last = TOWER_DEFS[lastBuildDefId];
@@ -162,6 +182,7 @@ async function init() {
   const handlers: HUDHandlers = {
     onStartWave: () => {
       if (ctx.betweenWaves) {
+        audio.play("wave.horn");
         startWave(ctx);
         refreshSelected();
         // rev8: garrison revive on wave start — keep the building panel live.
@@ -197,9 +218,11 @@ async function init() {
           ? placeTower(sim, ctx, col, row, target.defId)
           : placeBuilding(sim, ctx, col, row, target.defId);
       if (!res.ok) {
+        audio.play("ui.deny");
         useUI.getState().setMessage(reasonMessage(res.reason));
         return;
       }
+      audio.play("ui.build");
       if (target.kind === "tower") lastBuildDefId = target.defId;
       closeAllPopovers();
       useUI.getState().setMessage({
@@ -211,7 +234,7 @@ async function init() {
       closeAllPopovers();
       useUI.getState().setMessage(null);
     },
-    onSpeed: (s) => setSpeed(s),
+    onSpeed: (s) => applySpeed(s),
     onControls: (inverted) => {
       game.camera.setControls(inverted);
     },
@@ -257,19 +280,19 @@ async function init() {
         // startSim() re-injects sim/ctx without resetting world state — the
         // sim continues from the same spot (verified in src/sim/runner.ts).
         startSim(sim, ctx, () => game.renderFrame());
-        setSpeed(useUI.getState().speed);
+        applySpeed(useUI.getState().speed);
       }
     },
-    onAudioChange: (audio) => {
-      applyAudioSettings(audio);
-    },
+    onAudioChange: (settings) => audio.setSettings(settings),
     onRestart: restart,
     onUpgrade: () => {
       if (selected) {
         const res = upgradeTower(sim, ctx, selected);
         if (!res.ok) {
+          audio.play("ui.deny");
           useUI.getState().setMessage(reasonMessage(res.reason));
         } else {
+          audio.play("ui.upgrade");
           refreshSelected();
           const t = selected.get(Tower);
           if (selectedTile) game.spawnLevelPop(selectedTile.col, selectedTile.row);
@@ -279,7 +302,10 @@ async function init() {
     },
     onSell: () => {
       if (selected) {
+        audio.play("ui.sell");
+        sellRefund = true;
         sellTower(sim, ctx, selected);
+        sellRefund = false;
         closeAllPopovers();
         useUI.getState().setMessage({ key: "toasts.towerSold" });
       }
@@ -288,8 +314,10 @@ async function init() {
       if (selectedBuilding) {
         const res = upgradeBuilding(sim, ctx, selectedBuilding);
         if (!res.ok) {
+          audio.play("ui.deny");
           useUI.getState().setMessage(reasonMessage(res.reason));
         } else {
+          audio.play("ui.upgrade");
           refreshSelectedBuilding();
           const b = selectedBuilding.get(sim.comps.Building);
           if (selectedBuildingTile) game.spawnLevelPop(selectedBuildingTile.col, selectedBuildingTile.row);
@@ -299,7 +327,10 @@ async function init() {
     },
     onSellBuilding: () => {
       if (selectedBuilding) {
+        audio.play("ui.sell");
+        sellRefund = true;
         sellBuilding(sim, ctx, selectedBuilding);
+        sellRefund = false;
         closeAllPopovers();
         useUI.getState().setMessage({ key: "toasts.buildingSold" });
       }
@@ -314,6 +345,7 @@ async function init() {
       if (!selected) return;
       const res = applyCritItem(sim, ctx, selected, itemId);
       if (!res.ok) {
+        audio.play("ui.deny");
         useUI.getState().setMessage(reasonMessage(res.reason));
         return;
       }
@@ -456,12 +488,14 @@ async function init() {
 
   // Apply the persisted audio settings (menu sliders) to the audio engine.
   const initAudio = useUI.getState();
-  applyAudioSettings({
+  audio.setSettings({
     sfxVolume: initAudio.sfxVolume,
     sfxMuted: initAudio.sfxMuted,
     musicVolume: initAudio.musicVolume,
     musicMuted: initAudio.musicMuted,
   });
+  // Boot-time cooldown sync (same mapping as onSpeed / onResumeGame).
+  applySpeed(initAudio.speed);
 
   render(
     <>
@@ -489,10 +523,12 @@ async function init() {
     // through onGoldChange; spends are negative and ignored.
     let lastGold = runCtx.gold;
     runCtx.onGoldChange = (g) => {
+      if (g > lastGold && !sellRefund) audio.play("ui.gold");
       recordGoldEarned(runCtx.stats, g - lastGold);
       lastGold = g;
     };
     runCtx.onWaveCleared = () => {
+      audio.play("wave.clear");
       const bonus = waveClearBonus(runCtx);
       runCtx.gold += bonus;
       runCtx.onGoldChange(runCtx.gold);
@@ -592,6 +628,8 @@ async function init() {
     // highlighted red (like the hover indicator) until the next tap/move.
     const hadOpen = Boolean(selected || buildTile);
     closeAllPopovers();
+    // Only when the invalid-tile toast is shown, not when closing a popover.
+    if (!hadOpen) audio.play("ui.deny");
     useUI.getState().setMessage(hadOpen ? null : { key: "errors.invalidTile" });
     game.setHover(e.clientX, e.clientY);
   };
