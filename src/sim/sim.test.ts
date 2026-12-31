@@ -1768,11 +1768,12 @@ test("phase 4: resisted slow → no Slow component, lockout + slowResistSeq cue;
   assert.ok(e.has(sim.comps.Freeze), "frostbite lands despite resisted slow");
   assert.equal(frostbiteDps(e, sim.comps), 1.2, "frostbite dps intact");
   assert.equal(e.get(sim.comps.Freeze).meter, 0, "no meter without an active slow");
-  // Snapshot forwards the cue counters (render diffs them for the spark cue).
+  // Snapshot forwards the cue counters through the keyed, sparse map
+  // (StatusNormalizationPlan.md §3.5 — readers use `?? 0`).
   const snapE = buildSnapshot(sim, ctx).enemies.find((x) => x.id === e.id);
   assert.ok(snapE, "enemy present in snapshot");
-  assert.equal(snapE!.slowResistSeq, 1);
-  assert.equal(snapE!.burnResistSeq, 0);
+  assert.equal(snapE!.resistSeq?.slow ?? 0, 1, "slow cue forwarded");
+  assert.equal(snapE!.resistSeq?.burn ?? 0, 0, "unresisted kind stays sparse");
   ctx.rng = realRng;
 });
 

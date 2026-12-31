@@ -1,5 +1,6 @@
 import type { SpriteOpts } from "./vfx.ts";
 import { wind } from "./ambient.ts";
+import type { DotKind } from "../data/types.ts";
 
 // ---------------------------------------------------------------------------
 // FireFX: all the living fire of the campfire building + its fire throwers.
@@ -9,6 +10,7 @@ import { wind } from "./ambient.ts";
 //   warmth      a slow ring every few seconds on Lv2/Lv3 showing the heal /
 //               revive aura (radius = the building's attack radius)
 //   burning     flames + smoke on burning enemies, growing with the stack count
+//               (reached through the kind-dispatched `dotFx` wrapper)
 //   moments     ember grab (windup), log trail, heal sparkles, revive burst
 //
 // Only uses FX's public emit hooks, like shotfx.ts: nothing else to register.
@@ -147,6 +149,17 @@ export class FireFX {
   }
 
   // --- burning enemies --------------------------------------------------------------
+
+  /**
+   * Kind-dispatched body FX for one active DoT (StatusNormalizationPlan.md
+   * §3.5). `"burn"` keeps the flame/smoke emitter; `"frostbite"` is a deliberate
+   * no-op today — frostbite has no body FX, its visual signal is the frost aura
+   * + ice block, both driven by the snapshot's `slow` / `frozen` fields in
+   * entitySync. Callers loop `DOT_KINDS` and never branch on a kind string.
+   */
+  dotFx(kind: DotKind, enemyId: number, x: number, y: number, z: number, stacks: number, dt: number) {
+    if (kind === "burn") this.burning(enemyId, x, y, z, stacks, dt);
+  }
 
   /** Call every frame for each burning enemy. `stacks` 1..3 raises the number and size of flames. */
   burning(enemyId: number, x: number, y: number, z: number, stacks: number, dt: number) {

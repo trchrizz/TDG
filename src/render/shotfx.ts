@@ -1,4 +1,21 @@
 import type { FX, Col } from "./vfx.ts";
+import { DOT_KINDS, type DotKind } from "../data/types.ts";
+
+// Soft-status cue keys (StatusNormalizationPlan.md §3.5): "slow" is NOT a
+// DotKind, but it shares the key list so callers loop ONE array instead of
+// hardcoding the "…resist" strings at every call site.
+export type ResistKey = "slow" | DotKind;
+export const RESIST_KEYS: readonly ResistKey[] = ["slow", ...DOT_KINDS];
+
+/**
+ * Spark palette per resisted soft-status kind. "frostbite" has no soft roll
+ * today (`DOT_RULES.frostbite.softRoll === false`), so the key is unreachable —
+ * it maps to the icy palette because a future frostbite resist would read as
+ * frost, not ash. The HARD freeze cue stays separate ("freezeresist", fed from
+ * SnapshotEnemy.freezeResistSeq, never from this map).
+ */
+export const RESIST_CUE: Record<ResistKey, "slowresist" | "burnresist" | "freezeresist"> =
+  Object.freeze({ slow: "slowresist", burn: "burnresist", frostbite: "freezeresist" });
 
 // ---------------------------------------------------------------------------
 // Muzzle flash + shot effects, one signature look per tower:
@@ -233,7 +250,9 @@ export class ShotFX {
    *  Phase 4 adds explicit resist-cue tints (`slowresist` / `burnresist` /
    *  `freezeresist`) with their own palettes — a resisted roll must never
    *  read like a landed hit. `slow` / `frostbite` keep the ice palette for
-   *  landed frost hits, `burn` the fire palette. */
+   *  landed frost hits, `burn` the fire palette. Resist cues are selected via
+   *  the exported RESIST_CUE map (StatusNormalizationPlan.md §3.5) so callers
+   *  never hardcode the "…resist" strings. */
   hit(x: number, y: number, z: number, frac: number, status: "slow" | "burn" | "frostbite" | "slowresist" | "burnresist" | "freezeresist" | null) {
     const fx = this.fx;
     const n = Math.max(3, Math.min(9, Math.round(3 + frac * 40)));

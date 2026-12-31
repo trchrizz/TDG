@@ -6,6 +6,7 @@
 import type { Sim } from "./sim.ts";
 import type { GameContext } from "./context.ts";
 import { npcStats, buildingStats } from "./world.ts";
+import { DOT_KINDS, type DotKind } from "../data/types.ts";
 import type {
   SimSnapshot,
   SnapshotEnemy,
@@ -18,8 +19,8 @@ import type {
 /**
  * Flatten the world into plain value snapshots. Mirrors exactly what the
  * render loops used to read inline: dead enemies excluded, tower targets
- * resolved to positions (living targets only), status narrowed to the two
- * fields the visuals use.
+ * resolved to positions (living targets only), DoT state narrowed to the
+ * per-kind `dots` record the visuals use (§3.5).
  */
 export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
   const { world } = sim;
@@ -47,35 +48,55 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
     // Cached once per enemy (rev10): the loop used to call e.get(Enemy) six
     // times (defId + the five attribution fields below).
     const en = e.get(Enemy);
-    // Phase 4 (StatusNormalizationPlan.md §3.4): DoT state lives in the
-    // unified `Dots` component (parallel arrays). Scan it for the two kinds the
-    // snapshot still exposes as legacy fields — the EMITTED SnapshotEnemy shape
-    // stays byte-identical, so entitySync.ts keeps working untouched until
-    // Phase 5 generalises it to `dots` / `resistSeq`.
-    const dots = e.has(Dots) ? e.get(Dots) : null;
-    let hasBurn = false;
-    let burnDps = 0;
-    let burnStacks = 1;
-    let fbActive = false;
-    let fbDps = 0;
-    if (dots) {
-      for (let i = 0; i < dots.kinds.length; i++) {
-        if (dots.remaining[i] <= 0) continue;
-        if (dots.kinds[i] === "burn") {
-          hasBurn = true;
-          burnDps = dots.dps[i];
-          // Burn-Stacks = Anzahl unterschiedlicher Quellen (Plan v2 2c).
-          burnStacks = Math.max(1, dots.sources[i].filter((s: number) => s !== 0).length);
-        } else if (dots.kinds[i] === "frostbite") {
-          fbActive = true;
-          fbDps = dots.dps[i];
-        }
+    // Phase 5 (StatusNormalizationPlan.md §3.5): ONE `dots` record built from
+    // the parallel `Dots` arrays. Stack counting is a plain loop (no `.filter`
+    // allocation) and the record is only created when an entry survives.
+    // ComponentDef payloads are untyped (ecs.ts) — narrow like systems/dots.ts.
+    const dotComp = e.has(Dots)
+      ? (e.get(Dots) as {
+          kinds: DotKind[];
+          dps: number[];
+          remaining: number[];
+          sources: number[][];
+        })
+      : null;
+    let dots: SnapshotEnemy["dots"];
+    if (dotComp) {
+      for (let i = 0; i < dotComp.kinds.length; i++) {
+        if (dotComp.remaining[i] <= 0) continue; // expired entry → not emitted
+        let stacks = 0;
+        const src: number[] = dotComp.sources[i];
+        for (let s = 0; s < src.length; s++) if (src[s] !== 0) stacks++;
+        if (!dots) dots = {};
+        dots[dotComp.kinds[i]] = {
+          damagePerSecond: dotComp.dps[i],
+          stacks: Math.max(1, stacks),
+        };
       }
     }
     const slow = e.has(Slow) ? e.get(Slow) : null;
     const fz = e.has(Freeze) ? e.get(Freeze) : null;
     // Phase 4: soft-status resist cues (0 until the first resisted roll).
     const sr = e.has(StatusResist) ? e.get(StatusResist) : null;
+    // Sparse keyed cue map (§3.5): "slow" comes from the scalar, the DoT kinds
+    // from `dotResistSeq`. Only seqs > 0 are emitted — readers use `?? 0`.
+    let resistSeq: SnapshotEnemy["resistSeq"];
+    if (sr) {
+      if (sr.slowResistSeq > 0) {
+        if (!resistSeq) resistSeq = {};
+        resistSeq.slow = sr.slowResistSeq;
+      }
+      const dotSeq = sr.dotResistSeq;
+      if (dotSeq) {
+        for (const kind of DOT_KINDS) {
+          const seq = dotSeq[kind];
+          if (seq && seq > 0) {
+            if (!resistSeq) resistSeq = {};
+            resistSeq[kind] = seq;
+          }
+        }
+      }
+    }
     enemies.push({
       id: e.id,
       defId: en.defId,
@@ -83,30 +104,17 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
       z: pos.z ?? pos.y,
       hp: health.current,
       hpMax: health.max,
-      status: hasBurn
-        ? {
-            kind: "burn" as const,
-            damagePerSecond: burnDps,
-            stacks: burnStacks,
-          }
-        : null,
+      dots,
       // Slow seit dem Status-Split ein eigenes Slot (FrostPlan v2 Step 2).
       slow: slow ? { factor: slow.factor, remaining: slow.remaining } : null,
       // FrostPlan v2 (Step 7): Freeze-Sicht für den Render-Layer.
       frozen: fz != null && fz.frozenFor > 0,
       freezeMeter: fz ? fz.meter : 0,
-      // RAW frostbite dps; > 0 = Frostbite aktiv. Read from `Dots` (Phase 4):
-      // the DoT lifetime left `Freeze`, so this now reports 0 the moment the
-      // frostbite entry expires — even while a lingering Freeze (frozenFor > 0)
-      // keeps the component alive.
-      frostbiteDamagePerSecond: fbActive ? fbDps : 0,
+      // Hard-Freeze-roll cue — stays a dedicated field (§3.5): it is diffed
+      // against Freeze.resistSeq, NOT the soft-status cue map.
       freezeResistSeq: fz ? fz.resistSeq : 0,
-      // Phase 4 (FrostPlan): resisted fresh slow/burn rolls — the render
-      // diffs these for the slate-blue / warm-ash spark cues.
-      slowResistSeq: sr ? sr.slowResistSeq : 0,
-      // Keyed by DotKind since Phase 4 — surfaced under the legacy field name
-      // until Phase 5 replaces it with `resistSeq: Partial<Record<…, number>>`.
-      burnResistSeq: sr ? sr.dotResistSeq?.burn ?? 0 : 0,
+      // Soft-status resist cues (keyed, sparse — §3.5).
+      resistSeq,
         hitSeq: en.hitSeq,
         hitElement: en.hitElement,
         hitCrit: en.hitCrit,

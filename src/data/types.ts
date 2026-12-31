@@ -1000,8 +1000,9 @@ export const FROST_RULES = Object.freeze({
 });
 
 // Burn rules (Plan v2 2c) — single source of truth for burn stacking,
-// mirroring FROST_RULES. Consumed by sim/systems/attack.ts (applyBurnStatus);
-// render only reads the resulting snapshot fields (SnapshotEnemy.status).
+// mirroring FROST_RULES. Consumed by sim/systems/attack.ts (applyStackedDot,
+// wrapped by applyBurnStatus); render only reads the resulting snapshot entry
+// (SnapshotEnemy.dots.burn — StatusNormalizationPlan.md §3.5).
 // Burn DoT ticks scale with the ELEMENT_MATRIX ("fire" vs the target's
 // element) like every other damage source — see the note above FROST_RULES.
 export const BURN_RULES = Object.freeze({
@@ -1041,13 +1042,13 @@ export const DOT_KINDS: readonly DotKind[] = Object.freeze(["burn", "frostbite"]
 // seconds — above Lv3 Frost's 0.68 s cd, below Campfire's 1.6 s cd, so stacked
 // towers can't collapse into per-hit re-roll flicker. Refreshes of an ACTIVE
 // status never roll (fresh-apply-only). Consumed by sim/systems/attack.ts
-// (applySlowStatus / applyBurnStatus); the render only reads the resulting
-// snapshot seq fields (slowResistSeq / burnResistSeq).
+// (applySlowStatus / igniteAllowed); the render only reads the resulting
+// snapshot cue map (SnapshotEnemy.resistSeq, keyed by "slow" | DotKind).
 export const SOFT_STATUS_RULES = Object.freeze({
   // Damped scale: soft statuses roll against immuneChance × 0.5.
   immuneDamping: 0.5,
   // Resist lockout after a FAILED fresh-apply roll (s), per status kind
-  // (burn: per source — see StatusResist.burnLockouts).
+  // (burn: per source — see StatusResist.dotLockouts.burn).
   resistLockout: 1.0,
 });
 
@@ -1058,16 +1059,14 @@ export interface SnapshotEnemy {
   z: number;
   hp: number;
   hpMax: number;
-  // Burn-only slot since the FrostPlan v2 split (Step 2) — slow lives in the
-  // dedicated `slow` field below. `factor` was a leftover of the old shared
-  // slot (burn always wrote 0; no consumer ever read it) and is gone (rev10).
-  // stacks: Anzahl unterschiedlicher Brand-Quellen (Plan v2 2c, capped at
-  // BURN_RULES.maxStacks).
-  status: {
-    kind: "burn";
-    damagePerSecond: number;
-    stacks: number;
-  } | null;
+  // Unified DoT view (StatusNormalizationPlan.md §3.5): ONE record per ACTIVE
+  // DotKind, built from the parallel `Dots` arrays. Only entries with
+  // `remaining > 0` are present; the record is omitted entirely when the
+  // enemy carries no dots. `stacks` = distinct source entity ids for kinds
+  // that stack per source (burn, Plan v2 2c, capped at BURN_RULES.maxStacks;
+  // always 1 for maxStacks-1 kinds like frostbite). New DotKinds need zero
+  // render changes — readers loop DOT_KINDS.
+  dots?: Partial<Record<DotKind, { damagePerSecond: number; stacks: number }>>;
   // Slow-Aura (FrostPlan v2 Step 2): eigenes Feld seit dem Status-Split —
   // `status` ist burn-only, slow + burn koexistieren jetzt.
   slow: { factor: number; remaining: number } | null;
@@ -1076,18 +1075,18 @@ export interface SnapshotEnemy {
   frozen: boolean;
   // Freeze-Meter 0..1 (Tint-Intensität / optionale Pip-UI).
   freezeMeter: number;
-  // RAW frostbite dps; > 0 = Frostbite aktiv. Nur Aura/Bundling-On/Off-
-  // Signal — Popup-Beträge kommen aus der HP-Delta, sind also resistent-
-  // sicher (Resistenz-Cap 0.85).
-  frostbiteDamagePerSecond: number;
+  // Hard-Freeze-roll cue (NOT a DoT cue — it lives on Freeze.resistSeq, not
+  // StatusResist) → deliberately kept OUTSIDE the keyed map below (§3.5).
   // Wird bei GESCHEITERTEM Freeze-Roll hochgezählt (Render-Cue: ICE-Spark).
   freezeResistSeq: number;
-  // FrostPlan v2 Phase 4 (soft-status resist cues): bumped on a RESISTED
-  // fresh slow/burn roll — the render diffs them for the distinct slate-blue
-  // (slow) / warm-ash (burn) spark cues. 0 while the enemy carries no
-  // StatusResist component yet.
-  slowResistSeq: number;
-  burnResistSeq: number;
+  // Soft-status resist cues (FrostPlan v2 Phase 4, keyed since
+  // StatusNormalizationPlan.md §3.5): bumped on a RESISTED fresh slow/burn
+  // roll — the render diffs them for the distinct slate-blue (slow) /
+  // warm-ash (burn) spark cues. "slow" is NOT a DotKind but shares the map so
+  // readers loop ONE key list. SPARSE: a key is only present once its seq is
+  // > 0 (no StatusResist component yet, or a kind never resisted → absent),
+  // so every reader uses `?? 0`.
+  resistSeq?: Partial<Record<"slow" | DotKind, number>>;
   // Direct-hit attribution (see HitElement above): bumped per direct hit.
   hitSeq: number;
   hitElement: number;

@@ -11,7 +11,7 @@ import { InstancedManager, sphereGeometry, bulletGeometry, bombGeometry, frostBo
 import { buildTowerLayer, buildTierMesh, TOWER_GLOW_ANCHORS, TOWER_LAYOUT } from "./meshes.ts";
 import { EnemyFleet } from "./enemies.ts";
 import { AllyFleet } from "./npcs.ts";
-import { ShotFX } from "./shotfx.ts";
+import { ShotFX, RESIST_CUE, RESIST_KEYS, type ResistKey } from "./shotfx.ts";
 import { FireFX } from "./firefx.ts";
 import { SlashFX } from "./slashfx.ts";
 import { makeCrystalMaterial, makeNoiseTexture } from "./procedural.ts";
@@ -27,6 +27,8 @@ import {
   BUILDING_DEFS,
   NPC_DEFS,
   HitElement,
+  DOT_KINDS,
+  type DotKind,
   type EnemyDef,
   type SnapshotBuilding,
   type SnapshotEnemy,
@@ -34,6 +36,17 @@ import {
   type SimSnapshot,
 } from "../data/types.ts";
 import type { SimSnapshot as VictorySnap } from "../data/types.ts";
+
+// DoT popup colour per kind (StatusNormalizationPlan.md §3.5) — the keyed
+// replacement for the hardcoded FIRE/FROST pair. The ?? fallback keeps a future
+// DotKind from popping as `undefined`.
+const DOT_POPUP_TYPE: Record<DotKind, number> = {
+  burn: DamageType.FIRE,
+  frostbite: DamageType.FROST,
+};
+const dotPopupType = (kind: DotKind): number => DOT_POPUP_TYPE[kind] ?? DamageType.NORMAL;
+// Stand-in "nothing ticks right now" set for flushDotMap (zero allocation).
+const NO_DOT_ACTIVE = new Set<number>();
 
 export class EntitySyncController {
   private fleet!: EnemyFleet;
@@ -179,25 +192,27 @@ export class EntitySyncController {
   // arrive every sim step, so they accumulate per enemy and flush as one
   // orange number every 0.3 s. Direct hits spawn immediately.
   private popups!: DamagePopupSystem;
-  private dotAcc = new Map<number, { amount: number; since: number }>();
-  // Enemies burning RIGHT NOW (rebuilt every frame in syncEnemies): lets
-  // flushDotPopups keep a sub-1 residue while the burn is still ticking
-  // instead of dropping it — Lv1 burn (2 dps) only accrues 0.6 per 0.3 s
-  // window and would otherwise never reach a whole number.
-  private burningNow = new Set<number>();
-  // Mirrored frost accumulator (FrostPlan v2 Step 8): frostbite ticks bundle
-  // separately from burn ticks so fire/frost popups never mix colors.
-  private frostDotAcc = new Map<number, { amount: number; since: number }>();
-  private frostbiteNow = new Set<number>();
+  // DoT tick bundling (Docs/damage-popups.md), KEYED BY DOTKIND since
+  // StatusNormalizationPlan.md §3.5: ticks arrive every sim step, so they
+  // accumulate per enemy AND per kind and flush as one colored number every
+  // 0.3 s. Direct hits spawn immediately. Inner containers are created lazily
+  // per kind and then persist, so the per-frame path allocates nothing.
+  private dotAcc = new Map<DotKind, Map<number, { amount: number; since: number }>>();
+  // Enemies with THAT DoT ticking right now (rebuilt every frame in
+  // syncEnemies): lets flushDotPopups keep a sub-1 residue while the DoT is
+  // still active instead of dropping it — Lv1 burn (2 dps) only accrues 0.6
+  // per 0.3 s window and would otherwise never reach a whole number.
+  private dotActiveNow = new Map<DotKind, Set<number>>();
   // FROZEN enemies this frame — drives the ice-block instanced overlay.
   private frozenNow = new Set<number>();
-  // Failed-freeze-roll cue: diffed per enemy like meleeSeq (resistSeq bump).
+  // Failed-hard-freeze-roll cue: diffed per enemy like meleeSeq. Kept SEPARATE
+  // from the soft-status map (§3.5) — it is diffed against Freeze.resistSeq /
+  // SnapshotEnemy.freezeResistSeq, never against StatusResist.
   private prevEnemyFreezeResistSeq = new Map<number, number>();
-  // Soft-status resist cues (FrostPlan v2 Phase 4): resisted fresh slow/burn
-  // rolls bump StatusResist.slowResistSeq / burnResistSeq — diffed like the
-  // freeze cue for the distinct slate-blue / warm-ash spark cues.
-  private prevEnemySlowResistSeq = new Map<number, number>();
-  private prevEnemyBurnResistSeq = new Map<number, number>();
+  // Soft-status resist cues (FrostPlan v2 Phase 4, keyed since §3.5): a
+  // resisted fresh slow/DoT roll bumps SnapshotEnemy.resistSeq[key] — diffed
+  // per key for the distinct slate-blue / warm-ash spark cues.
+  private prevEnemyResistSeq = new Map<number, Map<ResistKey, number>>();
   private prevProjMeta = new Map<number, { x: number; z: number; visual: string; radius: number }>();
   private enemyFlash = new Map<number, number>();
   // NPC bookkeeping: attacking rising-edge (one lunge per swing), hp-drop
@@ -518,16 +533,15 @@ export class EntitySyncController {
   private enemyColor(e: SnapshotEnemy, _def?: EnemyDef): THREE.Color {
     const color = new THREE.Color(1, 1, 1);
     // Slow tint reads the dedicated `slow` snapshot field (FrostPlan v2
-    // Step 2 split — `status` is burn-only).
+    // Step 2 split).
     if (e.slow) {
       color.lerp(new THREE.Color(0.45, 0.85, 1.0), Math.min(1, e.slow.factor * 0.8));
     }
-    if (e.status) {
-      const s = e.status;
-      if (s.kind === "burn") {
-        const pulse = 0.5 + 0.5 * Math.sin(this.simTime * 12 + e.id);
-        color.lerp(new THREE.Color(1.0, 0.45, 0.15), 0.55 * pulse);
-      }
+    // Burning pulse reads the unified `dots` record (§3.5). Only the fire kind
+    // tints the body — frostbite's visual signal is the freeze tint below.
+    if (e.dots?.burn) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.simTime * 12 + e.id);
+      color.lerp(new THREE.Color(1.0, 0.45, 0.15), 0.55 * pulse);
     }
     // Freeze-meter tint (FrostPlan v2 Step 8): enemies build toward a
     // freeze visibly — pale blue-white grows with the meter, full when
@@ -623,13 +637,10 @@ export class EntitySyncController {
     // Damage popups: drop pending DoT residue and clear all live slots —
     // old numbers would otherwise hover ~0.8 s over the empty map.
     this.dotAcc.clear();
-    this.burningNow.clear();
-    this.frostDotAcc.clear();
-    this.frostbiteNow.clear();
+    this.dotActiveNow.clear();
     this.frozenNow.clear();
     this.prevEnemyFreezeResistSeq.clear();
-    this.prevEnemySlowResistSeq.clear();
-    this.prevEnemyBurnResistSeq.clear();
+    this.prevEnemyResistSeq.clear();
     this.popups.reset();
     // Campfire fire + heal accumulators: world reset drops every emitter.
     this.npcHealAcc.clear();
@@ -733,8 +744,9 @@ export class EntitySyncController {
 
     this.fleet.update(dt);
     this.activeEnemyIds.clear();
-    this.burningNow.clear();
-    this.frostbiteNow.clear();
+    // Rebuild the per-kind "ticking now" membership. The inner sets persist
+    // across frames, so clearing them by iteration allocates nothing.
+    for (const set of this.dotActiveNow.values()) set.clear();
     this.frozenNow.clear();
     // This frame's NPC positions: syncEnemies runs BEFORE syncNpcs, and the
     // melee facing/lunge needs the bound NPC's current spot.
@@ -776,8 +788,8 @@ export class EntitySyncController {
           );
           // Hit sparks at the enemy mid-body: only on direct hits (hitSeq
           // change), never on bundled DoT ticks, and budget-capped per frame.
-          // Element-aware tint: since the Status split `status` is burn-only,
-          // frost direct hits carry HitElement.ICE instead.
+          // Element-aware tint: a direct hit landing on a burning enemy keeps
+          // the fire palette; frost direct hits carry HitElement.ICE instead.
           if (this.hitBudget < 10) {
             this.hitBudget++;
             this.shotFx.hit(
@@ -785,24 +797,42 @@ export class EntitySyncController {
               this.fleet.hpBarY(e.defId) * 0.55,
               e.z,
               drop / Math.max(1, e.hpMax),
-              e.status?.kind ??
-                (e.hitElement === HitElement.ICE ? "frostbite" : null)
+              e.dots?.burn ? "burn" : e.hitElement === HitElement.ICE ? "frostbite" : null
             );
           }
         } else {
-          // DoT ticks (hitSeq untouched): bundle per element. An enemy with
-          // BOTH burn and frostbite splits the drop by raw dps ratio, so
-          // fire and frost keep their own colored popups (review fix #8).
-          const burnDps = e.status?.kind === "burn" ? e.status.damagePerSecond : 0;
-          const frostDps = e.frostbiteDamagePerSecond;
-          if (burnDps > 0 && frostDps > 0) {
-            const burnShare = burnDps / (burnDps + frostDps);
-            this.addDotAmount(this.dotAcc, e.id, drop * burnShare);
-            this.addDotAmount(this.frostDotAcc, e.id, drop - drop * burnShare);
-          } else if (frostDps > 0) {
-            this.addDotAmount(this.frostDotAcc, e.id, drop);
-          } else if (burnDps > 0) {
-            this.addDotAmount(this.dotAcc, e.id, drop);
+          // DoT ticks (hitSeq untouched): bundle per kind. An enemy with
+          // several active dots splits the drop by each kind's RAW dps ratio,
+          // so fire and frost keep their own colored popups (review fix #8).
+          // EXACT REMAINDER on the last positive entry (`drop - assigned`) —
+          // identical arithmetic to the old 2-kind split and drift-free for N.
+          const dots = e.dots;
+          if (dots) {
+            let total = 0;
+            let positives = 0;
+            for (const kind of DOT_KINDS) {
+              const d = dots[kind];
+              if (d && d.damagePerSecond > 0) {
+                total += d.damagePerSecond;
+                positives++;
+              }
+            }
+            if (total > 0) {
+              let assigned = 0;
+              let seen = 0;
+              for (const kind of DOT_KINDS) {
+                const d = dots[kind];
+                if (!d || d.damagePerSecond <= 0) continue;
+                seen++;
+                if (seen === positives) {
+                  this.addDotAmount(this.dotAccFor(kind), e.id, drop - assigned);
+                } else {
+                  const share = drop * (d.damagePerSecond / total);
+                  assigned += share;
+                  this.addDotAmount(this.dotAccFor(kind), e.id, share);
+                }
+              }
+            }
           }
         }
       }
@@ -831,23 +861,21 @@ export class EntitySyncController {
         }
       }
 
-      // Soft-status resist cues (FrostPlan v2 Phase 4): a resisted fresh
-      // slow/burn roll bumps its seq — diff for the muted slate-blue (slow)
-      // / smoky warm-ash (burn) spark cues. Budget-capped like every hit cue.
-      const prevSlowResist = this.prevEnemySlowResistSeq.get(e.id) ?? 0;
-      if (e.slowResistSeq !== prevSlowResist) {
-        this.prevEnemySlowResistSeq.set(e.id, e.slowResistSeq);
+      // Soft-status resist cues (FrostPlan v2 Phase 4, keyed since
+      // StatusNormalizationPlan.md §3.5): a resisted fresh slow/DoT roll bumps
+      // its seq — diff every key for the muted slate-blue (slow) / smoky
+      // warm-ash (burn) spark cues. The map is SPARSE (a key appears only once
+      // its seq > 0), so `?? 0` on both sides keeps the diff exact. Budget-
+      // capped like every hit cue.
+      const prevCues = this.prevEnemyResistSeq.get(e.id);
+      for (const key of RESIST_KEYS) {
+        const seq = e.resistSeq?.[key] ?? 0;
+        if (seq === (prevCues?.get(key) ?? 0)) continue;
+        if (prevCues) prevCues.set(key, seq);
+        else this.prevEnemyResistSeq.set(e.id, new Map([[key, seq]]));
         if (this.hitBudget < 10) {
           this.hitBudget++;
-          this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, "slowresist");
-        }
-      }
-      const prevBurnResist = this.prevEnemyBurnResistSeq.get(e.id) ?? 0;
-      if (e.burnResistSeq !== prevBurnResist) {
-        this.prevEnemyBurnResistSeq.set(e.id, e.burnResistSeq);
-        if (this.hitBudget < 10) {
-          this.hitBudget++;
-          this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, "burnresist");
+          this.shotFx.hit(e.x, this.fleet.hpBarY(e.defId) * 0.55, e.z, 0.15, RESIST_CUE[key]);
         }
       }
 
@@ -915,14 +943,19 @@ export class EntitySyncController {
       this.tmpMat4.compose(this.tmpVec, camQ, this.tmpScale);
       this.hpFg.place(e.id, this.tmpVec, this.tmpMat4, this.hpColor(ratio));
 
-      // DoT membership is rebuilt every frame, independent of the aura
-      // visuals below — burn + slow + frostbite can all be active at once
-      // (FrostPlan v2 Status split), and flushDotPopups needs the sets to
-      // decide whether to keep a sub-1 residue.
-      const burnActive = e.status?.kind === "burn" && e.status.damagePerSecond > 0;
-      const frostActive = e.frostbiteDamagePerSecond > 0;
-      if (burnActive) this.burningNow.add(e.id);
-      if (frostActive) this.frostbiteNow.add(e.id);
+      // DoT membership + body FX, rebuilt every frame from the keyed record
+      // (§3.5). burn + slow + frostbite can all be active at once, and
+      // flushDotPopups needs the per-kind sets to decide whether to keep a
+      // sub-1 residue. fireFx.dotFx is a deliberate no-op for kinds without
+      // body FX, so a future DotKind needs ZERO changes here.
+      if (e.dots) {
+        for (const kind of DOT_KINDS) {
+          const d = e.dots[kind];
+          if (!d || d.damagePerSecond <= 0) continue;
+          this.dotActiveFor(kind).add(e.id);
+          this.fireFx.dotFx(kind, e.id, e.x, this.fleet.hpBarY(e.defId) * 0.5, e.z, d.stacks, dt);
+        }
+      }
 
       // Frosted shimmer around slowed enemies (dedicated `slow` field since
       // the Status split); emit intensity scales with the freeze meter so
@@ -930,19 +963,6 @@ export class EntitySyncController {
       if (e.slow) {
         this.particles.frostAura(e.x, e.z, dt, 0.35 + 0.65 * Math.min(1, e.freezeMeter));
       }
-      if (burnActive) {
-        // Burning enemies: flames + smoke on the body, growing with the
-        // number of distinct burn sources (stacks, Plan v2 2c).
-        this.fireFx.burning(
-          e.id,
-          e.x,
-          this.fleet.hpBarY(e.defId) * 0.5,
-          e.z,
-          e.status?.stacks ?? 1,
-          dt
-        );
-      }
-
       // FROZEN: glazed-crystal ice block over the body. The walk cycle
       // stops automatically (positions stop changing); the block scales
       // with the enemy's hpBarY so big enemies get big blocks.
@@ -959,45 +979,31 @@ export class EntitySyncController {
     for (const [id, meta] of this.prevEnemyMeta) {
       if (!this.activeEnemyIds.has(id)) {
         this.particles.enemyDeath(meta.x, meta.z, meta.r, meta.g, meta.b);
-        // Pending DoT residue: show the killing burn number instead of
-        // swallowing the last 0.3 s of tick damage.
-        const pendingDot = this.dotAcc.get(id);
-        if (pendingDot) {
-          const finalBurn = Math.round(pendingDot.amount);
-          if (finalBurn >= 1) {
+        // Pending DoT residue PER KIND (FrostPlan v2 Step 8 + §3.5): show the
+        // killing number in its own color instead of swallowing the last 0.3 s
+        // of tick damage.
+        for (const kind of DOT_KINDS) {
+          const acc = this.dotAcc.get(kind);
+          const pending = acc?.get(id);
+          if (!pending) continue;
+          const final = Math.round(pending.amount);
+          if (final >= 1) {
             this.popups.spawn(
               meta.x,
               this.fleet.hpBarY(meta.defId) + 0.35,
               meta.z,
-              finalBurn,
-              DamageType.FIRE
+              final,
+              dotPopupType(kind)
             );
           }
-          this.dotAcc.delete(id);
-        }
-        // Mirrored frost residue (FrostPlan v2 Step 8): show the killing
-        // frostbite number in its own color instead of swallowing it.
-        const pendingFrost = this.frostDotAcc.get(id);
-        if (pendingFrost) {
-          const finalFrost = Math.round(pendingFrost.amount);
-          if (finalFrost >= 1) {
-            this.popups.spawn(
-              meta.x,
-              this.fleet.hpBarY(meta.defId) + 0.35,
-              meta.z,
-              finalFrost,
-              DamageType.FROST
-            );
-          }
-          this.frostDotAcc.delete(id);
+          acc!.delete(id);
         }
         this.prevEnemyMeta.delete(id);
         this.prevEnemyHealth.delete(id);
         this.prevEnemyHitSeq.delete(id);
         this.prevEnemyMeleeSeq.delete(id);
         this.prevEnemyFreezeResistSeq.delete(id);
-        this.prevEnemySlowResistSeq.delete(id);
-        this.prevEnemyBurnResistSeq.delete(id);
+        this.prevEnemyResistSeq.delete(id);
         this.enemyLunge.delete(id);
         this.enemyFlash.delete(id);
       }
@@ -1052,16 +1058,36 @@ export class EntitySyncController {
     }
   }
 
-  // Flush bundled DoT popups — burn AND frost accumulators (details on
-  // flushDotMap below).
-  private flushDotPopups() {
-    this.flushDotMap(this.dotAcc, this.burningNow, DamageType.FIRE);
-    // FrostPlan v2 Step 8: mirrored frost accumulator — fire and frost
-    // ticks never mix colors (review fix #8).
-    this.flushDotMap(this.frostDotAcc, this.frostbiteNow, DamageType.FROST);
+  // Per-kind inner containers — created lazily, then persistent (one Map/Set
+  // per DotKind for the whole session, so nothing allocates per frame).
+  private dotAccFor(kind: DotKind) {
+    let m = this.dotAcc.get(kind);
+    if (!m) {
+      m = new Map();
+      this.dotAcc.set(kind, m);
+    }
+    return m;
+  }
+  private dotActiveFor(kind: DotKind) {
+    let s = this.dotActiveNow.get(kind);
+    if (!s) {
+      s = new Set();
+      this.dotActiveNow.set(kind, s);
+    }
+    return s;
   }
 
-  // Shared flush for both DoT accumulators: whole numbers only (a 0.4
+  // Flush bundled DoT popups for EVERY active kind (details on flushDotMap
+  // below). FrostPlan v2 Step 8 + §3.5: fire and frost ticks never mix colors.
+  private flushDotPopups() {
+    for (const kind of DOT_KINDS) {
+      const acc = this.dotAcc.get(kind);
+      if (!acc) continue;
+      this.flushDotMap(acc, this.dotActiveNow.get(kind) ?? NO_DOT_ACTIVE, dotPopupType(kind));
+    }
+  }
+
+  // Shared flush for every per-kind DoT accumulator: whole numbers only (a 0.4
   // residue would pop as "0"), remainder stays for the next window. A sub-1
   // residue is kept WHILE the DoT is still active (`activeNow`) — low-dps
   // ticks like frostbite (1.2 dps = 0.36 per 0.3 s window) would otherwise
@@ -1099,7 +1125,7 @@ export class EntitySyncController {
     }
   }
 
-  // Shared DoT accumulator add (burn OR frost map).
+  // Shared DoT accumulator add (one per-kind map).
   private addDotAmount(
     acc: Map<number, { amount: number; since: number }>,
     id: number,
