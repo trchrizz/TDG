@@ -653,7 +653,28 @@ index.html
 Verify runner.ts: Before trusting stopSim() / startSim() for mid-wave pause, pause mid-wave while an enemy is halfway down the path, resume, and verify enemies continue from the same spot without teleporting or speeding up. If startSim() resets internal state in runner.ts, replace stopSim()/startSim() in onOpenMenu/onResumeGame with a setPaused(boolean) guard inside runner.ts.
 
 
+1. Loading a seed wipes your run
+"Load" still calls startRunWithWorld() while you're paused. Disable that button when canResume is true, and add the same guard in onApplySeed in case the seed field submits on Enter. New Run already uses the typed seed, so you lose nothing.
 
+2. Resume breaks once you add worlds
+onResumeGame sets selectedWorldId: ctx.map.id. In the biome plan all 9 worlds share plain-01, so that returns the map, not your world. Store the world instead:
+
+ts
+let activeWorldId = useUI.getState().selectedWorldId;
+// in startRunWithWorld(worldId):
+activeWorldId = worldId;
+// in onResumeGame:
+useUI.setState({ selectedWorldId: activeWorldId, seedDraft: runSeed.value });
+
+3. New Run has no confirmation
+One accidental tap deletes the run. Change the label to "Tap again to restart" and only restart on the second tap.
+
+Test these two things
+
+Resume mid-wave: enemies should continue from the same spot, with no jump. If not, add setPaused() in runner.ts.
+New Run while paused: the game must actually run again. stopSim() stopped the loop, so startRunWithWorld() has to call startSim().
+
+Audio section: you can build it now. Later, the applyAudioSettings stub just becomes audio.setSettings(audio) from AudioPlan.md (rename the parameter so it doesn't shadow the engine).
 
 
 
