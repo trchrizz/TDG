@@ -154,6 +154,7 @@ export function HUD() {
   const upgradeHover = useStore((s) => s.handlers.onUpgradeHover);
   const restart = useStore((s) => s.restart);
   const openMenu = useStore((s) => s.openMenu);
+  const resumeGame = useStore((s) => s.resumeGame);
   // rev9: crit booster item inventory + spend action (tower float panel).
   const critItems = useStore((s) => s.critItems);
   const useCritItem = useStore((s) => s.useCritItem);
@@ -161,6 +162,7 @@ export function HUD() {
   // Main menu state.
   const menu = useStore((s) => ({
     menuOpen: s.menuOpen,
+    canResume: s.canResume,
     selectedWorldId: s.selectedWorldId,
     activeSeed: s.activeSeed,
     seedDraft: s.seedDraft,
@@ -169,6 +171,10 @@ export function HUD() {
     popupScale: s.popupScale,
     popupPerspective: s.popupPerspective,
     language: s.language,
+    sfxVolume: s.sfxVolume,
+    sfxMuted: s.sfxMuted,
+    musicVolume: s.musicVolume,
+    musicMuted: s.musicMuted,
   }));
   const selectWorld = useStore((s) => s.selectWorld);
   const setControls = useStore((s) => s.setControls);
@@ -179,6 +185,10 @@ export function HUD() {
   const startGame = useStore((s) => s.startGame);
   const setSeedDraft = useStore((s) => s.setSeedDraft);
   const applySeed = useStore((s) => s.handlers.onApplySeed);
+  const setSfxVolume = useStore((s) => s.setSfxVolume);
+  const setSfxMuted = useStore((s) => s.setSfxMuted);
+  const setMusicVolume = useStore((s) => s.setMusicVolume);
+  const setMusicMuted = useStore((s) => s.setMusicMuted);
   const worldList = Object.values(MAPS);
 
   // Seed copy-to-clipboard states: HUD row, menu box, death and victory screens.
@@ -186,6 +196,38 @@ export function HUD() {
   const hudSeedCopy = useCopyState();
   const overSeedCopy = useCopyState();
   const victorySeedCopy = useCopyState();
+
+  // Refinement 3 (Docs/Audio.md): New Run needs a second tap — one accidental
+  // tap must not delete the live run. The arm state auto-disarms after 3 s and
+  // whenever the pause menu closes or the run ends.
+  const [newRunArmed, setNewRunArmed] = useState(false);
+  const newRunTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (newRunTimer.current) clearTimeout(newRunTimer.current);
+    },
+    []
+  );
+  useEffect(() => {
+    if (!menu.menuOpen || !menu.canResume) {
+      setNewRunArmed(false);
+      if (newRunTimer.current) {
+        clearTimeout(newRunTimer.current);
+        newRunTimer.current = null;
+      }
+    }
+  }, [menu.menuOpen, menu.canResume]);
+  const handleNewRun = () => {
+    if (!newRunArmed) {
+      setNewRunArmed(true);
+      if (newRunTimer.current) clearTimeout(newRunTimer.current);
+      newRunTimer.current = setTimeout(() => setNewRunArmed(false), 3000);
+      return;
+    }
+    if (newRunTimer.current) clearTimeout(newRunTimer.current);
+    setNewRunArmed(false);
+    startGame();
+  };
 
   const selected = ui.selected;
   const selectedBuilding = ui.selectedBuilding;
@@ -206,11 +248,31 @@ export function HUD() {
     : null;
   const canAffordPreview = previewDef ? stats.gold >= previewDef.cost : false;
 
-  // PC keyboard shortcuts: 1-4 pick tower in build menu, Enter confirms, Space starts wave, Esc closes.
+  // PC keyboard shortcuts: Esc peels one layer at a time, 1-4 pick tower in
+  // build menu, Enter confirms, Space starts wave.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const s = useUI.getState();
+
+      // Esc peels one layer at a time:
+      // Privacy Policy → paused Main Menu → float popover → open Menu.
+      if (e.key === "Escape") {
+        // Privacy modal sits above the main menu — let its own Esc listener
+        // close it first (the overlay is still in the DOM at keydown time).
+        if (document.getElementById("privacy-overlay")) return;
+        e.preventDefault();
+        if (s.menuOpen) {
+          // Paused mid-run: Esc resumes. Main menu / Game Over: Esc stays put.
+          if (s.canResume) resumeGame();
+        } else if (s.buildMenu || s.selected || s.selectedBuilding) {
+          closeFloat();
+        } else if (!s.gameOver) {
+          openMenu();
+        }
+        return;
+      }
+
       // Main menu is up: no game hotkeys (Privacy-Esc läuft separat).
       if (s.menuOpen) return;
 
@@ -235,9 +297,6 @@ export function HUD() {
       } else if ((e.key === "t" || e.key === "T") && s.selected) {
         e.preventDefault();
         cycleTarget();
-      } else if (e.key === "Escape" && (s.buildMenu || s.selected || s.selectedBuilding)) {
-        e.preventDefault();
-        closeFloat();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -313,17 +372,35 @@ export function HUD() {
             </div>
           </div>
 
-          <div id="speedcontrols" className="glass-pill" aria-label={t("hud.speedAria")}>
-            {([1, 2, 3] as Speed[]).map((s) => (
-              <button
-                key={s}
-                type="button"
-                className={`speed-btn ${s === ui.speed ? "selected" : ""}`}
-                onClick={() => setSpeed(s)}
-              >
-                {s}x
-              </button>
-            ))}
+          <div className="hud-top-right">
+            <div id="speedcontrols" className="glass-pill" aria-label={t("hud.speedAria")}>
+              {([1, 2, 3] as Speed[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={`speed-btn ${s === ui.speed ? "selected" : ""}`}
+                  onClick={() => setSpeed(s)}
+                >
+                  {s}x
+                </button>
+              ))}
+            </div>
+
+            {/* Menu button (Docs/Audio.md): opens the main menu / pause menu.
+                Hidden automatically during the defeat cinematic —
+                body.cinematic hides .hud-shell. */}
+            <button
+              id="hud-menu-btn"
+              type="button"
+              className="glass-pill hud-menu-btn"
+              aria-label={t("menu.openAria")}
+              title={t("menu.openTitle")}
+              onClick={() => openMenu()}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round">
+                <path d="M4 7h16M4 12h16M4 17h16" />
+              </svg>
+            </button>
           </div>
         </div>
 
@@ -731,8 +808,20 @@ export function HUD() {
             <div className="menu-header">
               <div>
                 <div className="menu-title">{t("menu.title")}</div>
-                <div className="menu-subtitle">{t("menu.subtitle")}</div>
+                <div className="menu-subtitle">
+                  {menu.canResume ? t("menu.paused") : t("menu.subtitle")}
+                </div>
               </div>
+              {menu.canResume && (
+                <button
+                  type="button"
+                  className="fp-close"
+                  aria-label={t("menu.resumeAria")}
+                  onClick={() => resumeGame()}
+                >
+                  ✕
+                </button>
+              )}
             </div>
             <div className="menu-body">
               {/* 1. Select World */}
@@ -769,6 +858,9 @@ export function HUD() {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
+                        // Paused mid-run: loading a seed would wipe the live
+                        // run (Refinement 1) — the Load button is disabled too.
+                        if (menu.canResume) return;
                         applySeed(menu.seedDraft);
                       }
                     }}
@@ -784,6 +876,7 @@ export function HUD() {
                   <button
                     type="button"
                     class="menu-seed-apply"
+                    disabled={menu.canResume}
                     onClick={() => applySeed(menu.seedDraft)}
                   >
                     {t("menu.seedLoad")}
@@ -825,6 +918,95 @@ export function HUD() {
                   >
                     {t("menu.controlsInverted")}
                   </button>
+                </div>
+              </div>
+
+              {/* Audio: Sound Effects & Music volume + mute (Docs/Audio.md).
+                  Wired to the future audio engine via handlers.onAudioChange. */}
+              <div className="menu-section">
+                <span className="menu-label">{t("menu.audio")}</span>
+                <div className="menu-slider-group">
+                  <div className={`menu-slider-row ${menu.sfxMuted ? "is-muted" : ""}`}>
+                    <div className="menu-slider-head">
+                      <span>{t("menu.sfx")}</span>
+                      <div className="menu-audio-right">
+                        <span className="menu-slider-val">
+                          {menu.sfxMuted ? t("menu.muted") : `${Math.round(menu.sfxVolume * 100)}%`}
+                        </span>
+                        <button
+                          type="button"
+                          className={`menu-mute-btn ${menu.sfxMuted ? "muted" : ""}`}
+                          aria-pressed={menu.sfxMuted}
+                          aria-label={menu.sfxMuted ? t("menu.unmuteSfx") : t("menu.muteSfx")}
+                          onClick={() => setSfxMuted(!menu.sfxMuted)}
+                        >
+                          {menu.sfxMuted ? (
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                              <path d="M23 9l-6 6M17 9l6 6" />
+                            </svg>
+                          ) : (
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                            </svg>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      className="menu-range"
+                      aria-label={t("menu.sfx")}
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={menu.sfxVolume}
+                      onInput={(e) => setSfxVolume(Number((e.target as HTMLInputElement).value))}
+                    />
+                  </div>
+
+                  <div className={`menu-slider-row ${menu.musicMuted ? "is-muted" : ""}`}>
+                    <div className="menu-slider-head">
+                      <span>{t("menu.music")}</span>
+                      <div className="menu-audio-right">
+                        <span className="menu-slider-val">
+                          {menu.musicMuted ? t("menu.muted") : `${Math.round(menu.musicVolume * 100)}%`}
+                        </span>
+                        <button
+                          type="button"
+                          className={`menu-mute-btn ${menu.musicMuted ? "muted" : ""}`}
+                          aria-pressed={menu.musicMuted}
+                          aria-label={menu.musicMuted ? t("menu.unmuteMusic") : t("menu.muteMusic")}
+                          onClick={() => setMusicMuted(!menu.musicMuted)}
+                        >
+                          {menu.musicMuted ? (
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                              <path d="M23 9l-6 6M17 9l6 6" />
+                            </svg>
+                          ) : (
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                            </svg>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      className="menu-range"
+                      aria-label={t("menu.music")}
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={menu.musicVolume}
+                      onInput={(e) => setMusicVolume(Number((e.target as HTMLInputElement).value))}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -895,9 +1077,24 @@ export function HUD() {
                 </div>
               </div>
 
-              <button id="menu-start" type="button" onClick={() => startGame()}>
-                {t("menu.startGame")}
-              </button>
+              {menu.canResume ? (
+                <div className="menu-actions">
+                  <button
+                    type="button"
+                    className="menu-btn-secondary"
+                    onClick={handleNewRun}
+                  >
+                    {newRunArmed ? t("menu.newRunConfirm") : t("menu.newRun")}
+                  </button>
+                  <button id="menu-start" type="button" onClick={() => resumeGame()}>
+                    {t("menu.resume")}
+                  </button>
+                </div>
+              ) : (
+                <button id="menu-start" type="button" onClick={() => startGame()}>
+                  {t("menu.startGame")}
+                </button>
+              )}
             </div>
             <div className="menu-footer">
               <button

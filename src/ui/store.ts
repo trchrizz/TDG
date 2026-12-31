@@ -31,6 +31,15 @@ export interface DotStatRow {
   nextDps?: number;
 }
 
+// Audio settings (Docs/Audio.md §1): persisted in localStorage, mirrored to
+// the future audio engine via handlers.onAudioChange.
+export interface AudioSettings {
+  sfxVolume: number; // 0..1
+  sfxMuted: boolean;
+  musicVolume: number; // 0..1
+  musicMuted: boolean;
+}
+
 export interface HUDHandlers {
   onStartWave: () => void;
   onSelectWorld: (worldId: string) => void;
@@ -56,6 +65,11 @@ export interface HUDHandlers {
   // Damage-popup accessibility settings (main-menu sliders → DamagePopupSystem).
   onPopupScale: (scale: number) => void;
   onPopupPerspective: (factor: number) => void;
+  // Pause/resume main menu (Docs/Audio.md): opening the menu mid-run freezes
+  // the sim; resume continues it. Audio changes flow to the future audio engine.
+  onOpenMenu: () => void;
+  onResumeGame: () => void;
+  onAudioChange: (audio: AudioSettings) => void;
 }
 
 export interface SelectedTower {
@@ -272,6 +286,14 @@ export interface UIState {
   popupPerspective: number;
   // Main-menu control scheme: true = Inverted (legacy), false = Default.
   controlsInverted: boolean;
+  // true while a run is active (before Wave 1, between waves, or mid-wave)
+  // so opening the menu shows Resume / New Run instead of wiping the board.
+  canResume: boolean;
+  // Audio settings (persisted in localStorage; wired to the future audio engine).
+  sfxVolume: number;
+  sfxMuted: boolean;
+  musicVolume: number;
+  musicMuted: boolean;
   // Run stats.
   gold: number;
   // Crit booster item inventory (rev9): counts per item id, like gold.
@@ -315,12 +337,19 @@ export interface UIState {
   setSeedDraft: (draft: string) => void;
   setPopupScale: (scale: number) => void;
   setPopupPerspective: (factor: number) => void;
+  setCanResume: (v: boolean) => void;
+  setSfxVolume: (volume: number) => void;
+  setSfxMuted: (muted: boolean) => void;
+  setMusicVolume: (volume: number) => void;
+  setMusicMuted: (muted: boolean) => void;
   // Actions.
   startWave: () => void;
   selectWorld: (worldId: string) => void;
   startGame: () => void;
   // Opens the main menu on top of the running/dead game (death-screen "Menu").
   openMenu: () => void;
+  // Closes the pause menu and continues the frozen run (Docs/Audio.md).
+  resumeGame: () => void;
   selectBuildTower: (defId: string) => void;
   selectBuildBuilding: (defId: string) => void;
   confirmBuild: () => void;
@@ -358,6 +387,9 @@ const noopHandlers: HUDHandlers = {
   onUseCritItem: () => {},
   onPopupScale: () => {},
   onPopupPerspective: () => {},
+  onOpenMenu: () => {},
+  onResumeGame: () => {},
+  onAudioChange: () => {},
 };
 
 // Control scheme persistence (main-menu "Controls": Default vs. Inverted).
@@ -386,6 +418,41 @@ function loadNumberSetting(key: string, fallback: number): number {
   }
 }
 
+// Audio-setting persistence helpers (Docs/Audio.md §1), mirroring
+// loadNumberSetting: clamp + bool read + guarded write, plus the snapshot
+// handed to handlers.onAudioChange.
+function clamp01(n: number): number {
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0;
+}
+
+function loadBoolSetting(key: string, fallback: boolean): boolean {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw == null) return fallback;
+    return raw === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+function persistSetting(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Private mode / WebView restriction — session still works in memory.
+  }
+}
+
+function readAudio(s: UIState): AudioSettings {
+  return {
+    sfxVolume: s.sfxVolume,
+    sfxMuted: s.sfxMuted,
+    musicVolume: s.musicVolume,
+    musicMuted: s.musicMuted,
+  };
+}
+
 export const useUI = createStore<UIState>((set, get) => ({
   menuOpen: true,
   selectedWorldId: Object.keys(MAPS)[0],
@@ -396,6 +463,11 @@ export const useUI = createStore<UIState>((set, get) => ({
   popupScale: loadNumberSetting("tdg_popup_scale", 1),
   popupPerspective: loadNumberSetting("tdg_popup_perspective", 0.6),
   controlsInverted: loadControlsInverted(),
+  canResume: false,
+  sfxVolume: clamp01(loadNumberSetting("tdg_sfx_volume", 0.8)),
+  sfxMuted: loadBoolSetting("tdg_sfx_muted", false),
+  musicVolume: clamp01(loadNumberSetting("tdg_music_volume", 0.5)),
+  musicMuted: loadBoolSetting("tdg_music_muted", false),
   gold: 200,
   critItems: {},
   lives: 20,
@@ -422,7 +494,15 @@ export const useUI = createStore<UIState>((set, get) => ({
   bindHandlers: (h) => set({ handlers: h }),
 
   setStats: (g, l, w, between, over) =>
-    set({ gold: g, lives: l, waveIndex: w, betweenWaves: between, gameOver: over }),
+    set((s) => ({
+      gold: g,
+      lives: l,
+      waveIndex: w,
+      betweenWaves: between,
+      gameOver: over,
+      // Defeat ends the run — menu should offer Start Game, not Resume.
+      canResume: over ? false : s.canResume,
+    })),
   setRunStats: (stats) => set({ runStats: stats }),
   setCritItems: (items) => set({ critItems: { ...items } }),
   setSpeed: (s) => {
@@ -458,6 +538,35 @@ export const useUI = createStore<UIState>((set, get) => ({
     }
     get().handlers.onPopupPerspective(factor);
   },
+  setCanResume: (v) => set({ canResume: v }),
+
+  setSfxVolume: (volume) => {
+    const v = clamp01(volume);
+    // Dragging a muted slider above 0 auto-unmutes for intuitive feedback.
+    const nextMuted = v > 0 ? false : get().sfxMuted;
+    set({ sfxVolume: v, sfxMuted: nextMuted });
+    persistSetting("tdg_sfx_volume", String(v));
+    persistSetting("tdg_sfx_muted", nextMuted ? "1" : "0");
+    get().handlers.onAudioChange(readAudio(get()));
+  },
+  setSfxMuted: (muted) => {
+    set({ sfxMuted: muted });
+    persistSetting("tdg_sfx_muted", muted ? "1" : "0");
+    get().handlers.onAudioChange(readAudio(get()));
+  },
+  setMusicVolume: (volume) => {
+    const v = clamp01(volume);
+    const nextMuted = v > 0 ? false : get().musicMuted;
+    set({ musicVolume: v, musicMuted: nextMuted });
+    persistSetting("tdg_music_volume", String(v));
+    persistSetting("tdg_music_muted", nextMuted ? "1" : "0");
+    get().handlers.onAudioChange(readAudio(get()));
+  },
+  setMusicMuted: (muted) => {
+    set({ musicMuted: muted });
+    persistSetting("tdg_music_muted", muted ? "1" : "0");
+    get().handlers.onAudioChange(readAudio(get()));
+  },
   setBuildMenu: (b) => set({ buildMenu: b }),
   setSelected: (s) => set({ selected: s }),
   setSelectedBuilding: (s) => set({ selectedBuilding: s }),
@@ -482,13 +591,23 @@ export const useUI = createStore<UIState>((set, get) => ({
   selectWorld: (worldId) => {
     if (!MAPS[worldId]) return;
     set({ selectedWorldId: worldId });
-    get().handlers.onSelectWorld(worldId);
+    // Live-preview worlds on boot / Game Over, but don't wipe a paused run.
+    if (!get().canResume) {
+      get().handlers.onSelectWorld(worldId);
+    }
   },
   startGame: () => {
-    set({ menuOpen: false });
+    set({ menuOpen: false, canResume: true });
     get().handlers.onStartGame();
   },
-  openMenu: () => set({ menuOpen: true }),
+  openMenu: () => {
+    set({ menuOpen: true });
+    get().handlers.onOpenMenu();
+  },
+  resumeGame: () => {
+    set({ menuOpen: false });
+    get().handlers.onResumeGame();
+  },
   selectBuildTower: (defId) => get().handlers.onSelectBuildTower(defId),
   selectBuildBuilding: (defId) => get().handlers.onSelectBuildBuilding(defId),
   confirmBuild: () => get().handlers.onConfirmBuild(),
@@ -499,5 +618,8 @@ export const useUI = createStore<UIState>((set, get) => ({
   cycleTarget: () => get().handlers.onCycleTarget(),
   upgradeBuilding: () => get().handlers.onUpgradeBuilding(),
   sellBuilding: () => get().handlers.onSellBuilding(),
-  restart: () => get().handlers.onRestart(),
+  restart: () => {
+    set({ menuOpen: false, canResume: true });
+    get().handlers.onRestart();
+  },
 }));

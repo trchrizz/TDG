@@ -70,6 +70,28 @@ async function init() {
   let selectedBuildingTile: { col: number; row: number } | null = null;
   let buildTile: { col: number; row: number; target: BuildTarget } | null = null;
   let lastBuildDefId = "cannon";
+  // Docs/Audio.md: opening the menu mid-run freezes the sim (stopSim); this
+  // flag tells onResumeGame whether the loop has to be restarted.
+  let pausedByMenu = false;
+  // Refinement 2: remember the WORLD of the active run — ctx.map.id is the
+  // map, not the world (all worlds may share one map). onResumeGame restores
+  // this instead of ctx.map.id.
+  let activeWorldId = useUI.getState().selectedWorldId;
+
+  // Hook for your future audio engine (Web Audio / Howler / HTMLAudioElement).
+  // Effective gain per channel = muted ? 0 : volume.
+  function applyAudioSettings(audio: {
+    sfxVolume: number;
+    sfxMuted: boolean;
+    musicVolume: number;
+    musicMuted: boolean;
+  }) {
+    const _sfxGain = audio.sfxMuted ? 0 : audio.sfxVolume;
+    const _musicGain = audio.musicMuted ? 0 : audio.musicVolume;
+    // TODO: audio.setSettings(...) once src/audio/audio.ts exists (AudioPlan.md).
+    void _sfxGain;
+    void _musicGain;
+  }
 
   function pickDefaultTower(): string {
     const last = TOWER_DEFS[lastBuildDefId];
@@ -96,6 +118,7 @@ async function init() {
   // Used by the main menu (world switch / Start Game) and by restart().
   function startRunWithWorld(worldId: string) {
     stopSim();
+    activeWorldId = worldId;
     sim.world.clear();
     ctx = buildContext(worldId, { gold: 200, lives: 20, seed: runSeed.seed });
     if (ctx.map.id !== game.getMapId()) game.loadMap(ctx.map.id, ctx);
@@ -116,17 +139,24 @@ async function init() {
   // wrappers), re-parse the cleaned seed and rebuild the run. The cleaned
   // value is handed to parseSeedInfo directly so a blocked replaceState
   // (file:// in some WebViews) cannot desync the run from the UI.
-  function applyNewSeed(rawSeed: string, worldId = useUI.getState().selectedWorldId) {
+  function applyNewSeed(
+    rawSeed: string,
+    worldId = useUI.getState().selectedWorldId,
+    startImmediately = false
+  ) {
     const clean = applySeedToUrl(rawSeed);
     runSeed = parseSeedInfo(clean);
+    pausedByMenu = false;
     useUI.getState().setActiveSeed(runSeed.value);
-    useUI.setState({ seedInfo: runSeed });
+    useUI.setState({ seedInfo: runSeed, canResume: startImmediately });
     // Keep the menu input in sync and persist for the next app start
     // (APK / Steam wrappers restart without ?seed= in the URL).
     useUI.getState().setSeedDraft(runSeed.value);
     saveLastSeed(clean);
     startRunWithWorld(worldId);
-    useUI.getState().setMessage({ key: "toasts.seedApplied", params: { seed: runSeed.value } });
+    if (!startImmediately) {
+      useUI.getState().setMessage({ key: "toasts.seedApplied", params: { seed: runSeed.value } });
+    }
   }
 
   const handlers: HUDHandlers = {
@@ -185,19 +215,53 @@ async function init() {
     onControls: (inverted) => {
       game.camera.setControls(inverted);
     },
-    onSelectWorld: (worldId) => startRunWithWorld(worldId),
-    onApplySeed: (rawSeed) => applyNewSeed(rawSeed),
+    onSelectWorld: (worldId) => {
+      pausedByMenu = false;
+      startRunWithWorld(worldId);
+    },
+    onApplySeed: (rawSeed) => {
+      // Refinement 1: loading a seed mid-run would wipe the live run — the
+      // Load button is disabled while paused; this guard covers Enter-submit.
+      if (useUI.getState().canResume) return;
+      applyNewSeed(rawSeed, useUI.getState().selectedWorldId, false);
+    },
     onStartGame: () => {
+      pausedByMenu = false;
       // Apply whatever sits in the seed field before starting. An EMPTY
       // field is an explicit reset to the default seed "TDG"
       // (parseSeedInfo("") falls back to DEFAULT_SEED_TEXT) — not "keep the
       // previous seed".
       const draft = useUI.getState().seedDraft?.trim() ?? "";
       if (draft !== runSeed.value) {
-        applyNewSeed(draft, useUI.getState().selectedWorldId);
+        applyNewSeed(draft, useUI.getState().selectedWorldId, true);
         return;
       }
       startRunWithWorld(useUI.getState().selectedWorldId);
+    },
+    onOpenMenu: () => {
+      closeAllPopovers();
+      if (useUI.getState().canResume && !useUI.getState().gameOver) {
+        pausedByMenu = true;
+        // Stops the sim loop and the render loop behind the modal (saves
+        // mobile battery). If ambient 3D motion while paused is wanted, add
+        // setPaused(bool) in src/sim/runner.ts instead.
+        stopSim();
+      }
+    },
+    onResumeGame: () => {
+      // Discard unapplied world/seed edits if the player resumes instead of
+      // starting a New Run (Refinement 2: activeWorldId, not ctx.map.id).
+      useUI.setState({ selectedWorldId: activeWorldId, seedDraft: runSeed.value });
+      if (pausedByMenu) {
+        pausedByMenu = false;
+        // startSim() re-injects sim/ctx without resetting world state — the
+        // sim continues from the same spot (verified in src/sim/runner.ts).
+        startSim(sim, ctx, () => game.renderFrame());
+        setSpeed(useUI.getState().speed);
+      }
+    },
+    onAudioChange: (audio) => {
+      applyAudioSettings(audio);
     },
     onRestart: restart,
     onUpgrade: () => {
@@ -389,6 +453,15 @@ async function init() {
   // Apply the persisted damage-popup settings (menu sliders) to the renderer.
   game.setPopupScale(useUI.getState().popupScale);
   game.setPopupPerspective(useUI.getState().popupPerspective);
+
+  // Apply the persisted audio settings (menu sliders) to the audio engine.
+  const initAudio = useUI.getState();
+  applyAudioSettings({
+    sfxVolume: initAudio.sfxVolume,
+    sfxMuted: initAudio.sfxMuted,
+    musicVolume: initAudio.musicVolume,
+    musicMuted: initAudio.musicMuted,
+  });
 
   render(
     <>

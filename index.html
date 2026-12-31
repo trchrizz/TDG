@@ -962,6 +962,11 @@
         gap: 14px;
         padding: 16px 18px;
         overflow-y: auto;
+        /* Mobile touch scroll inside the taller menu (body sets
+           touch-action: none globally). Matches .privacy-body. */
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-y;
       }
 
       .menu-section {
@@ -1203,6 +1208,133 @@
 
       .menu-controls-row .speed-btn {
         flex: 1;
+      }
+
+      /* --- HUD Top-Right Wrapper & Menu Button (Docs/Audio.md) --- */
+      .hud-top-right {
+        display: flex;
+        align-items: stretch;
+        gap: 8px;
+      }
+
+      .hud-menu-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 48px;
+        min-height: 48px;
+        padding: 0 12px;
+        color: var(--text-primary);
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+      }
+
+      .hud-menu-btn:hover {
+        background: rgba(30, 41, 59, 0.9);
+        border-color: rgba(56, 189, 248, 0.5);
+      }
+
+      .hud-menu-btn:active {
+        transform: scale(0.96);
+      }
+
+      /* Pause-menu header close button (✕ = Resume). */
+      .menu-header .fp-close {
+        min-width: 32px;
+        min-height: 32px;
+        padding: 0;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        background: rgba(30, 41, 59, 0.7);
+        color: var(--text-secondary);
+        font-size: 14px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+
+      .menu-header .fp-close:hover {
+        color: var(--text-primary);
+        border-color: rgba(148, 163, 184, 0.45);
+      }
+
+      /* --- Audio Controls (menu sliders + mute buttons) --- */
+      .menu-audio-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .menu-mute-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 30px;
+        min-height: 28px;
+        padding: 0 6px;
+        border-radius: 7px;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        background: rgba(51, 65, 85, 0.65);
+        color: var(--text-primary);
+        cursor: pointer;
+        transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+      }
+
+      .menu-mute-btn:hover {
+        border-color: rgba(56, 189, 248, 0.55);
+      }
+
+      .menu-mute-btn.muted {
+        border-color: rgba(248, 113, 113, 0.55);
+        background: rgba(127, 29, 29, 0.65);
+        color: #fca5a5;
+      }
+
+      .menu-slider-row.is-muted .menu-range {
+        opacity: 0.42;
+      }
+
+      .menu-slider-row.is-muted .menu-slider-val {
+        color: #fca5a5;
+      }
+
+      /* --- Paused Menu Actions: New Run (secondary) + Resume (primary) --- */
+      .menu-actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 2px;
+      }
+
+      .menu-actions #menu-start {
+        flex: 1;
+        width: auto;
+        margin-top: 0;
+      }
+
+      .menu-btn-secondary {
+        flex: 0 0 auto;
+        min-height: 48px;
+        padding: 0 18px;
+        border-radius: 12px;
+        border: 1px solid rgba(148, 163, 184, 0.4);
+        background: rgba(51, 65, 85, 0.72);
+        color: var(--text-primary);
+        font-family: var(--ui-font);
+        font-size: 15px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: transform 0.14s ease, filter 0.15s ease;
+      }
+
+      .menu-btn-secondary:hover {
+        filter: brightness(1.15);
+        transform: translateY(-1px);
+      }
+
+      .menu-btn-secondary:active {
+        transform: scale(0.97);
       }
 
       .menu-seed-value {
