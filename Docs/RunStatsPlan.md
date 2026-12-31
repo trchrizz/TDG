@@ -85,6 +85,14 @@ export function recordDamage(
 
 **Done when:** file compiles, `typecheck` green, no consumers yet.
 
+> **Update (StatusNormalizationPlan.md Phase 7):** the `burn` / `frostbite`
+> buckets are **superseded by `byDot: Partial<Record<DotKind, number>>`**, and
+> `recordDamage` now takes `kind: DamageKind` where
+> `type DamageKind = "direct" | DotKind`. The old `else`-branch trap (any
+> non-direct kind silently landing in frostbite) is gone — a new kind lands in
+> its own `byDot` slot. `dot` keeps its meaning (sum over `byDot`), `total` and
+> `direct` are unchanged, so no consumer had to move.
+
 ---
 
 ## Phase 2 — Context wiring (`src/sim/context.ts`) — ✅ DONE
@@ -104,8 +112,7 @@ Sim stays plain-data; logic stays in `stats.ts`.
 | `towersBuilt` | `src/sim/build.ts` | `placeTower()` at `ctx.gold -= def.cost` |
 | `buildingsBuilt` | `src/sim/buildings.ts` | `placeBuilding()` |
 | `direct` damage | `src/sim/systems/attack.ts` | `applyHit()` after `finalDamage` is computed — every direct-hit caller funnels through here (towers, projectile impact + splash, garrison NPCs) |
-| `burn` DoT | `src/sim/world.ts` | burn-tick system (~line 425): `s.damagePerSecond * mult * dt` → `recordDamage(..., "fire", "burn")` |
-| `frostbite` DoT | `src/sim/systems/frost.ts` | tick (~line 58): `effDps * tickDt` → `recordDamage(..., "ice", "frostbite")` |
+| DoT ticks *(superseded rows below)* | `src/sim/systems/dots.ts` | **Phase 7:** the single tick system iterating `DOT_KINDS` — `dps × (1 − res) × elementMult × tickDt` → `recordDamage(..., rules.element, kind)` (`:66`). Supersedes the old `world.ts` burn tick (~line 425) and `systems/frost.ts` tick (~line 58), both retired by the `Status` → `Dots` / meter-only-`Freeze` split |
 | `highestCritDamage` | `src/sim/systems/attack.ts` | `applyHit()` when `crit === true`: `recordCrit(ctx.stats, finalDamage)` — covers towers AND any future crit source through the same funnel |
 | `goldEarned` | `src/main.tsx` | `bindRunCallbacks`: keep `lastGold` per run; on `onGoldChange(g)`, `recordGoldEarned(ctx.stats, Math.max(0, g - lastGold))` |
 

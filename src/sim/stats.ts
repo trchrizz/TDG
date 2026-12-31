@@ -5,18 +5,23 @@
 // future stats (per-element display, bosses killed, streaks…) extend the
 // types + hooks here, nothing else.
 
-import type { Element } from "../data/types.ts";
+import type { Element, DotKind } from "../data/types.ts";
+
+// Damage attribution kind: a direct hit, or a DoT tick of ANY registered kind
+// (StatusNormalizationPlan.md §3.6). Keyed instead of the old
+// `"direct" | "burn" | "frostbite"` union, whose `else` branch silently routed
+// every non-direct kind into the frostbite bucket.
+export type DamageKind = "direct" | DotKind;
 
 export interface DamageStats {
   total: number;
   /** Direct hits (applyHit: towers, splash, crits, garrison NPCs). */
   direct: number;
-  /** All DoT ticks (= burn + frostbite). */
+  /** All DoT ticks — the sum over every `byDot` entry. */
   dot: number;
-  /** Fire burn ticks (world.ts Status system). */
-  burn: number;
-  /** Ice frostbite ticks (systems/frost.ts). */
-  frostbite: number;
+  /** Per-DoT-kind buckets (final, post-matchup damage), keyed by DotKind —
+   *  a new kind lands in its own slot automatically (no fallthrough). */
+  byDot: Partial<Record<DotKind, number>>;
   /** Per-element buckets (final, post-matchup damage) — recorded today, displayed later. */
   byElement: Partial<Record<Element, number>>;
 }
@@ -42,7 +47,7 @@ export function createStats(): RunStats {
     buildingsBuilt: 0,
     goldEarned: 0,
     highestCritDamage: 0,
-    damage: { total: 0, direct: 0, dot: 0, burn: 0, frostbite: 0, byElement: {} },
+    damage: { total: 0, direct: 0, dot: 0, byDot: {}, byElement: {} },
   };
 }
 
@@ -68,23 +73,24 @@ export function recordCrit(s: RunStats, damage: number): void {
 }
 
 /**
- * Records damage dealt to an enemy. `kind` picks the bucket (direct hit vs.
- * DoT tick); `element` is the SOURCE element (matchup already applied to
- * `amount` by the caller). Updates total + kind bucket + byElement in one call.
+ * Records damage dealt to an enemy. `kind` picks the bucket (a direct hit vs.
+ * the DotKind that ticked); `element` is the SOURCE element (matchup already
+ * applied to `amount` by the caller). Updates total + kind bucket + byElement
+ * in one call.
  */
 export function recordDamage(
   s: RunStats,
   amount: number,
   element: Element,
-  kind: "direct" | "burn" | "frostbite"
+  kind: DamageKind
 ): void {
   if (amount <= 0) return;
   s.damage.total += amount;
   if (kind === "direct") s.damage.direct += amount;
   else {
     s.damage.dot += amount;
-    if (kind === "burn") s.damage.burn += amount;
-    else s.damage.frostbite += amount;
+    // Keyed bucket — never a fallthrough into another kind.
+    s.damage.byDot[kind] = (s.damage.byDot[kind] ?? 0) + amount;
   }
   s.damage.byElement[element] = (s.damage.byElement[element] ?? 0) + amount;
 }
