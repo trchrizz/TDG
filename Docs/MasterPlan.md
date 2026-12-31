@@ -340,11 +340,11 @@ not twice:
 
 ### 5.2 Pre-scaling deferrals (`beforescalingv2.md`, audit of `Docs/Done/beforeScaling.md`)
 
-All still parked with valid triggers — checked against code 2026-12-27:
+Mostly still parked with valid triggers — `physicalResist`/tank armor **landed 2026-12-31**; rest checked against code 2026-12-27:
 
 | Deferred item | Trigger | Status today |
 | --- | --- | --- |
-| `physicalResist` / tank armor | Tanks get armor | Absent; recipe + implementation sketch in `beforeScaling.md` §6.2 / Step 8 notes |
+| `physicalResist` / tank armor | Tanks get armor | **LANDED 2026-12-31** as flat `defense` (grunt 5 · runner 2 · tank 10 · boss 20; +5%/w ramp via `enemyWaveDefense`; subtracted in `applyHit` after the matchup, min 1 + round up; DoT exempt) — §6.2 % recipe superseded |
 | Scalar `immuneChance` extended to burn/slow (+ `statusImmuneScale`) | When wired | Hard `statusImmunities` **are shipped and consumed** (`attack.ts:329`, `frost.ts:68`); only the scalar freeze-gate extension is parked |
 | `EnemyDef.rank` / `isBoss` / `tags` | 2nd boss or tagged enemies | Absent; boss still identified by `defId === "boss"` only |
 | `flying` / `canTargetFlying` | Flying waves on roadmap | Absent, explicitly excluded in Step 8 |

@@ -11,7 +11,7 @@
 | 1 | Tuning TBDs (chanceGoldMulti, chanceElite, probItem*) | ⬜ **STILL OPEN** — fields exist in `data/types.ts` only, read nowhere in `src/`; no DROP_RULES/ELITE_RULES object |
 | 2 | Cannon `payload.radius` comment | ✅ **RESOLVED / doc stale** — comment at types.ts now reads "aoe makes radius: 0.8 live", and projectile.ts splashes on `kind === "aoe" && radius > 0`; cannon IS aoe, so the radius works. No fix needed |
 | 3 | statusImmuneScale + slowResistSeq/burnResistSeq | ⚠️ **MOSTLY LANDED** — attack.ts rolls `immuneChance × SOFT_STATUS_RULES.immuneDamping` (×0.5) for slow AND burn, with resist lockouts + seq cues; covered by tests ("resisted slow → lockout + slowResistSeq"). A distinct `statusImmuneScale` field still doesn't exist |
-| 4–9 | Remaining deferred items | ⬜ Unchanged — still deferred as documented |
+| 4–9 | Remaining deferred items | ⚠️ **Mostly unchanged** — physicalResist/tank armor **LANDED** as flat `defense` (2026-12-31, see note below the deferred table); the rest still deferred as documented |
 
 Element matrix note is also slightly stale: matrix now ships fire↔ice (1.3/0.77),
 ice↔wind (1.3) and self-resistances (fire/fire, ice/ice = 0.77) — not just fire↔ice.
@@ -39,8 +39,8 @@ The "7 elements with zero gameplay content" point still stands.
  ┌───────────────────────────────────────────────────┬────────────────────────────────────────────┬──────────────────────────────┐
  │ Item                                              │ Trigger to un-defer                        │ Status (refresh)           │
  ├───────────────────────────────────────────────────┼────────────────────────────────────────────┼──────────────────────────────┤
- │ physicalResist / tank armor                       │ When Tanks actually get armor (recipe      │ ⬜ still deferred           │
- │                                                   │ already written in §6.2)                   │                          │
+ │ physicalResist / tank armor                       │ When Tanks actually get armor (recipe      │ ✅ LANDED — flat `defense`  │
+ │                                                   │ already written in §6.2)                   │ landed 2026-12-31, below   │
  ├───────────────────────────────────────────────────┼────────────────────────────────────────────┼──────────────────────────────┤
  │ statusImmuneScale + slowResistSeq/burnResistSeq   │ When immuneChance gets wired for burn/slow │ ⚠️ mostly landed: burn/slow│
  │                                                   │ (currently freeze-only)                    │ immunity + lockouts + seqs │
@@ -73,7 +73,18 @@ The "7 elements with zero gameplay content" point still stands.
  ├───────────────────────────────────────────────────┼────────────────────────────────────────────┼──────────────────────────────┤
  │ Per-enemy elementResist table                     │ Doc recommends against ever adding it      │ ⬜ correctly absent         │
  │                                                   │ alongside ELEMENT_MATRIX                   │                          │
- └───────────────────────────────────────────────────┴────────────────────────────────────────────┴──────────────────────────────┘
+ └───────────────────────────────────────────────────┴──────────────────────────────┴──────────────────────────┘
+
+ **physicalResist / tank armor — LANDED (2026-12-31).** Shipped as flat
+ `defense: number` on `EnemyDef` (grunt 5 · runner 2 · tank 10 · boss 20),
+ wave-scaled +5%/w via `enemyWaveDefense` (data/scaling.ts, rounded). Applied
+ in `applyHit` AFTER the element matchup to EVERY direct hit, rounded UP and
+ floored at 1 damage (a 0.12 remainder lands as 1); DoT ticks (burn/frostbite)
+ are exempt by design — they never route through `applyHit`. Enemy→NPC melee
+ is unaffected (NPC targets carry no defense). Deviation from §6.2: flat
+ subtraction, not percentage `physicalResist` — deliberate; the % variant
+ stays the documented fallback if flat armor needs smoother endless scaling.
+ Tests: "armor (defense)" + "armor wave scaling" in sim.test.ts (65/65 green).
 
  Vague / undecided
 

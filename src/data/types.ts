@@ -158,6 +158,13 @@ export interface EnemyDef {
   reward: number;
   // Health pool.
   health: number;
+  // Flat armor (defense): subtracted point-for-point from EVERY direct hit
+  // (after the ELEMENT_MATRIX matchup), rounded UP and floored at 1 damage —
+  // armor softens hits but never fully nullifies them (applyHit). DoT ticks
+  // (burn / frostbite) are EXEMPT: they never route through applyHit. REQUIRED
+  // (same rule as statusResistance): every def sets it explicitly; wave
+  // scaling ramps it at spawn (enemyWaveDefense, data/scaling.ts).
+  defense: number;
   // Walk speed along the path (world units / second).
   speed: number;
   // Damage dealt to the base when the enemy reaches the end.
@@ -550,6 +557,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     displayName: "Grunt",
     reward: 5,
     health: 20,
+    defense: 5,
     speed: 2.2,
     damage: 1,
     statusResistance: 0,
@@ -575,6 +583,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     displayName: "Runner",
     reward: 7,
     health: 12,
+    defense: 2,
     speed: 4.2,
     damage: 1,
     statusResistance: 0,
@@ -600,6 +609,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     displayName: "Tank",
     reward: 18,
     health: 90,
+    defense: 10,
     speed: 1.4,
     damage: 3,
     statusResistance: 0.5,
@@ -625,6 +635,7 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     displayName: "Boss",
     reward: 60,
     health: 600,
+    defense: 20,
     speed: 1.2,
     damage: 10,
     statusResistance: 0,

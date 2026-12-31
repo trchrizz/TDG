@@ -21,6 +21,7 @@ import {
   enemyWaveSpeedMult,
   enemyWaveReward,
   enemyWaveStatusRes,
+  enemyWaveDefense,
   wavePlan,
   waveClearBonusFor,
 } from "../data/scaling.ts";
@@ -261,6 +262,7 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
                   <th>HP</th>
                   <th>Speed</th>
                   <th>Reward</th>
+                  <th>Def</th>
                   <th>Res</th>
                 </tr>
               </thead>
@@ -271,6 +273,7 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
                     <td>{Math.round(d.health * enemyWaveHpMult(wave))}</td>
                     <td>{fmt(d.speed * enemyWaveSpeedMult(wave))}</td>
                     <td>{enemyWaveReward(d.reward, wave)}</td>
+                    <td>{enemyWaveDefense(d.defense, wave)}</td>
                     <td>{fmt(enemyWaveStatusRes(d.statusResistance, wave))}</td>
                   </tr>
                 ))}
@@ -278,7 +281,7 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
             </table>
             <div className="dp-formula">
               HP ×(1+(w−1)·0.16 + max(0,w−6)^1.6·0.12) · Speed ×(1+min(0.45,(w−1)·0.018))×0.5 ·
-              Res +1.5%/w from w9, cap 0.85 · Reward →2× base
+              Def +5%/w (flat, direct hits only, min 1) · Res +1.5%/w from w9, cap 0.85 · Reward →2× base
             </div>
           </div>
           <div className="dp-card">

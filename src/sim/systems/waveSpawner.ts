@@ -8,6 +8,7 @@ import {
   enemyWaveSpeedMult,
   enemyWaveReward,
   enemyWaveStatusRes,
+  enemyWaveDefense,
 } from "../../data/scaling.ts";
 
 export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
@@ -89,6 +90,8 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       reward,
       damage: def.damage,
       statusResistance: enemyWaveStatusRes(def.statusResistance, w),
+      // Flat armor, wave-scaled (data/scaling.ts — gentle +5%/w ramp).
+      defense: enemyWaveDefense(def.defense, w),
       // Static freeze immunity (FrostPlan v2) — no wave scaling.
       immuneChance: def.immuneChance,
       // Damage element (beforeScaling Step 3): target side of ELEMENT_MATRIX;

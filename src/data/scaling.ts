@@ -44,6 +44,15 @@ export function enemyWaveStatusRes(baseRes: number, w: number): number {
   return Math.min(0.85, baseRes + Math.max(0, w - 8) * 0.015);
 }
 
+// Defense (flat armor): +5%/wave, rounded. Deliberately GENTLE next to the
+// HP curve — enemyWaveHpMult is ~12x by wave 20, and mirroring it here would
+// push every late hit to the 1-damage floor (applyHit) long before upgraded
+// tower damage (~2.7x max) can keep up. +5%/w keeps armor relevant across
+// endless waves without making it absolute. Tune the 0.05 here, nowhere else.
+export function enemyWaveDefense(baseDefense: number, w: number): number {
+  return Math.round(baseDefense * (1 + (w - 1) * 0.05));
+}
+
 // --- Wave composition (formerly context.startWave) -------------------------
 
 export interface WavePlanGroup {

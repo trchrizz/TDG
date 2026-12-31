@@ -271,6 +271,10 @@ export function applyFrostbite(
  * Immunisierung (immuneChance × 0.5, 1.0 s Lockout, StatusResist-Component,
  * slowResistSeq/burnResistSeq Render-Cues); ein resistierter Slow blockt den
  * Frostbite-DoT NICHT mehr (applyFrostbite verlangt keinen aktiven Slow).
+ * Armor (defense): flat subtraction from EVERY direct hit AFTER the element
+ * matchup, rounded UP and floored at 1 damage — DoT ticks (burn/frostbite)
+ * never route through applyHit, so they stay exempt by design. Non-enemy
+ * targets (enemy→NPC melee) carry no defense and keep the raw value.
  */
 export function applyHit(
   c: SimComponents,
@@ -301,7 +305,13 @@ export function applyHit(
   const en = target.has(Enemy) ? target.get(Enemy) : null;
   const defElement: Element = en?.element ?? "physical";
   const mult = elementMultiplier(element, defElement);
-  const finalDamage = damage * mult;
+  // Flat armor (defense): subtracted AFTER the matchup; rounded UP and
+  // floored at 1 so armor can never fully nullify a hit (a 0.12 remainder
+  // lands as 1). `?? 0` hardening: the Enemy comp is untyped `any` data, so
+  // a fixture missing the field must not NaN the damage (rev10 rule).
+  const defense = en?.defense ?? 0;
+  const rawDamage = damage * mult;
+  const finalDamage = en ? Math.max(1, Math.ceil(rawDamage - defense)) : rawDamage;
   const wasAlive = hp.current > 0;
 
   hp.current -= finalDamage;

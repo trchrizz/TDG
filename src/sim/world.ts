@@ -194,6 +194,11 @@ export function defineComponents(world: ECSWorld): SimComponents {
       reward: number;
       damage: number;
       statusResistance: number;
+      // Flat armor (defense): subtracted from EVERY direct hit in applyHit
+      // (after the element matchup), rounded up + floored at 1; DoT ticks
+      // (burn/frostbite) are exempt. Wave-scaled at spawn (enemyWaveDefense,
+      // data/scaling.ts). Written by waveSpawner / spawnTestEnemy.
+      defense: number;
       // Freeze-Immunität (FrostPlan v2): wird NUR beim Freeze-Trigger-Wurf
       // (frost.ts) gegen immuneChance gewürfelt — keine Wellen-Skalierung
       // (DebugPanel „Fixed“-Tabelle). Fehlte bis Step 10: frost.ts liest das

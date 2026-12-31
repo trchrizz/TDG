@@ -13,6 +13,7 @@ import { buildingStats, npcStats, effectiveCrit, towerStats } from "./world.ts";
 import { applyFrostbite, applyBurnStatus, applyHit } from "./systems/attack.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, SOFT_STATUS_RULES, type RouteName } from "../data/types.ts";
+import { enemyWaveDefense } from "../data/scaling.ts";
 
 const DT = 1 / 60;
 // Fixed seed for all test contexts: the seed-driven flora scatter must not
@@ -30,6 +31,10 @@ test("init map, place one tower, tick 600 frames", () => {
   const res = placeTower(sim, ctx, 5, 5, "cannon");
   assert.equal(res.ok, true, `placement failed: ${res.reason}`);
   const tower = res.entity!;
+  // Armor (grunt defense 5) would cut the stock 12 dmg to 7 — no kill within
+  // 600 frames. This smoke test proves the kill pipeline, not balance: raise
+  // the damage so 30 − 5 = 25 one-shots a wave-1 grunt again.
+  tower.get(sim.comps.Tower).damage = 30;
   assert.ok(ctx.gold < 500, "tower cost was deducted from gold");
   const goldAfterBuild = ctx.gold;
 
@@ -178,6 +183,10 @@ function spawnTestEnemy(
     // statusResistance scaling in tests (see Frost-baseline, FrostPlan.md).
     // Required on EnemyDef since Step 8 — no `?? 0` fallback needed.
     statusResistance: def.statusResistance,
+    // Flat armor from the def. Wave scaling is a spawner concern — fixtures
+    // use the base value (same as HP/speed below), so armor tests measure the
+    // mechanic, not the ramp.
+    defense: def.defense,
     // From the def (runner 0.25 / tank 0.5 / boss 0.75) — frost.ts rolls
     // against it on the freeze trigger (FrostPlan v2, Step 10 test 6).
     immuneChance: def.immuneChance,
@@ -620,13 +629,14 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
     ctx
   );
 
+  // Armor (grunt defense 5) subtracts AFTER the matchup: 130 − 5 / 77 − 5.
   assert.ok(
-    Math.abs(weak.get(Health).current - (100000 - 130)) < EPS,
-    "ice vs wind must deal 1.3×"
+    Math.abs(weak.get(Health).current - (100000 - 125)) < EPS,
+    "ice vs wind must deal 1.3× then −5 defense"
   );
   assert.ok(
-    Math.abs(strong.get(Health).current - (100000 - 77)) < EPS,
-    "ice vs ice must deal 0.77×"
+    Math.abs(strong.get(Health).current - (100000 - 72)) < EPS,
+    "ice vs ice must deal 0.77× then −5 defense"
   );
   assert.equal(immune.has(Status), false, "burn immunity blocks the burn status");
 
@@ -644,9 +654,53 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
   assert.ok(death, "killing blow logged a death event");
   assert.equal(death?.hitEffectiveness, -1);
   assert.ok(
-    Math.abs((death?.damage ?? 0) - 154000) < EPS,
-    "death damage is the post-multiplier value"
+    Math.abs((death?.damage ?? 0) - 153995) < EPS,
+    "death damage is the post-multiplier, post-armor value (154000 − 5)"
   );
+});
+
+test("armor (defense): flat subtraction on every direct hit — DoT exempt, min 1, rounds up", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const { Enemy, Health } = sim.comps;
+
+  // Grunt defense 5 — flat subtraction AFTER the element matchup.
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  applyHit(sim.comps, e, 100, "physical", null, false, ctx);
+  assert.equal(e.get(Health).current, 100000 - 95, "100 physical − 5 defense = 95");
+
+  // Matchup first, then armor: ice vs ice = 0.77×, then −5.
+  const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e2.get(Enemy).element = "ice";
+  applyHit(sim.comps, e2, 100, "ice", null, false, ctx);
+  assert.equal(e2.get(Health).current, 100000 - 72, "0.77× matchup then −5 defense");
+
+  // Floor: a hit the armor fully absorbs (5 − 5 = 0) still lands as exactly 1.
+  const e3 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  applyHit(sim.comps, e3, 5, "physical", null, false, ctx);
+  assert.equal(e3.get(Health).current, 100000 - 1, "armor floor: minimum 1 damage");
+
+  // Fractional remainder rounds UP (5.5 − 5 = 0.5 → 1).
+  const e4 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  applyHit(sim.comps, e4, 5.5, "physical", null, false, ctx);
+  assert.equal(e4.get(Health).current, 100000 - 1, "0.5 remainder rounds up to 1");
+
+  // DoT exempt: burn ticks bypass applyHit entirely — defense does not apply.
+  const e5 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  applyBurnStatus(sim.comps, e5, 5, 10, 7, ctx); // grunt immuneChance 0 → lands
+  const before = e5.get(Health).current;
+  step(sim, ctx, 60); // 1.0 s → exactly 5 damage if defense is ignored
+  assert.ok(Math.abs(before - e5.get(Health).current - 5) < 1e-6, "burn tick ignores defense");
+});
+
+test("armor wave scaling: enemyWaveDefense ramps +5%/wave, rounded", () => {
+  assert.equal(enemyWaveDefense(10, 1), 10);
+  assert.equal(enemyWaveDefense(50, 1), 50);
+  assert.equal(enemyWaveDefense(10, 3), 11); // 10 × 1.10
+  assert.equal(enemyWaveDefense(10, 10), 15); // 10 × 1.45
+  assert.equal(enemyWaveDefense(10, 20), 20); // 10 × 1.95 = 19.5 → 20
+  assert.equal(enemyWaveDefense(50, 20), 98); // 50 × 1.95 = 97.5 → 98
+  assert.equal(enemyWaveDefense(25, 5), 30); // 25 × 1.20
 });
 
 test("crit hits flow through projectiles and surface as snapshot hitCrit (rev9)", () => {
@@ -678,7 +732,10 @@ test("crit hits flow through projectiles and surface as snapshot hitCrit (rev9)"
 test("killing direct hit logs a snapshot death event (rev9b)", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
-  placeTower(sim, ctx, 5, 5, "cannon");
+  const tower = placeTower(sim, ctx, 5, 5, "cannon").entity!;
+  // Armor math (grunt defense 5): 30 − 5 = 25 one-shots a wave-1 grunt —
+  // the stock 12 dmg would only deal 7 and never kill within FRAMES.
+  tower.get(sim.comps.Tower).damage = 30;
   startWave(ctx);
   let deathCount = 0;
   for (let frame = 0; frame < FRAMES; frame++) {
@@ -758,8 +815,11 @@ test("campfire: throw winds up 0.15 s, then lands direct damage + burn (1 source
   assert.equal(st.damagePerSecond, 2, "Lv1 burn = 2 dps × 1.0");
   assert.equal(st.sources!.filter((s: number) => s !== 0).length, 1, "exactly one source");
   const hp = e.get(sim.comps.Health).current;
-  // Direkttreffer (6, ggf. Crit 6.6) + gedeckelte Burn-Ticks (~1 bei 2 dps).
-  assert.ok(hp <= 494 && hp >= 491, `hp after hit + burn ticks: ${hp}`);
+  // Direkttreffer (6, ggf. Crit 6.6) trifft aufgrunt defense 5 → 6 − 5 = 1
+  // (Crit: 6.6 − 5 = 1.6 → round-up 2); Burn-Ticks ~1.2 bei 2 dps (fire vs
+  // physical = 1.0×). Armor gilt NUR für Direkttreffer — die DoT-Ticks
+  // laufen ungemindert.
+  assert.ok(hp <= 498 && hp >= 496, `hp after hit + burn ticks: ${hp}`);
 });
 
 test("campfire burn: 1 source stays 1x; 3 sources stack to 3x (cap)", () => {
@@ -1833,8 +1893,9 @@ test("M10a: aoe splash — everyone within the impact radius takes full damage, 
 
   sim.world.step(DT, ctx);
 
-  assert.equal(atPoint.get(Health).current, 100000 - 12, "enemy at the impact point takes full damage");
-  assert.equal(inRadius.get(Health).current, 100000 - 12, "enemy within splash radius takes full damage");
+  // Splash damage routes through applyHit → grunt defense 5 applies: 12 − 5 = 7.
+  assert.equal(atPoint.get(Health).current, 100000 - 7, "enemy at the impact point takes full (post-armor) damage");
+  assert.equal(inRadius.get(Health).current, 100000 - 7, "enemy within splash radius takes full (post-armor) damage");
   assert.equal(outside.get(Health).current, 100000, "enemy outside splash radius untouched");
   assert.equal(sim.world.query(Projectile).length, 0, "projectile removed after impact");
 });
