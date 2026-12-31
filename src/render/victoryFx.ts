@@ -113,24 +113,40 @@ export class VictoryFX {
 
   /** 3D radial burst. */
   burst(x: number, y: number, z: number, c0: Col, c1: Col, n: number, speed: number, gravity: number, life: number, size: number, drag = 0.9) {
-    for (let i = 0; i < n; i++) {
+    const count = Math.round(n * 1.25);
+    const big = size * 1.9; // readable from the wide victory shot
+    for (let i = 0; i < count; i++) {
       const th = rnd(0, TAU);
       const cp = rnd(-1, 1);
       const sp = Math.sqrt(1 - cp * cp);
       const s = speed * rnd(0.7, 1.3);
       this.fx.emitGlow({
         x, y, z, vx: sp * Math.cos(th) * s, vy: cp * s, vz: sp * Math.sin(th) * s,
-        life: life * rnd(0.8, 1.2), size, size1: size * 0.3, c0, c1, drag, gravity, stretch: 0.45, fadePow: 1,
+        life: life * rnd(0.8, 1.2), size: big, size1: big * 0.3, c0, c1, drag, gravity, stretch: 0.45, gain: 1.4, fadePow: 0.9,
       });
     }
   }
 
-  /** A rocket climbing `h` units in `dur` seconds (stationary sprites stepped along the path), then `onBurst`. */
+  /**
+   * A rocket climbing `h` units in `dur` seconds, then `onBurst`. Built to read against a bright,
+   * golden scene: big HDR head with a white core, plus a DARK smoke trail (subtractive) for contrast.
+   */
   private rocket(x: number, y: number, z: number, c0: Col, c1: Col, h: number, dur: number, onBurst: (x: number, y: number, z: number) => void) {
-    const n = 10;
+    // launch flash: makes clear which tower fired
+    this.fx.emitGlow({ x, y, z, life: 0.18, size: 0.7, size1: 1.3, c0, c1, gain: 1.4, fadePow: 1.4 });
+    this.fx.ring(x, 0.09, z, 0.8, 0.35, c0[0], c0[1], c0[2]);
+    const n = 16;
     for (let k = 0; k <= n; k++) {
       this.schedule((dur * k) / n, () => {
-        this.fx.emitGlow({ x: x + rnd(-0.03, 0.03), y: y + h * (k / n), z: z + rnd(-0.03, 0.03), life: 0.22, size: 0.22, size1: 0.06, c0, c1, gain: 0.9, fadePow: 1.2 });
+        const py = y + h * (k / n);
+        this.fx.emitGlow({ x, y: py, z, life: 0.32, size: 0.55, size1: 0.14, c0, c1, gain: 1.6, fadePow: 1.1 });
+        this.fx.emitGlow({ x, y: py, z, life: 0.14, size: 0.24, c0: [1, 1, 0.95], gain: 1.5, fadePow: 1 });
+        if (k % 2 === 0) {
+          this.fx.emitSmoke({
+            x, y: py - 0.15, z, vx: rnd(-0.1, 0.1), vy: rnd(-0.1, 0.2), vz: rnd(-0.1, 0.1),
+            life: 1.1, size: 0.22, size1: 0.6, c0: [0.6, 0.6, 0.65], c1: [0.35, 0.35, 0.4], gain: 0.55, fadePow: 1,
+          });
+        }
       });
     }
     this.schedule(dur, () => onBurst(x, y + h, z));
@@ -155,15 +171,15 @@ export class VictoryFX {
             this.accent(bx, by, bz, tier);
           });
         case "sniper": {
-          for (let i = 0; i < 14; i++) {
-            const fade = 1 - i * 0.04;
-            this.fx.emitGlow({ x, y: y + i * 0.55, z, life: 0.11 + i * 0.005, size: 0.2 * fade, c0: [1, 0.3, 0.38], gain: 1, fadePow: 1 });
-            this.fx.emitGlow({ x, y: y + i * 0.55, z, life: 0.09, size: 0.09 * fade, c0: [1, 0.92, 0.92], gain: 1, fadePow: 1 });
+          for (let i = 0; i < 24; i++) {
+            const fade = 1 - i * 0.022;
+            this.fx.emitGlow({ x, y: y + i * 0.3, z, life: 0.45 + i * 0.008, size: 0.5 * fade, c0: [1, 0.25, 0.35], gain: 1.6, fadePow: 1.2 });
+            this.fx.emitGlow({ x, y: y + i * 0.3, z, life: 0.3, size: 0.22 * fade, c0: [1, 0.92, 0.92], gain: 1.5, fadePow: 1 });
           }
           this.fx.ring(x, 0.09, z, 0.5, 0.3, 1, 0.3, 0.4);
           this.schedule(0.1, () => {
-            this.fx.emitGlow({ x, y: y + 7.7, z, life: 0.25, size: 0.7, size1: 1.4, c0: RED0, c1: RED1, fadePow: 1.5 });
-            this.accent(x, y + 7.7, z, tier);
+            this.fx.emitGlow({ x, y: y + 7.0, z, life: 0.25, size: 0.7, size1: 1.4, c0: RED0, c1: RED1, fadePow: 1.5 });
+            this.accent(x, y + 7.0, z, tier);
           });
           return;
         }

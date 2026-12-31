@@ -6,13 +6,14 @@ import { CameraController } from "./camera.ts";
 import { FX } from "./vfx.ts";
 import type { Sim } from "../sim/sim.ts";
 import type { GameContext } from "../sim/context.ts";
-import { MAPS, NPC_DEFS, TOWER_DEFS } from "../data/types.ts";
+import { MAPS, NPC_DEFS, TOWER_DEFS, ENEMY_DEFS } from "../data/types.ts";
 import type { BuildTarget } from "../data/types.ts";
 import { PlacementController } from "./placement.ts";
 import { SelectionController } from "./selection.ts";
 import { EntitySyncController } from "./entitySync.ts";
 import { TOWER_GLOW_ANCHORS } from "./meshes.ts";
 import { VictoryFX } from "./victoryFx.ts";
+import { EnemyFleet } from "./enemies.ts";
 
 export class Game {
   private scene!: Scene;
@@ -67,6 +68,13 @@ export class Game {
   private tossAcc = 0;
   private crystalSpin = 0;
   private victoryFx!: VictoryFX;
+  // Kill-cam: by the time the camera arrives the real last enemy is long gone, so we remember the
+  // enemies alive in the previous frame and replay the last one with our own one-instance fleet.
+  private ghost!: EnemyFleet;
+  private lastEnemies: Array<{ id: number; defId: string; x: number; z: number; dx: number; dz: number }> = [];
+  private kill: { defId: string; x: number; z: number } | null = null;
+  private ghostTint = new THREE.Color();
+  private readonly noIds = new Set<number>();
   private lights!: THREE.Group;
   private goldLights: Array<{ light: THREE.Light; color: THREE.Color; ground?: THREE.Color; intensity: number }> = [];
   private skyMat: THREE.MeshBasicMaterial | null = null;
@@ -74,12 +82,13 @@ export class Game {
   onMilestone?: (wave: number) => void;
   /** seconds from the victory trigger; tune the choreography here */
   static readonly VICTORY = {
-    killCam: 1.4, // slow-motion look at the last enemy
-    pull: 2.4, // the spawn vortex starts to pinch shut (over 1.2 s)
-    collapse: 3.6, // flash + the cave comes down
-    toTower: 6.0, // camera flies back to the beacon
-    celebrate: 7.2, // cheering, volleys, pillar of light, petals, birds
-    ui: 10.5, // victory screen allowed
+    death: 1.1, // the replayed last enemy bursts (slow motion), camera already there
+    killCam: 2.2, // camera leaves for the cave
+    pull: 3.0, // the spawn vortex starts to pinch shut
+    collapse: 4.2, // flash + the cave comes down
+    toTower: 6.6, // camera flies back to the beacon (wide shot)
+    celebrate: 7.4, // cheering, volleys, pillar of light, petals, birds
+    ui: 11.5, // victory screen allowed
   };
   static readonly MILESTONE_LEN = 6.0;
   // Placement indicator: tile highlight + range ring + hover state.
@@ -128,6 +137,8 @@ export class Game {
     this.threeScene.add(...this.particles.meshes);
     this.victoryFx = new VictoryFX(this.particles, map.width, map.height);
     this.threeScene.add(...this.victoryFx.meshes);
+    this.ghost = new EnemyFleet(ENEMY_DEFS, 2);
+    this.threeScene.add(...this.ghost.meshes);
     this.collectGolden();
 
     // ECS-to-render sync: enemy fleet + hp bars, projectile visuals, tower
@@ -146,10 +157,6 @@ export class Game {
   // provider closure handed to it in start().
   setContext(ctx: GameContext) {
     this.ctx = ctx;
-    // New run: re-sync the milestone counter WITHOUT firing — the fresh ctx
-    // starts at milestoneSeq 0, and the old run's value would otherwise
-    // trigger a bogus "Wave 0 cleared!" banner on the first frame.
-    this.prevMilestoneSeq = ctx.milestoneSeq;
     this.endDefeat(); // restart: camera back, tower rebuilt, HUD visible again
     this.endVictory();
   }
@@ -243,6 +250,65 @@ export class Game {
     this.scene.setBirdsCelebrate(false);
   }
 
+  // Remember who is still alive (only worth it when few are left: that is when a wave ends).
+  private trackEnemies() {
+    const snap = this.entitySync.getSnapshot();
+    if (!snap || snap.enemies.length === 0 || snap.enemies.length > 12) return;
+    this.lastEnemies = snap.enemies.map((e) => {
+      const p = this.lastEnemies.find((o) => o.id === e.id);
+      const moved = !!p && Math.hypot(e.x - p.x, e.z - p.z) > 1e-4;
+      return { id: e.id, defId: e.defId, x: e.x, z: e.z, dx: moved ? e.x - p!.x : (p?.dx ?? 0), dz: moved ? e.z - p!.z : (p?.dz ?? 0) };
+    });
+  }
+
+  /** Puts the last killed enemy back on the field for the kill-cam. False if there was no kill. */
+  private setupKill(): boolean {
+    const d = this.entitySync.getLastDeath();
+    const beacon = this.scene.shrineWorld;
+    let best: (typeof this.lastEnemies)[number] | null = null;
+    let bestDist = Infinity;
+    for (const e of this.lastEnemies) {
+      const dist = d ? Math.hypot(e.x - d.x, e.z - d.z) : 0;
+      if (dist < bestDist) {
+        best = e;
+        bestDist = dist;
+      }
+    }
+    // an enemy that walked into the beacon was not killed: nothing to celebrate up close
+    if (!best || Math.hypot(best.x - beacon.x, best.z - beacon.z) < 0.9) return false;
+    const def = ENEMY_DEFS[best.defId];
+    if (!def) return false;
+    this.kill = { defId: best.defId, x: best.x, z: best.z };
+    // two placements give the ghost the right heading (it derives yaw from movement)
+    this.ghost.update(1 / 60);
+    this.ghostTint.setRGB(1, 1, 1);
+    this.ghost.upsert(1, def, best.x - best.dx, best.z - best.dz, this.ghostTint, 0);
+    this.ghost.upsert(1, def, best.x, best.z, this.ghostTint, 0);
+    return true;
+  }
+
+  // The replayed death: the enemy flashes white, squashes, bursts.
+  private updateKill(dt: number) {
+    if (!this.kill) return;
+    const V = Game.VICTORY;
+    const k = this.kill;
+    const def = ENEMY_DEFS[k.defId];
+    this.ghost.update(dt * this.timeScale);
+    if (this.victoryT < V.death) {
+      const f = Math.min(1, Math.max(0, (this.victoryT - (V.death - 0.3)) / 0.3));
+      this.ghostTint.setScalar(1 + f * 1.8);
+      this.ghost.upsert(1, def, k.x, k.z, this.ghostTint, f);
+      return;
+    }
+    this.ghost.syncActive(this.noIds); // gone
+    const big = def.health >= 300 ? 2.4 : def.health >= 60 ? 1.5 : 1.1;
+    this.particles.enemyDeath(k.x, k.z, def.color[0], def.color[1], def.color[2], big);
+    this.particles.burst(k.x, 0.5, k.z, 4.5, 0.9, 1.0, 0.85, 0.35, 24); // golden finishing burst
+    this.particles.ring(k.x, 0.1, k.z, 2.0, 0.6, 1.0, 0.8, 0.35);
+    this.camera.addShake(0.35);
+    this.kill = null;
+  }
+
   private beginVictory() {
     const V = Game.VICTORY;
     this.victoryT = 0;
@@ -252,11 +318,12 @@ export class Game {
     this.clearSelected();
     this.clearHover();
     this.camera.setLocked(true);
-    const d = this.entitySync.getLastDeath();
-    if (d) {
-      this.camera.flyTo(d.x, d.z, { height: 0.5, distance: 5.2, pitch: 0.5, yawOffset: 0.15, duration: 0.7 });
+    if (this.setupKill()) {
+      const k = this.kill!;
+      // a fast whip-pan: the ghost is already standing there when we arrive
+      this.camera.flyTo(k.x, k.z, { height: 0.45, distance: 4.6, pitch: 0.5, yawOffset: 0.15, duration: 0.5 });
     } else {
-      this.victoryT = V.killCam; // no last kill known: skip the kill-cam
+      this.victoryT = V.killCam; // no kill to show: go straight to the cave
     }
     document.body.classList.add("cinematic");
   }
@@ -284,6 +351,9 @@ export class Game {
     this.goldenTarget = 0;
     this.victoryFx.reset();
     this.entitySync?.setCheering(false);
+    this.ghost.clear();
+    this.kill = null;
+    this.lastEnemies = [];
     if (this.scene) {
       this.scene.resetCave();
       this.scene.setCavePull(0);
@@ -304,6 +374,7 @@ export class Game {
       this.victoryT += dt;
       const t = this.victoryT;
       this.timeScale += ((t < V.killCam ? 0.3 : 1) - this.timeScale) * Math.min(1, dt * 6);
+      this.updateKill(dt);
       if (!(this.vStep & 1) && t >= V.killCam) {
         this.vStep |= 1;
         const c = this.scene.caveWorld;
@@ -324,8 +395,13 @@ export class Game {
       }
       if (!(this.vStep & 4) && t >= V.toTower) {
         this.vStep |= 4;
+        // wide, low shot: looks a bit above the horizon so pillar, birds and volleys are in frame;
+        // the target sits between beacon and board so the towers are visible too
         const p = this.scene.shrineWorld;
-        this.camera.flyTo(p.x, p.z, { height: 1.4, distance: 8.5, pitch: 0.42, yawOffset: 0.5, duration: 1.6 });
+        const map = this.ctx.map;
+        const tx = p.x + (map.width / 2 - p.x) * 0.35;
+        const tz = p.z + (map.height / 2 - p.z) * 0.35;
+        this.camera.flyTo(tx, tz, { height: 2.4, distance: 17, pitch: 0.32, yawOffset: 0.5, duration: 1.8 });
       }
       if (!(this.vStep & 8) && t >= V.celebrate) {
         this.vStep |= 8;
@@ -421,8 +497,6 @@ export class Game {
   // re-attached and the camera re-focuses on the new board center.
   loadMap(_mapId: string, ctx: GameContext) {
     this.ctx = ctx;
-    // New run (world switch): same milestone re-sync as setContext().
-    this.prevMilestoneSeq = ctx.milestoneSeq;
     this.endDefeat();
     this.endVictory();
     const map = ctx.map;
@@ -523,6 +597,7 @@ export class Game {
     // (+ death-burst diffs), projectile visuals (+ impact diffs), towers
     // (+ tier attachments, turret yaw smoothing, muzzle glow, pruning).
     this.entitySync.update(dtS, this.simTime);
+    this.trackEnemies();
 
     // 3. Particles & shockwaves
     this.particles.update(dtS, this.camera.camera);
