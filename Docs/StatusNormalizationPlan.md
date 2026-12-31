@@ -11,9 +11,13 @@
 > **65/65 green** (~327 ms; grew from an earlier 61/61 snapshot). Every
 > consumer below was grep-verified against the repo.
 >
-> **Status: plan-only (pre-implementation audit merged 2026-12-31), no code
-> changes yet.** Core design decisions §4.1–§4.6 locked except one quick
-> line check on `src/sim/systems/movement.ts` (`frozenFor`) before Phase 4.
+> **Status: ✅ COMPLETE — Phases 0–8 all implemented and committed.**
+> Final state: `npm run typecheck` clean, `node --test` **74/74 green**
+> (65 baseline + 9 new Phase 8 regression tests, ~0.39 s).
+> Core design decisions §4.1–§4.6 held exactly as locked — no balance changes
+> and no new mechanics; the Phase 4 `movement.ts` `frozenFor` quick check found
+> nothing to edit. Adding a new DoT is now data-only (`DotKind` + `DOT_RULES` +
+> one i18n label), as intended.
 
 ---
 
@@ -320,7 +324,7 @@ Because inserting `dots, slow` before `crit` breaks existing positional calls (`
 | 5 | `SnapshotEnemy.dots` + `resistSeq: Partial<Record<"slow" \| DotKind, number>>`; render iterates `dots` (popup split generalized, `firefx.dotFx` with frostbite no-op, `shotfx` cues keyed); re-point snapshot resistSeq assertions (`:1737–1738`) | `src/data/types.ts`, `src/sim/snapshot.ts`, `src/render/entitySync.ts`, `src/render/firefx.ts`, `src/render/shotfx.ts`, `src/sim/sim.test.ts` |
 | 6 | UI view-model, float panel & DebugPanel iterate `dots` (using a `DotKind → i18n key` registry; the frost-battery `freezeMeterMult` row stays explicitly frostbite-paired); **remove** old fields from defs (`frost` tower, `fireThrowerNpc`), the dual-emit shims in `towerStats()`/`npcStats()`, the `Payload.status` / `Payload.frostbite` / `NpcDef.burn` fields + the `StatusEffect` / `StatusPayload` / `FrostbitePayload` types, the legacy `Tower`/`Projectile` fields, **and retire the `applyBurnStatus` / `applyFrostbite` wrappers** (§4.6 is superseded here: the 21 helper-based test calls move to `applyStackedDot` / `applyFrostbiteMeter`, no expected value changes) + fixture `status: null, frostbite: null` (`:1930`) | `src/main.tsx`, `src/ui/store.ts`, `src/ui/hud.tsx`, `src/ui/DebugPanel.tsx`, `src/i18n/locales/en.ts`, `src/i18n/locales/de.ts`, `src/data/types.ts`, `src/sim/world.ts`, `src/sim/build.ts`, `src/sim/systems/attack.ts`, `src/sim/systems/targeting.ts`, `src/sim/sim.test.ts` |
 | 7 | `DamageStats.byDot` + `recordDamage(DamageKind = "direct" \| DotKind)`; drop the `burn`/`frostbite` buckets. `src/sim/systems/dots.ts` needed **no code edits** — it already passes the `DotKind` variable to `recordDamage`, so it compiles unchanged under `DamageKind` (the `else`-branch narrows cleanly to `DotKind`) | `src/sim/stats.ts`, `Docs/RunStatsPlan.md` note |
-| 8 | Add new regression tests (§6); full green | `src/sim/sim.test.ts` |
+| 8 | ✅ DONE — **test-only**, no production code touched. 9 regression tests for §6 items 1–5: `recordDamage` keyed-bucket isolation with a hypothetical `"poison"` kind (the old `else`-trap), frost tower → `Dots` → `byDot.frostbite` end-to-end, `NpcDef.dots.burn` → campfire ember → `byDot.burn`, per-kind resistance / `softRoll` isolation (§4.1), and the `applyStackedDot` + frostbite expiry-frame edge cases. Suite **74/74** green, typecheck clean | `src/sim/sim.test.ts` |
 
 ---
 

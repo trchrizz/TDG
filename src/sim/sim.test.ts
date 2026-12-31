@@ -12,7 +12,8 @@ import { placeBuilding, upgradeBuilding, sellBuilding, buildingAt } from "./buil
 import { buildingStats, npcStats, effectiveCrit, towerStats } from "./world.ts";
 import { applyStackedDot, applyFrostbiteMeter, applyHit } from "./systems/attack.ts";
 import { buildSnapshot } from "./snapshot.ts";
-import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, SOFT_STATUS_RULES, type RouteName } from "../data/types.ts";
+import { createStats, recordDamage } from "./stats.ts";
+import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, SOFT_STATUS_RULES, NPC_DEFS, DOT_RULES, elementMultiplier, type RouteName, type DotKind } from "../data/types.ts";
 import { enemyWaveDefense } from "../data/scaling.ts";
 
 const DT = 1 / 60;
@@ -1952,4 +1953,275 @@ test("M10a: aoe splash — everyone within the impact radius takes full damage, 
   assert.equal(inRadius.get(Health).current, 100000 - 7, "enemy within splash radius takes full (post-armor) damage");
   assert.equal(outside.get(Health).current, 100000, "enemy outside splash radius untouched");
   assert.equal(sim.world.query(Projectile).length, 0, "projectile removed after impact");
+});
+
+// =============================================================================
+// StatusNormalizationPlan.md §6 — regression tests for the completed plan.
+// They pin the four invariants the rework must never lose: the keyed DoT state,
+// the per-kind resistance/roll rules (§4.1), the stats attribution, and the
+// frostbite expiry-frame edge cases.
+// =============================================================================
+
+test("phase 8: recordDamage keys byDot per DotKind — a new kind never falls into frostbite", () => {
+  // The old recordDamage had an `else` branch that silently routed EVERY
+  // non-direct kind into the frostbite bucket. With DamageKind = "direct" |
+  // DotKind a third kind gets its own slot instead of poisoning frostbite.
+  const stats = createStats();
+  const alienKind = "poison" as unknown as DotKind; // not a real DotKind — runtime proof only
+
+  recordDamage(stats, 10, "physical", alienKind);
+  assert.equal(stats.damage.byDot[alienKind], 10, "the alien kind lands in its own bucket");
+  assert.equal(stats.damage.byDot.frostbite ?? 0, 0, "frostbite bucket stays untouched");
+  assert.equal(stats.damage.dot, 10, "dot is the sum over byDot");
+  assert.equal(stats.damage.total, 10);
+  assert.equal(stats.damage.direct, 0);
+  assert.equal(stats.damage.byElement.physical, 10, "byElement still tracks the source element");
+
+  // A real kind alongside it — both buckets coexist, nothing overwrites.
+  recordDamage(stats, 4, "fire", "burn");
+  assert.equal(stats.damage.byDot.burn, 4);
+  assert.equal(stats.damage.byDot[alienKind], 10);
+  assert.equal(stats.damage.dot, 14);
+  assert.equal(stats.damage.total, 14);
+  assert.equal(stats.damage.direct, 0, "DoT damage never counts as direct");
+
+  recordDamage(stats, 5, "ice", "direct");
+  assert.equal(stats.damage.direct, 5);
+  assert.equal(stats.damage.dot, 14, "direct hits stay out of the DoT sum");
+  assert.equal(stats.damage.total, 19);
+});
+
+test("phase 8: end-to-end frost hit → Dots.frostbite ticks into stats.damage.byDot.frostbite", () => {
+  assert.ok(towerStats("frost", 0).dots?.frostbite, "frost tower declares dots.frostbite");
+
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const placed = placeTower(sim, ctx, 7, 5, "frost");
+  assert.equal(placed.ok, true, "frost tower placement");
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e.get(sim.comps.Position).x = 6.0;
+  e.get(sim.comps.Position).y = 6.5;
+  e.get(sim.comps.Enemy).waypointIndex = 2;
+
+  let hitFrame = -1;
+  for (let f = 0; f < 300; f++) {
+    sim.world.step(DT, ctx);
+    if (dotEntry(e, sim.comps, "frostbite")) {
+      hitFrame = f;
+      break;
+    }
+  }
+  assert.ok(hitFrame >= 0, "frost tower must land a hit within 300 frames");
+  assert.ok((ctx.stats.damage.byDot.frostbite ?? 0) > 0, "the first DoT tick is already recorded");
+
+  // Sell → no further direct hits, so the HP drop measures frostbite alone.
+  assert.equal(sellTower(sim, ctx, placed.entity!).ok, true, "sell after the first hit");
+  const hpBefore = e.get(sim.comps.Health).current;
+  step(sim, ctx, 60); // 1 s of pure frostbite (grunt statusResistance 0)
+  const mult = elementMultiplier(DOT_RULES.frostbite.element, e.get(sim.comps.Enemy).element);
+  const drop = hpBefore - e.get(sim.comps.Health).current;
+  assert.ok(Math.abs(drop - 1.2 * mult) < 1e-6, `1 s of frostbite ≈ ${1.2 * mult} hp (got ${drop.toFixed(4)})`);
+
+  assert.ok((ctx.stats.damage.byDot.frostbite ?? 0) > 0, "frostbite ticks attributed to byDot.frostbite");
+  assert.ok(ctx.stats.damage.dot >= ctx.stats.damage.byDot.frostbite!, "dot is the sum over byDot");
+  assert.equal(ctx.stats.damage.direct > 0, true, "the direct hit is still counted separately");
+});
+
+test("phase 8: NpcDef.dots.burn → campfire ember → burn ticks into stats.damage.byDot.burn", () => {
+  assert.ok(NPC_DEFS.fireThrowerNpc.dots?.burn, "fire thrower declares dots.burn");
+  assert.equal("burn" in NPC_DEFS.fireThrowerNpc, false, "no legacy status field left on the def");
+
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  assert.equal(placeBuilding(sim, ctx, 6, 5, "campfire").ok, true);
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 500);
+  e.get(sim.comps.Position).x = 6.5;
+  e.get(sim.comps.Position).y = 6.5;
+  e.get(sim.comps.Enemy).waypointIndex = 2;
+
+  step(sim, ctx, 60); // windup 0.15 s + flight + ~0.85 s of burn ticks
+  const b = burnView(e, sim.comps);
+  assert.ok(b, "campfire ember applied burn");
+  assert.equal(b!.kind, "burn");
+  assert.ok((ctx.stats.damage.byDot.burn ?? 0) > 0, "burn ticks attributed to byDot.burn");
+  assert.ok(ctx.stats.damage.dot >= ctx.stats.damage.byDot.burn!, "dot is the sum over byDot");
+  assert.equal(ctx.stats.damage.byDot.frostbite ?? 0, 0, "campfire never records frostbite");
+});
+
+test("phase 8: burn ignores scalar statusResistance (resistAt none) and ticks at full dps", () => {
+  assert.equal(DOT_RULES.burn.resistAt, "none", "§4.1: burn must NOT read statusResistance at tick");
+  assert.equal(DOT_RULES.burn.softRoll, true);
+
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const en = e.get(sim.comps.Enemy);
+  en.statusResistance = 0.8; // would cut a resistAt:"tick" DoT down to 20 %
+  en.immuneChance = 0;
+  const mult = elementMultiplier(DOT_RULES.burn.element, en.element);
+
+  const hp0 = e.get(sim.comps.Health).current;
+  applyStackedDot(sim.comps, e, "burn", 5, 3, 7, ctx);
+  assert.ok(burnView(e, sim.comps), "burn landed despite statusResistance 0.8");
+
+  step(sim, ctx, 6); // 0.1 s
+  const dealt = hp0 - e.get(sim.comps.Health).current;
+  const expected = 5 * mult * 0.1; // NO (1 − 0.8) factor
+  assert.ok(Math.abs(dealt - expected) < 1e-9, `burn ticks at full 5 dps × mult (got ${dealt}, expected ${expected})`);
+});
+
+test("phase 8: burn softRoll resist → no Dots entry, dotResistSeq.burn bumped, own source locked out", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e.get(sim.comps.Enemy).immuneChance = 0.5; // damped → 0.25
+
+  const realRng = ctx.rng;
+  ctx.rng = { next: () => 0 } as any; // 0 < 0.25 → resist
+  try {
+    applyStackedDot(sim.comps, e, "burn", 5, 3, 7, ctx);
+  } finally {
+    ctx.rng = realRng;
+  }
+
+  assert.equal(burnView(e, sim.comps), null, "resisted burn leaves no entry");
+  const sr = e.get(sim.comps.StatusResist);
+  assert.equal(sr.dotResistSeq.burn ?? 0, 1, "resist cue bumped per kind");
+  assert.ok((sr.dotLockouts.burn?.length ?? 0) > 0, "burn lockout populated");
+  assert.ok(
+    sr.dotLockouts.burn.some((b: { id: number; t: number }) => b.id === 7 && b.t > 0),
+    "the ignite's own source is locked out for resistLockout"
+  );
+  assert.equal((sr.dotLockouts.frostbite?.length ?? 0), 0, "no lockout leaks into another kind");
+});
+
+test("phase 8: frostbite never softRolls — immuneChance 1 still lands, ticks at (1 − statusResistance)", () => {
+  assert.equal(DOT_RULES.frostbite.resistAt, "tick", "§4.1: frostbite applies (1 − res) at tick time");
+  assert.equal(DOT_RULES.frostbite.softRoll, false, "§4.1: frostbite must NOT run the soft roll");
+
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  const en = e.get(sim.comps.Enemy);
+  en.statusResistance = 0.5;
+  en.immuneChance = 1; // 100 % — blocks a softRoll kind every single time
+
+  let rolls = 0;
+  const realRng = ctx.rng;
+  ctx.rng = { next: () => { rolls++; return 0; } } as any;
+  try {
+    applyStackedDot(sim.comps, e, "frostbite", 4, 3, 9, ctx);
+  } finally {
+    ctx.rng = realRng;
+  }
+
+  assert.equal(rolls, 0, "frostbite must not consume the run rng");
+  assert.ok(dotEntry(e, sim.comps, "frostbite"), "frostbite lands despite immuneChance 1");
+  const sr = e.has(sim.comps.StatusResist) ? e.get(sim.comps.StatusResist) : null;
+  assert.equal(sr?.dotResistSeq?.frostbite ?? 0, 0, "no resist cue for a non-rolling kind");
+  assert.equal(sr?.dotLockouts?.frostbite?.length ?? 0, 0, "no lockout for a non-rolling kind");
+
+  const mult = elementMultiplier(DOT_RULES.frostbite.element, en.element);
+  const hp0 = e.get(sim.comps.Health).current;
+  step(sim, ctx, 6); // 0.1 s
+  const dealt = hp0 - e.get(sim.comps.Health).current;
+  const expected = 4 * (1 - 0.5) * mult * 0.1;
+  assert.ok(Math.abs(dealt - expected) < 1e-9, `frostbite ticks at 50 % dps (got ${dealt}, expected ${expected})`);
+});
+
+test("phase 8: applyStackedDot with sourceId 0 still softRolls; a resisted fresh ignite leaves no ghost", () => {
+  // sourceId 0 is the empty-slot sentinel — it must NOT be mistaken for
+  // "already applied" (applyStackedDot comment: "never treat 0 as applied").
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+
+  // Resisted: immuneChance 0.5 → damped 0.25 > 0.1 → resist.
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e.get(sim.comps.Enemy).immuneChance = 0.5;
+  const realRng = ctx.rng;
+  ctx.rng = { next: () => 0.1 } as any;
+  try {
+    applyStackedDot(sim.comps, e, "burn", 5, 3, 0, ctx);
+  } finally {
+    ctx.rng = realRng;
+  }
+  assert.equal(burnView(e, sim.comps), null, "resisted fresh ignite leaves no entry");
+  assert.equal(e.has(sim.comps.Dots), false, "no ghost Dots component at all");
+  const sr = e.get(sim.comps.StatusResist);
+  assert.equal(sr.dotResistSeq.burn ?? 0, 1);
+  assert.ok(
+    sr.dotLockouts.burn.some((b: { id: number; t: number }) => b.id === 0 && b.t > 0),
+    "the sentinel source 0 is locked out like any source");
+
+  // Lands: 0.9 >= 0.25 → applies.
+  const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+  e2.get(sim.comps.Enemy).immuneChance = 0.5;
+  ctx.rng = { next: () => 0.9 } as any;
+  try {
+    applyStackedDot(sim.comps, e2, "burn", 5, 3, 0, ctx);
+  } finally {
+    ctx.rng = realRng;
+  }
+  const b = burnView(e2, sim.comps);
+  assert.ok(b, "unresisted fresh ignite applies");
+  assert.equal(b!.damagePerSecond, 5);
+  assert.equal(b!.remaining, 3);
+  assert.equal(e2.get(sim.comps.StatusResist)?.dotResistSeq?.burn ?? 0, 0, "no cue when it lands");
+});
+
+test("phase 8: frostbite maxStacks 1 — a second source refreshes dps and extends remaining, never stacks", () => {
+  assert.equal(DOT_RULES.frostbite.maxStacks, 1);
+
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
+
+  applyStackedDot(sim.comps, e, "frostbite", 2, 1.0, 1, ctx);
+  let fb = dotEntry(e, sim.comps, "frostbite")!;
+  assert.equal(fb.damagePerSecond, 2);
+  assert.equal(fb.remaining, 1.0);
+
+  // No free slot (maxStacks 1) → the refresh path runs WITHOUT a roll.
+  applyStackedDot(sim.comps, e, "frostbite", 5, 0.5, 2, ctx);
+  fb = dotEntry(e, sim.comps, "frostbite")!;
+  assert.equal(fb.damagePerSecond, 5, "max(dps/prevCount, unitDps) → 5, NOT 7");
+  assert.equal(fb.remaining, 1.0, "remaining = max(1.0, 0.5) — the shorter source never shortens it");
+
+  applyStackedDot(sim.comps, e, "frostbite", 1, 3.0, 3, ctx);
+  fb = dotEntry(e, sim.comps, "frostbite")!;
+  assert.equal(fb.damagePerSecond, 5, "max(5/1, 1) → 5 (a weaker source cannot dilute a strong one)");
+  assert.equal(fb.remaining, 3.0, "remaining = max(1.0, 3.0) — a longer source extends it");
+  assert.equal(dotEntry(e, sim.comps, "burn"), null, "other kinds untouched");
+});
+
+test("phase 8: frostbite expiry frame clamps the meter step — no false freeze on the last frame", () => {
+  const sim = createSim();
+  const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
+  const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000, 0); // speed 0 → stays put
+  const en = e.get(sim.comps.Enemy);
+  en.statusResistance = 0;
+  en.immuneChance = 0;
+
+  e.add(sim.comps.Slow, { factor: 0.5, remaining: 30 }); // slow outlives both frames
+  e.add(sim.comps.Dots, {
+    kinds: ["frostbite" as DotKind],
+    dps: [1.2],
+    remaining: [0.05], // < dt → the clamp path
+    sources: [[0]],
+  });
+  e.add(sim.comps.Freeze, { meter: 0.9, meterPerSecond: 1.0, frozenFor: 0, thawFor: 0, resistSeq: 0 });
+
+  // Frame 1: dt 0.2 > remaining 0.05. frost.ts runs IMMEDIATELY BEFORE dots.ts
+  // and must clamp with the very same min(dt, remaining) the tick uses.
+  sim.world.step(0.2, ctx);
+  const fz = e.get(sim.comps.Freeze);
+  assert.ok(Math.abs(fz.meter - 0.95) < 1e-9, `meter = 0.90 + 1.0 × 0.05 = 0.95 (got ${fz.meter})`);
+  assert.ok(fz.meter < 1, "an unclamped dt would have reached 1.10 and triggered a freeze");
+  assert.equal(fz.frozenFor, 0, "no false freeze on the expiry frame");
+  assert.equal(e.has(sim.comps.Dots), false, "frostbite expired → entry dropped, Dots deleted");
+  assert.ok((ctx.stats.damage.byDot.frostbite ?? 0) > 0, "the clamped tick still dealt damage");
+
+  // Frame 2: no frostbite left → hard meter reset, then full component cleanup.
+  sim.world.step(0.05, ctx);
+  assert.equal(e.has(sim.comps.Freeze), false, "Freeze deleted once meter + timers are all zero");
 });
