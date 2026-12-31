@@ -5,7 +5,6 @@ import type { GameContext } from "../context.ts";
 import { effectiveCrit } from "../world.ts";
 import { recordCrit, recordDamage } from "../stats.ts";
 import {
-  BURN_RULES,
   DOT_KINDS,
   DOT_RULES,
   FROST_RULES,
@@ -20,23 +19,155 @@ import {
 } from "../../data/types.ts";
 
 /**
- * Burn-Stacking pro Quelle (Plan v2 2c, geteilt von attack.ts +
- * projectile.ts): Max. BURN_RULES.maxStacks verschiedene Quellen
- * (Werfer-IDs). Ein bekannter Source refresht nur die Duration; ein neuer
- * belegt einen freien Slot und hebt die DPS auf Basis-DPS × Anzahl.
- * Downgrade-Schutz: die Basis-DPS wird
- * nie unter das Unit-DPS des aktuellen Treffers gedrückt; ein voll besetzter
- * Stack (4. Quelle) ändert nichts.
+ * Per-source fresh-ignite roll (Plan v2 2c, StatusNormalizationPlan.md §3.4).
  *
- * Phase 4 (FrostPlan): FRISCH-Ignite würfelt gegen die gedämpfte Chance
- * (immuneChance × SOFT_STATUS_RULES.immuneDamping — volles immuneChance
- * bleibt dem Harp-Freeze vorbehalten), PER SOURCE (= pro offenem Slot): ein
- * geworfener Source setzt seinen EIGENEN Lockout (StatusResist.burnLockouts)
- * und erhöht burnResistSeq (Render-Cue) — die anderen Slots würfeln
- * unabhängig weiter („roll per open slot", belohnt 3-Werfer-Setups).
- * Bekannte Sources (Refresh) und volle Stacks würfeln NIE
- * (fresh-apply-only). Ohne ctx (headless Fixtures) landet jeder Wurf
- * ungeprüft.
+ * ONLY kinds with `DOT_RULES[kind].softRoll === true` roll at all (burn: yes;
+ * frostbite: no — it has no soft immunity). The roll target is the DAMPED
+ * chance (immuneChance × SOFT_STATUS_RULES.immuneDamping — the full
+ * immuneChance stays reserved for the hard Freeze trigger). Lockouts are keyed
+ * by DotKind on `StatusResist.dotLockouts`, the render cue on
+ * `StatusResist.dotResistSeq`, and are tracked PER SOURCE (= per open slot): a
+ * failed ignite locks out only ITS OWN source and never blocks the other slots
+ * („roll per open slot" — rewards 3-thrower setups). Without ctx (headless
+ * fixtures) every application lands unrolled.
+ */
+function igniteAllowed(
+  c: SimComponents,
+  target: any,
+  kind: DotKind,
+  sourceId: number,
+  ctx?: GameContext
+): boolean {
+  if (!ctx) return true;
+  if (!DOT_RULES[kind].softRoll) return true; // frostbite & future hard kinds
+  const { StatusResist, Enemy } = c;
+  if (!target.has(StatusResist)) {
+    target.add(StatusResist, {
+      slowLockout: 0,
+      dotLockouts: {},
+      slowResistSeq: 0,
+      dotResistSeq: {},
+    });
+  }
+  const sr = target.get(StatusResist);
+  // Defensive: tolerate a legacy-shaped component (no dot maps yet).
+  let locks = sr.dotLockouts?.[kind];
+  if (!locks) {
+    locks = [];
+    if (!sr.dotLockouts) sr.dotLockouts = {};
+    sr.dotLockouts[kind] = locks;
+  }
+  // Lockout FIRST (a resisted source may not re-roll for
+  // SOFT_STATUS_RULES.resistLockout s — no flicker under fast fire rates),
+  // then the damped chance. Failure sets THIS source's lockout + bumps the
+  // per-kind cue; other sources are unaffected.
+  const lock = locks.find((b: { id: number; t: number }) => b.id === sourceId);
+  if (lock && lock.t > 0) return false; // locked out — no roll, no cue
+  const en = target.has(Enemy) ? target.get(Enemy) : null;
+  const immune = (en?.immuneChance ?? 0) * SOFT_STATUS_RULES.immuneDamping;
+  if (ctx.rng.next() < immune) {
+    if (lock) lock.t = SOFT_STATUS_RULES.resistLockout;
+    else locks.push({ id: sourceId, t: SOFT_STATUS_RULES.resistLockout });
+    if (!sr.dotResistSeq) sr.dotResistSeq = {};
+    sr.dotResistSeq[kind] = (sr.dotResistSeq[kind] ?? 0) + 1;
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Generic per-source DoT application (StatusNormalizationPlan.md §3.4/§4.5),
+ * driven by `DOT_RULES[kind]`: at most `maxStacks` distinct sources (thrower /
+ * tower entity ids). A KNOWN source only refreshes the duration; a NEW source
+ * takes a free slot and lifts the dps to base × source count. Downgrade
+ * protection: the base dps is never pushed below the current hit's unit dps, and
+ * a source beyond a full stack changes nothing.
+ *
+ * The ACTIVE-entry branch mirrors the legacy `applyBurnStatus` exactly —
+ * including the `sourceId === 0` sentinel guard (0 is BOTH the empty-slot
+ * marker and the legacy "tower" id, so `n` must stay >= 1 or the dps would be
+ * wiped to `baseDps * 0`). The FRESH/EXPIRED branch rolls BEFORE anything is
+ * written, so a resisted fresh ignite leaves NO zero-dps ghost entry.
+ *
+ * Stacking degeneracy for `maxStacks: 1` (frostbite): source A fresh →
+ * sources [A]; source B while A is active has no free slot → n = 1,
+ * prevCount = 1 → dps = max(A, B), remaining = max (plain refresh); A again →
+ * known source → refresh, no re-roll.
+ */
+export function applyStackedDot(
+  c: SimComponents,
+  target: any,
+  kind: DotKind,
+  unitDps: number,
+  duration: number,
+  sourceId: number,
+  ctx?: GameContext
+): void {
+  const { Dots } = c;
+  const maxStacks = DOT_RULES[kind].maxStacks;
+
+  const has = target.has(Dots);
+  let idx = -1;
+  if (has) {
+    const dots = target.get(Dots);
+    for (let i = 0; i < dots.kinds.length; i++) {
+      if (dots.kinds[i] === kind) {
+        idx = i;
+        break;
+      }
+    }
+    // An EXPIRED entry behaves like a fresh apply (no refresh path).
+    if (idx >= 0 && dots.remaining[idx] <= 0) idx = -1;
+  }
+
+  if (has && idx >= 0) {
+    const dots = target.get(Dots);
+    const sources: number[] = dots.sources[idx];
+    const known = sources.includes(sourceId);
+    let added = false;
+    if (!known) {
+      const free = sources.indexOf(0);
+      // Fresh slot → per-slot ignite roll. A KNOWN source (refresh) or a full
+      // stack never re-rolls — fresh-apply-only.
+      if (free >= 0 && igniteAllowed(c, target, kind, sourceId, ctx)) {
+        sources[free] = sourceId;
+        added = true;
+      }
+    }
+    const n = Math.max(1, sources.filter((s: number) => s !== 0).length); // 1..maxStacks
+    // prevCount = count BEFORE this hit — stops a 4th source on a full stack
+    // from dividing by n-1 and inflating the dps.
+    const prevCount = added ? n - 1 : n;
+    const baseDps = Math.max(dots.dps[idx] / Math.max(1, prevCount), unitDps);
+    dots.dps[idx] = baseDps * n;
+    dots.remaining[idx] = Math.max(dots.remaining[idx], duration); // Refresh
+    return;
+  }
+
+  // Fresh/expired apply → the igniting source rolls BEFORE anything is stored.
+  if (!igniteAllowed(c, target, kind, sourceId, ctx)) return;
+  const slots: number[] = new Array(maxStacks).fill(0);
+  slots[0] = sourceId;
+  if (!has) {
+    target.add(Dots, {
+      kinds: [kind],
+      dps: [unitDps],
+      remaining: [duration],
+      sources: [slots],
+    });
+    return;
+  }
+  const dots = target.get(Dots);
+  dots.kinds.push(kind);
+  dots.dps.push(unitDps);
+  dots.remaining.push(duration);
+  dots.sources.push(slots);
+}
+
+/**
+ * Legacy burn entry point — now a thin wrapper over the generic stacker.
+ * Kept exported with its unchanged signature until Phase 6 so the direct
+ * helper-based tests (and any future caller) keep working (§4.6).
  */
 export function applyBurnStatus(
   c: SimComponents,
@@ -44,81 +175,9 @@ export function applyBurnStatus(
   unitDps: number,
   duration: number,
   sourceId: number,
-  // Phase 4: enables the damped fresh-ignite roll. Without ctx (headless
-  // fixtures / legacy callers) every application lands unrolled.
   ctx?: GameContext
-) {
-  const { Status, StatusResist, Enemy } = c;
-
-  // Phase 4 fresh-ignite roll, per source: lockout first (a resisted source
-  // may not re-roll for SOFT_STATUS_RULES.resistLockout s — no flicker under
-  // fast fire rates), then the DAMPED chance. Failure sets THIS source's
-  // lockout + bumps burnResistSeq; other sources are unaffected.
-  const igniteAllowed = (): boolean => {
-    if (!ctx) return true;
-    if (!target.has(StatusResist)) {
-      target.add(StatusResist, {
-        slowLockout: 0,
-        burnLockouts: [],
-        slowResistSeq: 0,
-        burnResistSeq: 0,
-      });
-    }
-    const sr = target.get(StatusResist);
-    const lock = sr.burnLockouts.find((b: { id: number; t: number }) => b.id === sourceId);
-    if (lock && lock.t > 0) return false; // locked out — no roll, no cue
-    const en = target.has(Enemy) ? target.get(Enemy) : null;
-    const immune = (en?.immuneChance ?? 0) * SOFT_STATUS_RULES.immuneDamping;
-    if (ctx.rng.next() < immune) {
-      if (lock) lock.t = SOFT_STATUS_RULES.resistLockout;
-      else sr.burnLockouts.push({ id: sourceId, t: SOFT_STATUS_RULES.resistLockout });
-      sr.burnResistSeq++;
-      return false;
-    }
-    return true;
-  };
-
-  if (target.has(Status)) {
-    const cur = target.get(Status);
-    if (cur.remaining > 0 && cur.kind === "burn") {
-      const sources: number[] =
-        cur.sources ?? new Array(BURN_RULES.maxStacks).fill(0);
-      const known = sources.includes(sourceId);
-      let added = false;
-      if (!known) {
-        const free = sources.indexOf(0);
-        // Fresh slot → per-slot ignite roll (Phase 4). A KNOWN source
-        // (refresh) or a full stack never re-rolls — fresh-apply-only.
-        if (free >= 0 && igniteAllowed()) {
-          sources[free] = sourceId;
-          added = true;
-        }
-      }
-      // >= 1 guards the sentinel collision (rev10): sourceId 0 is BOTH the
-      // empty-slot marker and the legacy "tower" id — a 0-source hit used to
-      // compute n = 0 and wipe DPS to baseDps * 0. Real sources always pass a
-      // > 0 entity id (npc.id / tower.id); a 0 hit now degrades to a plain
-      // refresh instead of killing the burn.
-      const n = Math.max(1, sources.filter((s) => s !== 0).length); // 1..3
-      // prevCount = Anzahl VOR diesem Treffer — verhindert, dass eine 4.
-      // Quelle bei vollem Stack durch n-1 dividiert und die DPS aufbläht.
-      const prevCount = added ? n - 1 : n;
-      const baseDps = Math.max(cur.damagePerSecond / Math.max(1, prevCount), unitDps);
-      cur.sources = sources;
-      cur.damagePerSecond = baseDps * n;
-      cur.remaining = Math.max(cur.remaining, duration); // Refresh
-      return;
-    }
-  }
-  // Fresh burn on the enemy → the igniting source rolls first (Phase 4).
-  if (!igniteAllowed()) return;
-  target.add(Status, {
-    kind: "burn",
-    factor: 0,
-    damagePerSecond: unitDps,
-    remaining: duration,
-    sources: [sourceId, ...new Array(BURN_RULES.maxStacks - 1).fill(0)],
-  });
+): void {
+  applyStackedDot(c, target, "burn", unitDps, duration, sourceId, ctx);
 }
 
 /**
@@ -168,9 +227,9 @@ export function applySlowStatus(
     if (!target.has(StatusResist)) {
       target.add(StatusResist, {
         slowLockout: 0,
-        burnLockouts: [],
+        dotLockouts: {},
         slowResistSeq: 0,
-        burnResistSeq: 0,
+        dotResistSeq: {},
       });
     }
     const sr = target.get(StatusResist);
@@ -189,22 +248,59 @@ export function applySlowStatus(
 }
 
 /**
- * Frostbite-DoT application (FrostPlan v2 Step 5 + Phases 2–3 + Phase 4,
- * geteilt von attack.ts + projectile.ts). Refresh-Semantik wie Burn:
- * dps = max(cur, new), remaining = max(cur, duration), meterPerSecond =
- * max(cur, new).
+ * Frostbite freeze-meter step (StatusNormalizationPlan.md §4.5 — kept as a
+ * small dedicated helper instead of forcing Freeze logic into DOT_RULES).
+ * Called by `applyDot` right after the generic `applyStackedDot`.
  *
- * Phase 4: es gibt KEINEN Slow-Requirement mehr — ein resistierter Slow
- * blockt nur die Movement-Penalty, der DoT tickt trotzdem ("resisted slow
- * does NOT block Frostbite"). Der Freeze-METER behält seinen Slow-Gate
- * (slowActive, unabhängig vom Factor — ein Factor-0-Slow aus res 1.0 zählt
- * weiterhin; gleiche Regel wie frost.ts): Frost-Fortschritt verlangt einmal
- * durchpunchen der weichen Immunisierung.
+ * - `Freeze.meterPerSecond` keeps the MAXIMUM (highest active tower wins),
+ * - the hit burst adds `meterPerHit × (1 − min(res, meterResistCap))` ONLY
+ *   while slowed + not frozen + not thawing (same gate as frost.ts),
+ * - it NEVER runs the immuneChance roll — frost.ts owns the single
+ *   `meter >= 1` check and roll later on the same frame.
  *
- * Hit-based meter (Phase 2): adds `meterPerHit × (1 − min(res, meterResistCap))`
- * ONLY while slowed + not frozen + not thawing (same gate as frost.ts). Never
- * runs the immuneChance roll here — frost.ts handles the single meter >= 1
- * check and roll later on the same frame.
+ * There is no Slow requirement for the DoT itself (Phase 4): a resisted slow
+ * costs only the movement penalty; slowActive gates the METER alone (an
+ * independent Factor-0 slow from res 1.0 still counts — same rule as frost.ts).
+ */
+export function applyFrostbiteMeter(
+  c: SimComponents,
+  target: any,
+  meterPerSecond?: number,
+  meterPerHit?: number
+): void {
+  const { Freeze, Slow, Health, Enemy, Dead } = c;
+  if (!target || target.has(Dead) || !target.has(Health)) return;
+  const slowActive = target.has(Slow) && target.get(Slow).remaining > 0;
+
+  const en = target.has(Enemy) ? target.get(Enemy) : null;
+  const res = Math.min(1, Math.max(0, en?.statusResistance ?? 0));
+  const meterRes = 1 - Math.min(res, FROST_RULES.meterResistCap);
+  const hitMeter = slowActive ? (meterPerHit ?? FROST_RULES.meterPerHit) * meterRes : 0;
+  const rate = meterPerSecond ?? FROST_RULES.meterPerSecond;
+
+  if (target.has(Freeze)) {
+    const cur = target.get(Freeze);
+    cur.meterPerSecond = Math.max(cur.meterPerSecond ?? FROST_RULES.meterPerSecond, rate);
+    if (slowActive && cur.frozenFor <= 0 && cur.thawFor <= 0 && hitMeter > 0) {
+      cur.meter += hitMeter;
+    }
+    return;
+  }
+  target.add(Freeze, {
+    meter: Math.max(0, hitMeter),
+    meterPerSecond: rate,
+    frozenFor: 0,
+    thawFor: 0,
+    resistSeq: 0,
+  });
+}
+
+/**
+ * Legacy frostbite entry point — thin wrapper over the generic stacker plus the
+ * freeze-meter step. The DoT lifetime (dps/remaining) now lives in `Dots`;
+ * `Freeze` keeps only the meter + frozen/thaw timers. Kept exported with its
+ * unchanged signature until Phase 6 so the direct helper-based tests stay
+ * intact (§4.6).
  */
 export function applyFrostbite(
   c: SimComponents,
@@ -213,46 +309,19 @@ export function applyFrostbite(
   duration: number,
   meterPerHit: number = FROST_RULES.meterPerHit,
   meterPerSecond: number = FROST_RULES.meterPerSecond
-) {
-  const { Freeze, Slow, Health, Enemy, Dead } = c;
-  if (!target || target.has(Dead) || !target.has(Health)) return;
-  // Phase 4: slowActive gates ONLY the meter now — the DoT lands regardless
-  // of slow state (resisted slow = movement penalty only).
-  const slowActive = target.has(Slow) && target.get(Slow).remaining > 0;
-
-  const en = target.has(Enemy) ? target.get(Enemy) : null;
-  const res = Math.min(1, Math.max(0, en?.statusResistance ?? 0));
-  const meterRes = 1 - Math.min(res, FROST_RULES.meterResistCap);
-  const hitMeter = slowActive ? meterPerHit * meterRes : 0;
-
-  if (target.has(Freeze)) {
-    const cur = target.get(Freeze);
-    cur.damagePerSecond = Math.max(cur.damagePerSecond, damagePerSecond);
-    cur.remaining = Math.max(cur.remaining, duration);
-    cur.meterPerSecond = Math.max(
-      cur.meterPerSecond ?? FROST_RULES.meterPerSecond,
-      meterPerSecond
-    );
-    if (slowActive && cur.frozenFor <= 0 && cur.thawFor <= 0 && hitMeter > 0) {
-      cur.meter += hitMeter;
-    }
-    return;
-  }
-  target.add(Freeze, {
-    damagePerSecond,
-    remaining: duration,
-    meter: Math.max(0, hitMeter),
-    meterPerSecond,
-    frozenFor: 0,
-    thawFor: 0,
-    resistSeq: 0,
-  });
+): void {
+  // No soft roll for frostbite (DOT_RULES.frostbite.softRoll === false) and no
+  // per-source stacking (maxStacks 1) — the legacy caller had no source id.
+  applyStackedDot(c, target, "frostbite", damagePerSecond, duration, 0, undefined);
+  applyFrostbiteMeter(c, target, meterPerSecond, meterPerHit);
 }
 
 /**
- * Canonical DoT application entry point (StatusNormalizationPlan.md Phase 3).
- * Dispatches via DOT_RULES onto the existing Phase-3 helpers (`Status` /
- * `Freeze`) until Phase 4 moves both onto the unified `Dots` component.
+ * Canonical DoT application entry point (StatusNormalizationPlan.md §3.4).
+ * Phase 4: writes the unified `Dots` component (per-source stacking via
+ * `applyStackedDot`) and, for frostbite only, the meter-only `Freeze` step.
+ * The per-kind rules (resist mode, stacking cap, soft roll) all come from
+ * `DOT_RULES` — no hardcoded kind branches beyond the frostbite meter pair.
  */
 export function applyDot(
   c: SimComponents,
@@ -261,26 +330,18 @@ export function applyDot(
   sourceId: number,
   ctx?: GameContext
 ): void {
-  const rules = DOT_RULES[payload.kind];
-  if (payload.kind === "frostbite") {
-    applyFrostbite(
-      c,
-      target,
-      payload.damagePerSecond,
-      payload.duration,
-      payload.meterPerHit,
-      payload.meterPerSecond
-    );
-    return;
-  }
-  applyBurnStatus(
+  applyStackedDot(
     c,
     target,
+    payload.kind,
     payload.damagePerSecond,
     payload.duration,
     sourceId,
-    rules.softRoll ? ctx : undefined
+    ctx
   );
+  if (payload.kind === "frostbite") {
+    applyFrostbiteMeter(c, target, payload.meterPerSecond, payload.meterPerHit);
+  }
 }
 
 /**

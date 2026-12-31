@@ -875,3 +875,291 @@ Cut tails short: Keep rapid-fire shots and hits around 80–300 ms; long reverb 
 Peak-normalize + short fade-out: Normalize peaks consistently (e.g., -1 dB) and add a 10–30 ms fade-out so clips don't pop when cut off.
 
 Export mono, watch format compatibility: Mono halves file size and plays cleanly on phones. Short SFX work safely everywhere as .wav or .mp3/.m4a (avoid relying purely on .ogg if iOS/Safari compatibility ever matters, since Android/Chromium handles .ogg fine while older Apple WebViews are pickier).
+
+#####################################
+refines
+# Audio Plan — TDG
+
+Companion to `ElementWorlds-UnifiedPlan.md`.
+
+## 1. Rules
+- One `AudioEngine` for all worlds. No per-world audio code.
+- Raw Web Audio for effects and ambience, one streamed HTML audio element for music. No Howler.
+- `src/sim/` stays silent. Sounds come from render diffs and UI handlers.
+- A missing file never breaks the game.
+
+## 2. What plays where
+
+| Sound | Per world? | Slider |
+|---|---|---|
+| UI: click, build, upgrade, sell, gold | No | Effects |
+| Towers, hits, deaths, melee | No | Effects |
+| Elemental monster death layer | Per element | Effects |
+| Wave horn, beacon hit, defeat | No | Effects |
+| Ambience | Yes | Effects |
+| Music | Yes | Music |
+
+## 3. Limits (starting values)
+
+| Group | Cooldown | Max copies |
+|---|---|---|
+| Hits, splash, burn | 75 ms | 3 |
+| Tower shots | 65 ms | 3 |
+| Deaths, gold | 55 ms | 3 |
+| Melee | 85 ms | 2 |
+| Cannon boom | 75 ms | 2 |
+| Wave horn, defeat | 500 ms | 1 |
+
+- 14 voices in total, 3 of them reserved for high priority.
+- Cooldowns use real time, multiplied by 1.3 at x3 speed.
+- Pitch jitter 0.07 on shots and hits.
+- A compressor on the effects bus catches peaks.
+
+## 4. Engine — `src/audio/audio.ts`
+
+```ts
+export interface AudioSettings {
+  sfxVolume: number; sfxMuted: boolean;
+  musicVolume: number; musicMuted: boolean;
+}
+export interface SfxOptions {
+  volume?: number; cooldownMs?: number; maxVoices?: number;
+  pitchJitter?: number; priority?: "low" | "high";
+}
+export interface WorldAudio { music: string; ambience?: string }
+
+const FADE_MS = 400;
+
+export class AudioEngine {
+  cooldownScale = 1; // set to 1.3 at x3 speed
+
+  private ctx: AudioContext | null = null;
+  private sfxGain: GainNode | null = null;
+  private music: HTMLAudioElement | null = null;
+  private ambience: AudioBufferSourceNode | null = null;
+
+  private urls = new Map<string, string>();
+  private buffers = new Map<string, AudioBuffer>();
+  private lastPlayed = new Map<string, number>();
+  private active = new Map<string, number>();
+  private total = 0;
+
+  private settings: AudioSettings = {
+    sfxVolume: 0.8, sfxMuted: false, musicVolume: 0.5, musicMuted: false,
+  };
+  private world: WorldAudio | null = null;
+  private fallbackMusic: string;
+  private worldToken = 0;
+  private fadeTimer: ReturnType<typeof setInterval> | undefined;
+  private suspended = false;
+
+  constructor(fallbackMusic: string) {
+    this.fallbackMusic = fallbackMusic;
+  }
+
+  /** Safe to call before unlock(); files load once audio is available. */
+  register(id: string, url: string) {
+    this.urls.set(id, url);
+    if (this.ctx) void this.load(id, url);
+  }
+
+  /** Call on every pointerdown/keydown. Cheap after the first time. */
+  unlock() {
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      this.sfxGain = this.ctx.createGain();
+      const limiter = this.ctx.createDynamicsCompressor();
+      limiter.threshold.value = -10;
+      limiter.knee.value = 12;
+      limiter.ratio.value = 8;
+      this.sfxGain.connect(limiter);
+      limiter.connect(this.ctx.destination);
+
+      this.music = new Audio();
+      this.music.loop = true;
+
+      this.applyVolumes();
+      this.urls.forEach((url, id) => void this.load(id, url));
+      if (this.world) void this.startWorld(this.world);
+    }
+    if (this.suspended) return;
+    if (this.ctx.state === "suspended") void this.ctx.resume();
+    this.playMusic();
+  }
+
+  setSettings(settings: AudioSettings) {
+    this.settings = { ...settings };
+    this.applyVolumes();
+    this.playMusic();
+  }
+
+  setWorldAudio(world: WorldAudio) {
+    if (this.world?.music === world.music && this.world?.ambience === world.ambience) return;
+    this.world = world;
+    if (this.ctx) void this.startWorld(world);
+  }
+
+  play(id: string, opts: SfxOptions = {}) {
+    const { ctx, sfxGain } = this;
+    if (!ctx || !sfxGain || ctx.state !== "running") return;
+    if (this.settings.sfxMuted || this.settings.sfxVolume <= 0) return;
+    const buffer = this.buffers.get(id);
+    if (!buffer) return;
+
+    const now = performance.now();
+    const cooldown = (opts.cooldownMs ?? 60) * this.cooldownScale;
+    if (now - (this.lastPlayed.get(id) ?? -Infinity) < cooldown) return;
+    const count = this.active.get(id) ?? 0;
+    if (count >= (opts.maxVoices ?? 3)) return;
+    if (this.total >= (opts.priority === "high" ? 14 : 11)) return;
+
+    const src = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    src.buffer = buffer;
+    const jitter = opts.pitchJitter ?? 0;
+    src.playbackRate.value = 1 + (Math.random() * 2 - 1) * jitter;
+    gain.gain.value = opts.volume ?? 1;
+    src.connect(gain);
+    gain.connect(sfxGain);
+
+    this.lastPlayed.set(id, now);
+    this.active.set(id, count + 1);
+    this.total++;
+    src.onended = () => {
+      this.active.set(id, Math.max(0, (this.active.get(id) ?? 1) - 1));
+      this.total = Math.max(0, this.total - 1);
+      src.disconnect();
+      gain.disconnect();
+    };
+    src.start();
+  }
+
+  setSuspended(suspended: boolean) {
+    this.suspended = suspended;
+    if (suspended) {
+      this.music?.pause();
+      void this.ctx?.suspend();
+    } else {
+      void this.ctx?.resume();
+      this.playMusic();
+    }
+  }
+
+  private async fetchBuffer(url: string): Promise<AudioBuffer | null> {
+    if (!this.ctx) return null;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      return await this.ctx.decodeAudioData(await res.arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
+
+  private async load(id: string, url: string) {
+    const buffer = await this.fetchBuffer(url);
+    if (buffer) this.buffers.set(id, buffer);
+  }
+
+  private async startWorld(world: WorldAudio) {
+    const token = ++this.worldToken;
+    this.ambience?.stop();
+    this.ambience = null;
+    this.switchMusic(world.music);
+
+    if (!world.ambience) return;
+    const buffer = await this.fetchBuffer(world.ambience);
+    // The player may have switched worlds while this was loading.
+    if (token !== this.worldToken || !buffer || !this.ctx || !this.sfxGain) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    src.connect(this.sfxGain);
+    src.start();
+    this.ambience = src;
+  }
+
+  /** Fade out, swap the track, fade in. Reuses one element (mobile autoplay rules). */
+  private switchMusic(url: string) {
+    const el = this.music;
+    if (!el) return;
+    clearInterval(this.fadeTimer);
+    let next: string | null = url;
+    let level = el.src ? 1 : 0;
+    this.fadeTimer = setInterval(() => {
+      level += (next ? -1 : 1) * (50 / FADE_MS);
+      if (next && level <= 0) {
+        level = 0;
+        el.onerror = () => {
+          el.onerror = null;
+          el.src = this.fallbackMusic;
+          this.playMusic();
+        };
+        el.src = next;
+        next = null;
+        this.playMusic();
+      }
+      level = Math.min(1, Math.max(0, level));
+      el.volume = this.settings.musicVolume * level;
+      if (!next && level >= 1) clearInterval(this.fadeTimer);
+    }, 50);
+  }
+
+  private applyVolumes() {
+    const s = this.settings;
+    if (this.ctx && this.sfxGain) {
+      this.sfxGain.gain.setTargetAtTime(
+        s.sfxMuted ? 0 : s.sfxVolume, this.ctx.currentTime, 0.015,
+      );
+    }
+    if (this.music) {
+      this.music.volume = s.musicVolume;
+      this.music.muted = s.musicMuted;
+    }
+  }
+
+  private playMusic() {
+    if (this.suspended || !this.music?.src || this.settings.musicMuted) return;
+    if (this.music.paused) void this.music.play().catch(() => {});
+  }
+}
+```
+
+## 5. Wiring — `main.tsx`
+
+```ts
+const audio = new AudioEngine("/audio/music/default.mp3");
+for (const [id, url] of Object.entries(SOUNDS)) audio.register(id, url);
+
+window.addEventListener("pointerdown", () => audio.unlock());
+window.addEventListener("keydown", () => audio.unlock());
+document.addEventListener("visibilitychange", () => audio.setSuspended(document.hidden));
+
+// boot and onAudioChange:  audio.setSettings(settings)
+// after game.loadMap():    audio.setWorldAudio(theme.audio)
+// on speed change:         audio.cooldownScale = speed === 3 ? 1.3 : 1
+```
+
+## 6. Files
+
+```
+public/audio/
+├── ui/       click, build, upgrade, sell, gold
+├── sfx/      cannon, sniper, splash, frost, hit, death, melee, horn, beacon, defeat
+├── element/  fire, water, earth, wind, ice, lightning, light, darkness
+├── music/    default + one per element
+└── ambience/ default + one per element
+```
+
+`src/data/sounds.ts` maps IDs to these URLs and holds the limits from §3.
+
+- Effects: mono, 80–300 ms for rapid sounds, no leading silence, short fade-out, peak -1 dB.
+- Format: `.mp3` or `.m4a`. Music and ambience must loop cleanly (check MP3 for gaps).
+- Start with code-generated or CC0 placeholders. Check the license of every model and file.
+
+## 7. Steps
+1. Engine, manifest and wiring with a few placeholder sounds.
+2. UI sounds, then tower, hit and death sounds.
+3. Default music and ambience.
+4. Per-world tracks and element layers, Fire first.
+5. Mix and test on a real phone: x3 speed, app switching, mute, world switching.

@@ -1,41 +1,37 @@
-// Frostbite DoT + freeze meter (FrostPlan v2, Step 4).
+// Freeze meter + frozen/thaw timers (FrostPlan v2 Step 4, meter-only since
+// StatusNormalizationPlan.md Phase 4).
 //
-// Registered after `projectile` and before `waveSpawner`/`cleanup`: hits
-// applied this frame get their first tick the same frame, and cleanup still
-// sees frostbite-dead / frozen enemies.
+// Registered after `projectile` and IMMEDIATELY BEFORE `dots`: the frostbite
+// DoT (dps + remaining) now lives in the unified `Dots` component and is
+// dealt by systems/dots.ts. Frost still runs FIRST so that on the expiry
+// frame it reads the UN-decremented `remaining` and clamps its meter step with
+// the very same `tickDt = min(dt, remaining)` — dots.ts then deals that clamped
+// tick and drops the entry, so neither the meter nor the damage over-deal.
 //
-// Rules (Mechanics §2–§6):
-// - frostbite ticks RAW dps × (1 − statusResistance) × ELEMENT_MATRIX("ice",
-//   target element) at TICK time (dynamic resistance changes apply cleanly;
-//   refresh keeps raw dps comparable; DoTs scale with the matrix like direct
-//   hits — beforeScaling Step 5),
-// - the final tick is clamped (tickDt = min(dt, remaining)) so the expiry
-//   frame never over-deals,
-// - ticks do NOT bump hitSeq — the render bundles them via the HP delta into
-//   a separate frost popup accumulator (like burn ticks),
-// - the freeze meter grows only while slowed + not frozen + not thawing;
-//   resistance caps at meterResistCap (50 %),
+// Rules (Mechanics §2–§6, unchanged):
+// - the freeze meter grows only while frostbite is ACTIVE + slowed + not
+//   frozen + not thawing; resistance caps at meterResistCap (50 %),
 // - meter >= 1 → roll against immuneChance (rng is [0, 1)): success = FROZEN,
 //   failure = meter reset + resist lockout + resistSeq bump (render cue),
 // - slow expiring mid-frostbite PAUSES the meter (holds), frostbite expiry
 //   HARD-RESETS it (no freezing in the background),
 // - frozenFor/thawFor are else-if ordered: thawFor starts ONLY when
-//   frozenFor reaches 0 (no double-decrement on the unfreeze frame).
+//   frozenFor reaches 0 (no double-decrement on the unfreeze frame),
+// - DoT ticks do NOT bump hitSeq (the render bundles them via the HP delta);
+//   that now happens in dots.ts, not here.
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
-import { FROST_RULES, elementMultiplier } from "../../data/types.ts";
-import { recordDamage } from "../stats.ts";
+import { FROST_RULES } from "../../data/types.ts";
 
 export function registerFrost(world: ECSWorld, c: SimComponents) {
-  const { Freeze, Health, Enemy, Movable, Slow, Dead } = c;
+  const { Freeze, Dots, Enemy, Movable, Slow, Dead } = c;
 
   world.defineSystem(
     (entities, { dt, ctx }) => {
       for (const e of entities) {
         const fz = e.get(Freeze);
-        const hp = e.get(Health);
         const en = e.get(Enemy);
-        const res = Math.min(1, Math.max(0, en.statusResistance));
+        const res = Math.min(1, Math.max(0, en.statusResistance ?? 0));
 
         // --- frozen / thaw timers (else-if: no double-decrement on the
         //     unfreeze frame; thawFor starts ONLY when frozenFor hits 0) ---
@@ -46,21 +42,23 @@ export function registerFrost(world: ECSWorld, c: SimComponents) {
           fz.thawFor = Math.max(0, fz.thawFor - dt);
         }
 
-        // --- frostbite DoT: clamped final tick, resistance at TICK time,
-        //     no hitSeq bump (render bundles via HP delta) ---
-        if (fz.remaining > 0) {
-          const tickDt = Math.min(dt, fz.remaining);
-          fz.remaining -= tickDt;
-          // DoT element scaling (beforeScaling Step 5): frostbite is ICE-
-          // element damage — the matchup applies at TICK time, same rule as
-          // direct hits and burn ticks (documented next to FROST_RULES).
-          const effDps =
-            fz.damagePerSecond * (1 - res) * elementMultiplier("ice", en.element);
-          if (effDps > 0) {
-            hp.current -= effDps * tickDt;
-            // Run stats (docs/RunStatsPlan.md §3): frostbite DoT is ICE-element.
-            recordDamage(ctx.stats, effDps * tickDt, "ice", "frostbite");
+        // --- frostbite LIFETIME lives in Dots now (parallel arrays; scan for
+        //     the kind, no allocation). Read BEFORE dots.ts decrements it. ---
+        let fbRemaining = 0;
+        if (e.has(Dots)) {
+          const dots = e.get(Dots);
+          for (let i = 0; i < dots.kinds.length; i++) {
+            if (dots.kinds[i] === "frostbite") {
+              fbRemaining = dots.remaining[i];
+              break;
+            }
           }
+        }
+        const fbActive = fbRemaining > 0;
+
+        if (fbActive) {
+          // Same clamp as the DoT tick, so meter and damage stay in lockstep.
+          const tickDt = Math.min(dt, fbRemaining);
 
           // --- freeze meter: grows only while slowed, not frozen, not thawing ---
           const slowActive = e.has(Slow) && e.get(Slow).remaining > 0;
@@ -89,11 +87,11 @@ export function registerFrost(world: ECSWorld, c: SimComponents) {
         }
 
         // --- full cleanup, no ghost component ---
-        if (fz.remaining <= 0 && fz.meter <= 0 && fz.frozenFor <= 0 && fz.thawFor <= 0) {
+        if (!fbActive && fz.meter <= 0 && fz.frozenFor <= 0 && fz.thawFor <= 0) {
           e.delete(Freeze);
         }
       }
     },
-    { with: [Freeze, Health, Enemy, Movable], without: [Dead] }
+    { with: [Freeze, Enemy, Movable], without: [Dead] }
   );
 }

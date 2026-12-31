@@ -210,6 +210,36 @@ function step(sim: any, ctx: any, frames: number) {
   for (let i = 0; i < frames; i++) sim.world.step(DT, ctx);
 }
 
+// --- StatusNormalizationPlan.md Phase 4 readers -----------------------------
+// DoT state lives in the unified `Dots` component (parallel arrays per kind).
+// These readers report the LEGACY view (kind / damagePerSecond / remaining /
+// sources) so the assertions below stay readable and shape-agnostic.
+function dotEntry(e: any, comps: any, kind: string) {
+  if (!e.has(comps.Dots)) return null;
+  const dots = e.get(comps.Dots);
+  for (let i = 0; i < dots.kinds.length; i++) {
+    if (dots.kinds[i] === kind) {
+      return {
+        kind,
+        damagePerSecond: dots.dps[i],
+        remaining: dots.remaining[i],
+        sources: dots.sources[i],
+      };
+    }
+  }
+  return null;
+}
+
+/** Burn entry view (null when the enemy carries no burn). */
+function burnView(e: any, comps: any) {
+  return dotEntry(e, comps, "burn");
+}
+
+/** Frostbite dps straight from `Dots` — `Freeze` keeps only meter + timers now. */
+function frostbiteDps(e: any, comps: any): number {
+  return dotEntry(e, comps, "frostbite")?.damagePerSecond ?? 0;
+}
+
 test("tier stats: buildingStats/npcStats resolve multipliers explicitly", () => {
   assert.equal(buildingStats("guard", 0).garrisonSize, 1);
   assert.equal(buildingStats("guard", 0).maxEngaged, 1);
@@ -605,7 +635,7 @@ test("applyCritItem stacks bonuses and enforces the caps (rev9)", () => {
 test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forwarding (beforeScaling Steps 4–6)", () => {
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 20, seed: TEST_SEED });
-  const { Enemy, Health, Status } = sim.comps;
+  const { Enemy, Health } = sim.comps;
   const EPS = 1e-6;
 
   // Wind enemy: ice is super-effective (1.3×). Ice enemy: resisted (0.77×).
@@ -639,7 +669,7 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
     Math.abs(strong.get(Health).current - (100000 - 72)) < EPS,
     "ice vs ice must deal 0.77× then −5 defense"
   );
-  assert.equal(immune.has(Status), false, "burn immunity blocks the burn status");
+  assert.equal(burnView(immune, sim.comps), null, "burn immunity blocks the burn status");
 
   const snap = buildSnapshot(sim, ctx);
   const sWeak = snap.enemies.find((x) => x.id === weak.id);
@@ -810,11 +840,11 @@ test("campfire: throw winds up 0.15 s, then lands direct damage + burn (1 source
   assert.equal(e.get(sim.comps.Health).current, 500, "no hit before windup ends");
 
   step(sim, ctx, 45);
-  assert.ok(e.has(sim.comps.Status), "burn status after windup + flight");
-  const st = e.get(sim.comps.Status);
-  assert.equal(st.kind, "burn");
-  assert.equal(st.damagePerSecond, 2, "Lv1 burn = 2 dps × 1.0");
-  assert.equal(st.sources!.filter((s: number) => s !== 0).length, 1, "exactly one source");
+  const st = burnView(e, sim.comps);
+  assert.ok(st, "burn status after windup + flight");
+  assert.equal(st!.kind, "burn");
+  assert.equal(st!.damagePerSecond, 2, "Lv1 burn = 2 dps × 1.0");
+  assert.equal(st!.sources!.filter((s: number) => s !== 0).length, 1, "exactly one source");
   const hp = e.get(sim.comps.Health).current;
   // Direkttreffer (6, ggf. Crit 6.6) trifft aufgrunt defense 5 → 6 − 5 = 1
   // (Crit: 6.6 − 5 = 1.6 → round-up 2); Burn-Ticks ~1.2 bei 2 dps (fire vs
@@ -842,9 +872,10 @@ test("campfire burn: 1 source stays 1x; 3 sources stack to 3x (cap)", () => {
   e1.get(sim1.comps.Position).y = 6.5;
   e1.get(sim1.comps.Enemy).waypointIndex = 2;
   step(sim1, ctx1, 60 * 9);
-  assert.ok(e1.has(sim1.comps.Status), "burn applied");
-  assert.equal(e1.get(sim1.comps.Status).sources!.filter((s: number) => s !== 0).length, 1, "one source only");
-  assert.equal(e1.get(sim1.comps.Status).damagePerSecond, 2, "same source repeated: DPS stays 1x");
+  const b1 = burnView(e1, sim1.comps);
+  assert.ok(b1, "burn applied");
+  assert.equal(b1!.sources!.filter((s: number) => s !== 0).length, 1, "one source only");
+  assert.equal(b1!.damagePerSecond, 2, "same source repeated: DPS stays 1x");
 
   // Zwei Lv3-Campfires (6 Werfer) auf einen Gegner: Cap bei 3 Sources.
   const sim2 = createSim();
@@ -861,10 +892,10 @@ test("campfire burn: 1 source stays 1x; 3 sources stack to 3x (cap)", () => {
   e2.get(sim2.comps.Position).y = 6.5;
   e2.get(sim2.comps.Enemy).waypointIndex = 2;
   step(sim2, ctx2, 90);
-  assert.ok(e2.has(sim2.comps.Status), "burn applied");
-  const st2 = e2.get(sim2.comps.Status);
-  assert.equal(st2.sources!.filter((s: number) => s !== 0).length, 3, "cap: 3 sources");
-  assert.equal(st2.damagePerSecond, 10.5, "3 × 3.5 dps (Lv3 burn 2 × 1.75)");
+  const st2 = burnView(e2, sim2.comps);
+  assert.ok(st2, "burn applied");
+  assert.equal(st2!.sources!.filter((s: number) => s !== 0).length, 3, "cap: 3 sources");
+  assert.equal(st2!.damagePerSecond, 10.5, "3 × 3.5 dps (Lv3 burn 2 × 1.75)");
 });
 
 test("campfire: 4.2 runner gets hit by 6.5 throw (lead + homing)", () => {
@@ -879,7 +910,7 @@ test("campfire: 4.2 runner gets hit by 6.5 throw (lead + homing)", () => {
   let burned = false;
   for (let f = 0; f < 180 && !burned; f++) {
     sim.world.step(DT, ctx);
-    if (!e.has(sim.comps.Dead) && e.has(sim.comps.Status) && e.get(sim.comps.Status).kind === "burn") {
+    if (!e.has(sim.comps.Dead) && burnView(e, sim.comps)?.kind === "burn") {
       burned = true;
     }
   }
@@ -1230,11 +1261,13 @@ test("frost: hit applies Slow AND Freeze (Lv1 frostbite = 1.2 dps × 2.5 s)", ()
   // Seit dem Step-2-Split lebt der Slow im eigenen Component — landet
   // denselben Frame wie Freeze (Projectile applied erst Slow, dann Frostbite).
   assert.ok(e.has(sim.comps.Slow), "slow applied in its own component");
-  const fz = e.get(sim.comps.Freeze);
-  assert.equal(fz.damagePerSecond, 1.2, "Lv1 frostbite = 1.2 × damageMultiplier 1.0");
+  const fz = e.get(sim.comps.Freeze); // meter + frozen/thaw timers only (Phase 4)
+  const fb = dotEntry(e, sim.comps, "frostbite"); // DoT lifetime lives in `Dots`
+  assert.ok(fb, "frostbite entry present");
+  assert.equal(fb!.damagePerSecond, 1.2, "Lv1 frostbite = 1.2 × damageMultiplier 1.0");
   assert.ok(
-    fz.remaining > 2.5 - 5 * DT && fz.remaining <= 2.5 + 1e-9,
-    `frostbite duration ~2.5 s (got ${fz.remaining})`
+    fb!.remaining > 2.5 - 5 * DT && fb!.remaining <= 2.5 + 1e-9,
+    `frostbite duration ~2.5 s (got ${fb!.remaining})`
   );
   // Der erste Treffer fügt meterPerHit (0.18) hinzu + ein Tick passives
   // Wachstum im selben Frame (0.12 × DT ≈ 0.002).
@@ -1397,12 +1430,13 @@ test("frost: burn + slow + freeze coexist — fire-then-frost and frost-then-fir
       frostSetup(sim, e, 1.2, 30, 30);
     }
     step(sim, ctx, 30);
-    assert.ok(e.has(sim.comps.Status), `${label}: burn slot survives`);
-    assert.equal(e.get(sim.comps.Status).kind, "burn", `${label}: Status stays burn-only`);
+    const st = burnView(e, sim.comps);
+    assert.ok(st, `${label}: burn slot survives`);
+    assert.equal(st!.kind, "burn", `${label}: the burn entry is the only burn`);
     assert.ok(e.has(sim.comps.Slow), `${label}: slow survives`);
     assert.ok(e.has(sim.comps.Freeze), `${label}: frostbite survives`);
-    assert.equal(e.get(sim.comps.Status).damagePerSecond, 2, `${label}: burn dps untouched`);
-    assert.equal(e.get(sim.comps.Freeze).damagePerSecond, 1.2, `${label}: frostbite dps untouched`);
+    assert.equal(st!.damagePerSecond, 2, `${label}: burn dps untouched`);
+    assert.equal(frostbiteDps(e, sim.comps), 1.2, `${label}: frostbite dps untouched`);
   }
 });
 
@@ -1436,7 +1470,7 @@ test("frost: frostbite lands without slow (Phase 4: resisted slow blocks movemen
   const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   applyFrostbite(sim.comps, e1, 1.2, 10);
   assert.ok(e1.has(sim.comps.Freeze), "no slow → frostbite DoT still lands (Phase 4)");
-  assert.equal(e1.get(sim.comps.Freeze).damagePerSecond, 1.2, "frostbite dps intact without slow");
+  assert.equal(frostbiteDps(e1, sim.comps), 1.2, "frostbite dps intact without slow");
   assert.equal(e1.get(sim.comps.Freeze).meter, 0, "meter stays 0 without an active slow");
 
   // B) Abgelaufener Slow (Early-Tick löscht die Component) → Frostbite
@@ -1491,19 +1525,19 @@ test("frost: campfire burn and frost hit coexist end-to-end (no slot clobbering)
   let sawFrost = false;
   for (let f = 0; f < 300; f++) {
     sim.world.step(DT, ctx);
-    if (!sawBurn && e.has(sim.comps.Status) && e.get(sim.comps.Status).kind === "burn") sawBurn = true;
+    if (!sawBurn && burnView(e, sim.comps)?.kind === "burn") sawBurn = true;
     if (!sawFrost && e.has(sim.comps.Freeze)) sawFrost = true;
     if (sawBurn && sawFrost) {
       // Wie auch immer die Reihenfolge war: der andere Slot muss intakt sein.
-      assert.equal(e.get(sim.comps.Status).kind, "burn", "burn slot survives the frost hit");
+      assert.equal(burnView(e, sim.comps)?.kind, "burn", "burn slot survives the frost hit");
       assert.ok(e.has(sim.comps.Slow), "slow present alongside burn");
       break;
     }
   }
   assert.ok(sawBurn, "campfire burn landed");
   assert.ok(sawFrost, "frost hit landed");
-  assert.equal(e.get(sim.comps.Status).damagePerSecond, 2, "Lv1 burn 2 dps untouched");
-  assert.equal(e.get(sim.comps.Freeze).damagePerSecond, 1.2, "Lv1 frostbite 1.2 dps untouched");
+  assert.equal(burnView(e, sim.comps)!.damagePerSecond, 2, "Lv1 burn 2 dps untouched");
+  assert.equal(frostbiteDps(e, sim.comps), 1.2, "Lv1 frostbite 1.2 dps untouched");
 });
 
 // --- FrostPhase2 Step 1: Frost tower targeting (prefer unfrozen) -------------
@@ -1636,21 +1670,24 @@ test("frost phase 2: hits during thawFor or frozenFor add 0 meter (still refresh
   const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   const fz = frostSetup(sim, e, 1.2, 1.0, 30, 0);
 
-  // During frozenFor: 0 meter added, frostbite dps/duration still refreshed.
+  // During frozenFor: 0 meter added, frostbite dps/duration still refreshed
+  // (Phase 4: the DoT lifetime is read from `Dots`, the meter from `Freeze`).
   fz.frozenFor = 1.0;
   fz.meter = 0;
   applyFrostbite(sim.comps, e, 2.0, 2.5);
+  let fb = dotEntry(e, sim.comps, "frostbite")!;
   assert.equal(fz.meter, 0, "no meter added while frozen");
-  assert.equal(fz.damagePerSecond, 2.0, "frostbite dps refreshed while frozen");
-  assert.equal(fz.remaining, 2.5, "frostbite duration refreshed while frozen");
+  assert.equal(fb.damagePerSecond, 2.0, "frostbite dps refreshed while frozen");
+  assert.equal(fb.remaining, 2.5, "frostbite duration refreshed while frozen");
 
   // During thawFor: 0 meter added, frostbite still refreshed.
   fz.frozenFor = 0;
   fz.thawFor = 2.0;
   applyFrostbite(sim.comps, e, 2.5, 3.0);
+  fb = dotEntry(e, sim.comps, "frostbite")!;
   assert.equal(fz.meter, 0, "no meter added while thawing");
-  assert.equal(fz.damagePerSecond, 2.5, "frostbite dps refreshed while thawing");
-  assert.equal(fz.remaining, 3.0, "frostbite duration refreshed while thawing");
+  assert.equal(fb.damagePerSecond, 2.5, "frostbite dps refreshed while thawing");
+  assert.equal(fb.remaining, 3.0, "frostbite duration refreshed while thawing");
 });
 
 test("frost phase 2: hit pushing meter >= 1 triggers freeze on the same frame via frost.ts (single roll)", () => {
@@ -1726,10 +1763,10 @@ test("phase 4: resisted slow → no Slow component, lockout + slowResistSeq cue;
   const sr = e.get(sim.comps.StatusResist);
   assert.equal(sr.slowResistSeq, 1, "slowResistSeq bumped exactly once");
   assert.ok(sr.slowLockout > 0 && sr.slowLockout <= SOFT_STATUS_RULES.resistLockout, "resistLockout set");
-  assert.equal(sr.burnResistSeq, 0, "burn seq untouched");
+  assert.equal(sr.dotResistSeq?.burn ?? 0, 0, "burn seq untouched");
   // "Resisted slow does NOT block Frostbite": DoT landed, meter stayed at 0.
   assert.ok(e.has(sim.comps.Freeze), "frostbite lands despite resisted slow");
-  assert.equal(e.get(sim.comps.Freeze).damagePerSecond, 1.2, "frostbite dps intact");
+  assert.equal(frostbiteDps(e, sim.comps), 1.2, "frostbite dps intact");
   assert.equal(e.get(sim.comps.Freeze).meter, 0, "no meter without an active slow");
   // Snapshot forwards the cue counters (render diffs them for the spark cue).
   const snapE = buildSnapshot(sim, ctx).enemies.find((x) => x.id === e.id);
@@ -1813,34 +1850,34 @@ test("phase 4: burn rolls per source — resisted source locks out, other slots 
   // Source 7 rolls FAIL (0.1 < 0.25): no burn, own lockout + cue.
   ctx.rng = { next: () => 0.1 } as any;
   applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
-  assert.ok(!e.has(sim.comps.Status), "resisted ignite lands no burn");
+  assert.equal(burnView(e, sim.comps), null, "resisted ignite lands no burn");
   const sr = e.get(sim.comps.StatusResist);
-  assert.equal(sr.burnResistSeq, 1);
-  assert.equal(sr.burnLockouts.length, 1);
-  assert.equal(sr.burnLockouts[0].id, 7);
+  assert.equal(sr.dotResistSeq?.burn ?? 0, 1);
+  assert.equal(sr.dotLockouts.burn?.length, 1);
+  assert.equal(sr.dotLockouts.burn![0].id, 7);
 
   // Source 8 (other open slot) rolls INDEPENDENTLY and passes (0.9 >= 0.25).
   ctx.rng = { next: () => 0.9 } as any;
   applyBurnStatus(sim.comps, e, 3, 4, 8, ctx);
-  assert.ok(e.has(sim.comps.Status), "second source ignites despite the first failing");
-  const st = e.get(sim.comps.Status);
-  assert.deepEqual(st.sources!.filter((s: number) => s !== 0), [8]);
+  const st = burnView(e, sim.comps);
+  assert.ok(st, "second source ignites despite the first failing");
+  assert.deepEqual(st!.sources!.filter((s: number) => s !== 0), [8]);
 
   // Known-source refresh under a HOSTILE rng: no roll, duration refreshed.
   let rolls = 0;
   ctx.rng = { next: () => { rolls++; return 0.0; } } as any;
   applyBurnStatus(sim.comps, e, 3, 4, 8, ctx);
   assert.equal(rolls, 0, "known source must not roll (fresh-apply-only)");
-  assert.equal(st.remaining, 4, "duration refreshed");
-  assert.equal(sr.burnResistSeq, 1, "no new cue");
+  assert.equal(st!.remaining, 4, "duration refreshed");
+  assert.equal(sr.dotResistSeq?.burn ?? 0, 1, "no new cue");
 
   // After the 1.0 s lockout expires, source 7 may roll again (fails again).
   ctx.rng = { next: () => 0.1 } as any;
   step(sim, ctx, 66); // 1.1 s > 1.0 s lockout (burn DoT keeps ticking)
   applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
-  assert.equal(sr.burnResistSeq, 2, "re-rolls after the lockout expires");
-  assert.deepEqual(st.sources!.filter((s: number) => s !== 0), [8], "resisted source stays out");
-  assert.equal(sr.burnLockouts.length, 1, "fresh lockout for source 7");
+  assert.equal(sr.dotResistSeq?.burn ?? 0, 2, "re-rolls after the lockout expires");
+  assert.deepEqual(st!.sources!.filter((s: number) => s !== 0), [8], "resisted source stays out");
+  assert.equal(sr.dotLockouts.burn?.length, 1, "fresh lockout for source 7");
   ctx.rng = realRng;
 });
 
@@ -1854,10 +1891,10 @@ test("phase 4: grunt (immuneChance 0) never resists slow/burn, even with rng at 
   applyHit(sim.comps, e, 10, "ice", null, { factor: 0.5, duration: 1.5 }, false, ctx, 0);
   assert.ok(e.has(sim.comps.Slow), "0 % immune → slow always lands");
   applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
-  assert.ok(e.has(sim.comps.Status), "0 % immune → burn always lands");
+  assert.ok(burnView(e, sim.comps), "0 % immune → burn always lands");
   const sr = e.get(sim.comps.StatusResist);
   assert.equal(sr.slowResistSeq, 0, "no resist cue at 0 % immune");
-  assert.equal(sr.burnResistSeq, 0, "no resist cue at 0 % immune");
+  assert.equal(sr.dotResistSeq?.burn ?? 0, 0, "no resist cue at 0 % immune");
   ctx.rng = realRng;
 });
 

@@ -6,7 +6,7 @@ codebase disagreed, the **audited plan wins** (see §5 "Corrections"). Verificat
 
 **Revision (31 Dec 2026):** the core system stays as it is. This version delivers new biomes plus
 elemental monsters mixed into the basic spawn pool. Custom layouts, world mechanics and element
-reactions are postponed.
+reactions are postponed. Adds per-world music and ambience (details in `AudioPlan.md`).
 
 ---
 
@@ -21,7 +21,8 @@ Each element world also spawns **elemental variants** of the basic enemies.
 **Core rule:** never duplicate sim/render code per world. One bug fix must fix all worlds.
 Every tower, NPC and enemy works everywhere.
 
-**In scope:** themes, theme-aware rendering, prop kits and backdrops, elemental monsters.
+**In scope:** themes, theme-aware rendering, prop kits and backdrops, elemental monsters,
+audio (engine, UI and game sounds, music and ambience per world).
 **Postponed (§7):** custom layouts, world mechanics, element reactions.
 
 ---
@@ -175,9 +176,13 @@ src/data/                      # pure TS, no THREE imports
 ├── elements.ts                # element affixes + spawn share
 ├── maps/
 │   └── plain-01.ts            # extracted as-is (PLAIN01 routes/tiles builders untouched)
+├── sounds.ts                  # sound manifest and limits (see AudioPlan.md)
 ├── worlds.ts                  # WORLDS: WorldDef[] (id → mapId + themeId); MAPS derived for compat
 ├── river.ts                   # unchanged
 └── scaling.ts                 # unchanged
+
+src/audio/
+└── audio.ts                   # one AudioEngine for all worlds
 
 src/render/                    # theme consumers — one copy of each
 ├── meshes.ts                  # extend (or split into props.ts if > ~300 new lines)
@@ -237,6 +242,7 @@ export interface BiomeTheme {
   };
   backdropMode: BackdropMode;
   propKit: "meadow" | "water" | "fire" | "earth" | "wind" | "ice" | "lightning" | "light" | "dark";
+  audio: { music: string; ambience?: string };  // URLs under public/audio/
   ambientParticle?: "none" | "ash" | "snow" | "embers" | "sparks" | "leaves" | "motes" | "void";
 }
 
@@ -339,6 +345,12 @@ Corrections the plan follows:
 - [ ] `store.ts`/`hud.tsx`: world dropdown lists `WORLDS` (displayName + accent swatch).
 - **Accept:** typecheck + tests green; plain-01 renders pixel-identical; menu lists 9 worlds.
 
+### Phase 1b — Audio engine
+- [ ] `src/audio/audio.ts` and `src/data/sounds.ts` (see `AudioPlan.md`).
+- [ ] Wire unlock, visibility and volume settings in `main.tsx`.
+- [ ] Default UI and game sounds, default music.
+- **Accept:** volume and mute work; no noise buildup at x3; missing files cause no errors.
+
 ### Phase 2 — Theme-aware rendering (Fire first)
 - [ ] `game.ts`: apply bg/fog/lights from theme in **both** `start()` and `loadMap()` (fixes gap #9).
 - [ ] Thread theme through `buildScene` → `buildFloor`, `buildPathDecor`, `buildFence`, `buildSky`, `buildClouds`.
@@ -363,6 +375,8 @@ Corrections the plan follows:
 - [ ] `PROP_FACTORIES` per `propKit` (recolors first: snowPine/charred/crystal/gold-leaf/deadWillow).
 - [ ] `scatterFlora(map, seed, floraDescriptor)`: theme-aware kinds/densities.
 - [ ] `backdropMode: "ocean"` (water) and `"sky-islands"` (wind) variants.
+- [ ] `theme.audio` per world; `loadMap()` triggers `setWorldAudio()`.
+- [ ] Element layer on the death sound of elemental monsters.
 - [ ] Ambient particles: ash (fire), snow (ice), embers, sparks (lightning), motes (light), void (dark).
 - **Accept:** all 9 worlds switchable and playable; water = archipelago look, wind = floating
       islands; fire/ice read instantly.
@@ -370,6 +384,7 @@ Corrections the plan follows:
 ### Phase 5 — Polish
 - [ ] Element skins for beacon/cave/ruins.
 - [ ] UI accent swatches, world-select thumbnails, balance pass on affixes and spawn share.
+- [ ] Audio mix pass on a phone.
 
 ---
 
@@ -405,6 +420,7 @@ Not part of this iteration.
 7. **Balance:** higher HP and resistances make element worlds harder. Check that each world
    stays winnable with every tower mix.
 8. **River scope creep:** `computeRiverCells` stays grid-based.
+9. **Audio:** only the current world's music and ambience are loaded. No audio calls in `src/sim/`.
 
 ---
 
@@ -426,3 +442,4 @@ Not part of this iteration.
 - `npm run typecheck` + `npm test` green at every phase boundary.
 - Default world pixel-identical and behaving as before.
 - Elemental spawning and resistances covered by headless sim tests.
+- Each world has its own music and ambience, or falls back to the default.

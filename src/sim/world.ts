@@ -9,7 +9,6 @@ import {
   NPC_DEFS,
   FROST_RULES,
   DOT_KINDS,
-  elementMultiplier,
   type RouteName,
   type StatusPayload,
   type Element,
@@ -19,7 +18,6 @@ import {
   type DotPayload,
   type SlowPayload,
 } from "../data/types.ts";
-import { recordDamage } from "./stats.ts";
 
 /** Resolved runtime frostbite payload on Towers and Projectiles (FrostPlan v2 + Phases 2–3). */
 export interface FrostbitePayload {
@@ -251,7 +249,7 @@ export interface SimComponents {
   Velocity: ComponentDef;
   Health: ComponentDef;
   Enemy: ComponentDef;
-  Status: ComponentDef;
+  Dots: ComponentDef;
   Slow: ComponentDef;
   Freeze: ComponentDef;
   StatusResist: ComponentDef;
@@ -322,18 +320,18 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // the ELEMENT_MATRIX. Written in Step 4; render in Steps 6–7.
       hitEffectiveness: -1 | 0 | 1;
     }>("Enemy"),
-    Status: world.defineComponent<{
-      // Burn-only since the FrostPlan v2 split (Step 2): slow lives in its own
-      // `Slow` component so burn + slow + freeze coexist (Mechanics §7).
-      kind: "burn";
-      factor: number;
-      damagePerSecond: number;
-      remaining: number;
-      // Nur burn (Plan v2 2c): Quellen-IDs (NPC-IDs), max.
-      // BURN_RULES.maxStacks verschieden, 0 = frei. Stack-DPS =
-      // Basis-DPS × Anzahl unterschiedlicher Quellen.
-      sources?: number[];
-    }>("Status"),
+    // Unified DoT storage (StatusNormalizationPlan.md §3.4): ONE component
+    // replaces the burn-only `Status`. Parallel arrays indexed together — no
+    // per-frame allocations in the tick loop; entries are appended at apply
+    // time only. `sources` keeps the per-kind stacking slots (0 = empty
+    // sentinel), so burn's per-source stacking (Plan v2 2c) survives while
+    // frostbite (maxStacks 1) degenerates to plain max-refresh.
+    Dots: world.defineComponent<{
+      kinds: DotKind[]; // active kinds (insertion order)
+      dps: number[];    // stack-scaled dps, parallel to kinds
+      remaining: number[]; // parallel
+      sources: number[][]; // per kind: source entity ids (0 = empty slot)
+    }>("Dots"),
     // Split out of Status (FrostPlan v2 Step 2): slow no longer shares a slot
     // with burn. Resistance is already baked into `factor` at apply time.
     Slow: world.defineComponent<{
@@ -345,17 +343,16 @@ export function defineComponents(world: ECSWorld): SimComponents {
     }>("Slow"),
     // Frostbite / freeze state (FrostPlan v2 Step 3). Countdown timers,
     // keine absoluten Zeitstempel — GameContext hat keine Sim-Uhr.
+    // METER + TIMER ONLY since StatusNormalizationPlan.md Phase 4: the
+    // frostbite DoT (dps + remaining) moved to `Dots`; this component keeps
+    // just the freeze meter and the frozen/thaw countdowns.
     Freeze: world.defineComponent<{
-      // RAW frostbite dps (statusResistance wird bei jedem Tick angewandt).
-      damagePerSecond: number;
-      // Frostbite-Restzeit in s (Refresh bei jedem Treffer).
-      remaining: number;
       // Freeze-Fortschritt 0..1; bei >= 1 wird gegen immuneChance gewürfelt.
       meter: number;
       // Passive Meter-Rate (FrostPlan Phase 3): höchster aktiver Turm gewinnt
       // (Math.max); Basis = FROST_RULES.meterPerSecond (0.12/s).
       meterPerSecond: number;
-      // Sekunden bis Auftauen (>= 0 = FROZEN, Harstop).
+      // Sekunden bis Auftauen (> 0 = FROZEN, Harstop).
       frozenFor: number;
       // Fenster ohne Meter-Wachstum: nach einem Freeze (Thaw) UND nach
       // gescheitertem Freeze-Roll (Resist-Lockout) — max()-Semantik.
@@ -371,14 +368,18 @@ export function defineComponents(world: ECSWorld): SimComponents {
     StatusResist: world.defineComponent<{
       // Sekunden bis ein FRISCHER Slow-Angewurf erneut würfeln darf
       // (0 = bereit). Ein gescheiterter Wurf setzt SOFT_STATUS_RULES.resistLockout.
+      // Slow ist KEIN DoT und nicht per-Source gestapelt → eigener Skalar.
       slowLockout: number;
-      // Per-Source-Burn-Lockouts (Campfire "roll per open slot"): jeder
-      // Werfer würfelt und sperrt UNABHÄNGIG — ein fehlgeschlagener Ignite
-      // blockiert die anderen Slots nie. { id: Source-Entity-ID, t: Restsekunden }.
-      burnLockouts: { id: number; t: number }[];
+      // Per-Source-DoT-Lockouts, NACH DotKind aufgeschlüsselt (Phase 4):
+      // jeder Werfer würfelt und sperrt UNABHÄNGIG — ein fehlgeschlagener
+      // Ignite blockiert die anderen Slots nie. { id: Source-Entity-ID, t: s }.
+      // Nur DotKind mit DOT_RULES[kind].softRoll === true würfelt überhaupt.
+      dotLockouts: Partial<Record<DotKind, { id: number; t: number }[]>>;
       // Render-Cue-Zähler (entitySync diffed → slate-blue / warm-ash Sparks).
       slowResistSeq: number;
-      burnResistSeq: number;
+      // Per-Kind Cue-Zähler (Phase 4); snapshot leitet daraus das legacy
+      // `burnResistSeq`-Feld ab, bis Phase 5 es generalisiert.
+      dotResistSeq: Partial<Record<DotKind, number>>;
     }>("StatusResist"),
     Tower: world.defineComponent<{
       defId: string;
@@ -486,7 +487,11 @@ export function defineComponents(world: ECSWorld): SimComponents {
 // Registered per world (were module-level singleton registrations before).
 
 export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
-  const { Position, Velocity, Tower, Health, Status, Slow, Dead, Enemy, StatusResist } = c;
+  // Burn/DoT ticking moved OUT of the early phase into systems/dots.ts
+  // (StatusNormalizationPlan.md §3.4) so it runs right after `frost`; only
+  // Slow + StatusResist lockouts stay here. Health/Enemy/Status are no longer
+  // needed in this scope (noUnusedLocals).
+  const { Position, Velocity, Tower, Slow, Dead, StatusResist } = c;
 
   // Advance every movable entity along its velocity vector.
   world.defineSystem(
@@ -514,32 +519,8 @@ export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
     { with: [Tower] }
   );
 
-  // Tick status effects on enemies (burn-only since the Slow split).
-  world.defineSystem(
-    (entities, { dt, ctx }) => {
-      for (const e of entities) {
-        const s = e.get(Status);
-        s.remaining -= dt;
-        if (s.damagePerSecond > 0) {
-          // DoT element scaling (beforeScaling Step 5): burn is FIRE-element
-          // damage, so the ELEMENT_MATRIX matchup applies at TICK time — same
-          // rule as direct hits (documented next to FROST_RULES). Non-enemy
-          // targets (none today) degrade to neutral instead of NaN.
-          const en = e.has(Enemy) ? e.get(Enemy) : null;
-          const mult = en ? elementMultiplier("fire", en.element) : 1;
-          const tick = s.damagePerSecond * mult * dt;
-          e.get(Health).current -= tick;
-          // Run stats (docs/RunStatsPlan.md §3): burn DoT only counts on enemies.
-          if (en && ctx) recordDamage(ctx.stats, tick, "fire", "burn");
-        }
-        if (s.remaining <= 0) e.delete(Status);
-      }
-    },
-    { with: [Status, Health], without: [Dead] }
-  );
-
   // Tick the Slow component (FrostPlan v2 Step 2): countdown + delete on
-  // expiry, no damage. Symmetric to the burn tick above.
+  // expiry, no damage. (The former burn tick now lives in systems/dots.ts.)
   world.defineSystem(
     (entities, { dt }) => {
       for (const e of entities) {
@@ -552,22 +533,25 @@ export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
   );
 
   // Tick soft-status resist lockouts (FrostPlan v2 Phase 4): countdown the
-  // slow lockout and prune expired per-source burn lockouts. The component
-  // itself is NEVER removed — the seq counters must survive for the render's
-  // snapshot diff (removing + re-adding would reset them and false-fire cues).
+  // slow lockout and prune expired per-source DoT lockouts (keyed by DotKind).
+  // The component itself is NEVER removed — the seq counters must survive for
+  // the render's snapshot diff (removing + re-adding would reset them and
+  // false-fire cues).
   world.defineSystem(
     (entities, { dt }) => {
       for (const e of entities) {
         const sr = e.get(StatusResist);
         if (sr.slowLockout > 0) sr.slowLockout = Math.max(0, sr.slowLockout - dt);
-        if (sr.burnLockouts.length > 0) {
+        for (const kind of DOT_KINDS) {
+          const locks = sr.dotLockouts?.[kind];
+          if (!locks || locks.length === 0) continue;
           let w = 0;
-          for (let i = 0; i < sr.burnLockouts.length; i++) {
-            const b = sr.burnLockouts[i];
+          for (let i = 0; i < locks.length; i++) {
+            const b = locks[i];
             b.t -= dt;
-            if (b.t > 0) sr.burnLockouts[w++] = b;
+            if (b.t > 0) locks[w++] = b;
           }
-          sr.burnLockouts.length = w;
+          locks.length = w;
         }
       }
     },
