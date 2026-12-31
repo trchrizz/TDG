@@ -50,7 +50,10 @@ export function registerTargeting(world: ECSWorld, c: SimComponents) {
         const t = tower.get(Tower);
         const pos = tower.get(Position);
         const rangeSq = t.range * t.range;
-        const preferUnfrozen = Boolean(t.frostbite);
+        // Frost towers prefer unfrozen targets: the frostbite DoT is the
+        // marker for "this tower feeds the freeze chain" (Phase 6 cutover —
+        // the legacy top-level `frostbite` field is gone).
+        const preferUnfrozen = Boolean(t.dots?.frostbite);
 
         // Keep tracking the current target as long as it is alive and still in range
         // (unless a frostbite tower prefers unfrozen targets and the current target froze).

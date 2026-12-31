@@ -1,6 +1,6 @@
 // Zustand store for the HUD overlay.
 import { createStore } from "zustand/vanilla";
-import type { TargetingMode, BuildTarget } from "../data/types.ts";
+import type { TargetingMode, BuildTarget, DotKind } from "../data/types.ts";
 import { MAPS } from "../data/types.ts";
 import { createStats, type RunStats } from "../sim/stats.ts";
 import {
@@ -12,6 +12,24 @@ import {
 export type Speed = 1 | 2 | 3;
 // Re-export so existing consumers can keep importing TargetingMode from the store.
 export type { TargetingMode, BuildTarget };
+
+// DoT label registry (StatusNormalizationPlan.md Phase 6): every DotKind maps to
+// an EXISTING `hud.*` i18n key, so adding a new DotKind is a compile error until
+// its label is registered — compile-time coverage with zero i18n churn. The
+// `satisfies` keeps the Record<DotKind, string> guarantee while `as const` keeps
+// the VALUES as literal key types, so `t(DOT_LABEL_KEY[kind])` still typechecks
+// against i18next's key union (a widened `string` would not).
+export const DOT_LABEL_KEY = {
+  burn: "hud.statBurn",
+  frostbite: "hud.statFrostbite",
+} as const satisfies Record<DotKind, string>;
+
+// One DoT row on a float panel: current dps + optional tier+1 preview.
+export interface DotStatRow {
+  kind: DotKind;
+  dps: number;
+  nextDps?: number;
+}
 
 export interface HUDHandlers {
   onStartWave: () => void;
@@ -56,11 +74,14 @@ export interface SelectedTower {
   // Bonus headroom per kind (0 = capped): drives item-button disabled state.
   critCapChance: number;
   critCapBoost: number;
-  // FrostPlan v2: frostbite DoT row — raw dps scaled by the cumulative
-  // damageMultiplier; next = tier+1 (both null when the def has no frostbite).
-  frostbiteDps: number | null;
-  nextFrostbiteDps: number | null;
+  // Canonical DoT rows (Phase 6 cutover): DOT_KINDS-ordered, one row per
+  // declared kind (the frost tower declares frostbite only); raw dps scales
+  // with the cumulative damageMultiplier, nextDps = the tier+1 value.
+  // Labels come from DOT_LABEL_KEY — no per-kind field churn.
+  dots?: DotStatRow[];
   // FrostPlan Phase 3: per-tier freeze meter speed multiplier (×1.0 / ×1.15 / ×1.30).
+  // Stays an EXPLICIT frostbite-paired row (not part of the generic loop): the
+  // freeze meter is frostbite-specific, fed from dots.frostbite.meterSpeedMultiplier.
   freezeMeterMult: number | null;
   nextFreezeMeterMult: number | null;
 }
@@ -86,11 +107,11 @@ export interface SelectedBuilding {
   nextDamage: number | null;
   critChance: number;
   critBoost: number;
-  // Campfire (fire-thrower garrison) only: burn DPS applied on hit — scales
-  // with the building's damageMultiplier, duration stays fixed. null for
-  // guard/outpost (no burn) so the panel can hide the row.
-  burnDps: number | null;
-  nextBurnDps: number | null;
+  // Canonical DoT rows (Phase 6 cutover) — same shape as the tower panel, so
+  // hud.tsx renders both with one code path. Campfire declares `dots.burn`
+  // only (DPS scales with the tier damageMultiplier, duration fixed); guard /
+  // outpost get `undefined`, which hides the rows.
+  dots?: DotStatRow[];
 }
 
 export interface BuildMenuState {

@@ -83,7 +83,7 @@ function igniteAllowed(
  * protection: the base dps is never pushed below the current hit's unit dps, and
  * a source beyond a full stack changes nothing.
  *
- * The ACTIVE-entry branch mirrors the legacy `applyBurnStatus` exactly —
+ * The ACTIVE-entry branch mirrors the legacy burn path exactly —
  * including the `sourceId === 0` sentinel guard (0 is BOTH the empty-slot
  * marker and the legacy "tower" id, so `n` must stay >= 1 or the dps would be
  * wiped to `baseDps * 0`). The FRESH/EXPIRED branch rolls BEFORE anything is
@@ -165,22 +165,6 @@ export function applyStackedDot(
 }
 
 /**
- * Legacy burn entry point — now a thin wrapper over the generic stacker.
- * Kept exported with its unchanged signature until Phase 6 so the direct
- * helper-based tests (and any future caller) keep working (§4.6).
- */
-export function applyBurnStatus(
-  c: SimComponents,
-  target: any,
-  unitDps: number,
-  duration: number,
-  sourceId: number,
-  ctx?: GameContext
-): void {
-  applyStackedDot(c, target, "burn", unitDps, duration, sourceId, ctx);
-}
-
-/**
  * Shared slow application (FrostPlan v2 Phase 4) — the single slow path for
  * applyHit and any future caller, so the resist rules can't drift.
  *
@@ -203,7 +187,7 @@ export function applyBurnStatus(
  * A RESISTED slow returns false — but per the Phase 4 rule ("resisted slow
  * does NOT block Frostbite") callers still apply frostbite regardless; only
  * the movement penalty is lost. The freeze METER stays gated on slow-active
- * (frost.ts + applyFrostbite), so resisted slows pause freeze progress
+ * (frost.ts + applyFrostbiteMeter), so resisted slows pause freeze progress
  * instead of eroding the hard-Freeze chain.
  */
 export function applySlowStatus(
@@ -296,27 +280,6 @@ export function applyFrostbiteMeter(
 }
 
 /**
- * Legacy frostbite entry point — thin wrapper over the generic stacker plus the
- * freeze-meter step. The DoT lifetime (dps/remaining) now lives in `Dots`;
- * `Freeze` keeps only the meter + frozen/thaw timers. Kept exported with its
- * unchanged signature until Phase 6 so the direct helper-based tests stay
- * intact (§4.6).
- */
-export function applyFrostbite(
-  c: SimComponents,
-  target: any,
-  damagePerSecond: number,
-  duration: number,
-  meterPerHit: number = FROST_RULES.meterPerHit,
-  meterPerSecond: number = FROST_RULES.meterPerSecond
-): void {
-  // No soft roll for frostbite (DOT_RULES.frostbite.softRoll === false) and no
-  // per-source stacking (maxStacks 1) — the legacy caller had no source id.
-  applyStackedDot(c, target, "frostbite", damagePerSecond, duration, 0, undefined);
-  applyFrostbiteMeter(c, target, meterPerSecond, meterPerHit);
-}
-
-/**
  * Canonical DoT application entry point (StatusNormalizationPlan.md §3.4).
  * Phase 4: writes the unified `Dots` component (per-source stacking via
  * `applyStackedDot`) and, for frostbite only, the meter-only `Freeze` step.
@@ -354,26 +317,25 @@ export function applyDot(
  * ctx.deathEvents, damit der Render den killenden Popup-Wert noch am
  * letzten sichtbar Position spawnen kann (rev9b — die Entity wird im
  * selben Step despawnt und der Snapshot-Diff sieht den Kill sonst nie).
- * rev10: Status-Typung (StatusPayload statt `any`); der Slow-Refresh bricht
- * nicht mehr mit `return` ab, damit Frostbite AUCH bei aktivem Slow landet
- * (und standalone-Frostbite ohne Status-Payload nicht blockiert wird);
- * statusResistance wird wie in frost.ts auf 0..1 geklemmt (?? 0).
+ * rev10: der Slow-Refresh bricht nicht mehr mit `return` ab, damit Frostbite
+ * AUCH bei aktivem Slow landet (und standalone-Frostbite nicht blockiert
+ * wird); statusResistance wird wie in frost.ts auf 0..1 geklemmt (?? 0).
  * beforeScaling §5 Step 4: explizites `element`-Param (NIEMALS aus `status`
  * abgeleitet) — ELEMENT_MATRIX-Matchup gegen den Ziel-Element, Status-
  * Immunitäten (statusImmunities) vor Burn/Slow/Frostbite, und kein Early-
  * Return im Burn-Zweig mehr (burn + frostbite können koexistieren).
  * Step 5: `element` ist Pflicht (direkt nach `damage`) — TS erzwingt es für
- * jeden Caller; optionale Trailer-Params (ctx/sourceId/frostbite) bleiben
+ * jeden Caller; optionale Trailer-Params (ctx/sourceId) bleiben
  * dahinter, weil ein Pflicht-Param nach optionalen nicht gelten darf.
  * Phase 4 (FrostPlan): Burn/Slow laufen über die gemeinsamen Helfer
- * (applySlowStatus / applyBurnStatus + ctx) mit gedämpfter Fresh-Apply-
- * Immunisierung (immuneChance × 0.5, 1.0 s Lockout, StatusResist-Component,
- * slowResistSeq/burnResistSeq Render-Cues); ein resistierter Slow blockt den
- * Frostbite-DoT NICHT mehr (applyFrostbite verlangt keinen aktiven Slow).
+ * (applySlowStatus / applyDot + ctx) mit gedämpfter Fresh-Apply-Immunisierung
+ * (immuneChance × 0.5, 1.0 s Lockout, StatusResist-Component, slowResistSeq /
+ * dotResistSeq Render-Cues); ein resistierter Slow blockt den Frostbite-DoT
+ * NICHT mehr (applyDot verlangt keinen aktiven Slow).
  * Phase 3 (StatusNormalizationPlan.md §4.6): `status` + the trailing
  * `frostbite` sibling are replaced by the canonical `dots` map and `slow`
- * payload (no positional shims). Dispatch runs slow FIRST (applyFrostbite
- * gates hitMeter on an active Slow), then iterates DOT_KINDS in a fixed,
+ * payload (no positional shims). Dispatch runs slow FIRST (the frostbite meter
+ * step gates hitMeter on an active Slow), then iterates DOT_KINDS in a fixed,
  * allocation-free order; immunities are checked per kind before applyDot.
  * Armor (defense): flat subtraction from EVERY direct hit AFTER the element
  * matchup, rounded UP and floored at 1 damage — DoT ticks (burn/frostbite)
@@ -446,7 +408,7 @@ export function applyHit(
 
   const immunities: StatusKind[] | undefined = en?.statusImmunities;
 
-  // Apply slow BEFORE dots: applyFrostbite gates hitMeter on active Slow.
+  // Apply slow BEFORE dots: the frostbite meter step gates hitMeter on active Slow.
   if (slow && !immunities?.includes("slow")) {
     // Clamp like frost.ts: resistance is 0..1 by contract; a missing or
     // out-of-range value must not NaN the factor (rev10 hardening).
@@ -584,13 +546,9 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           // payload stacks per tower instead of colliding with the 0
           // empty-slot sentinel. Towers carry no Npc comp — aggro unaffected.
           sourceId: tower.id,
-          status: t.status,
-          // Frostbite-DoT (FrostPlan v2) — eine Quelle pro Turm
-          // (sourceId = tower.id, rev10), kein per-source Stacking.
-          frostbite: t.frostbite,
-          // Canonical DoT + slow (StatusNormalizationPlan.md Phase 3) — the
-          // projectile carries both shapes until Phase 6 retires the legacy
-          // `status` / `frostbite` fields.
+          // Canonical DoT + slow (StatusNormalizationPlan.md Phase 6 cutover) —
+          // one source per tower (sourceId = tower.id, rev10); the legacy
+          // `status` / `frostbite` fields are gone from Projectile.
           dots: t.dots,
           slow: t.slow,
           // Damage element (beforeScaling Step 4): copied from the Tower

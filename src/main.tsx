@@ -12,12 +12,31 @@ import {
 import { buildingStats, npcStats, towerStats } from "./sim/world.ts";
 import { recordGoldEarned } from "./sim/stats.ts";
 import { Game } from "./render/game.ts";
-import { TOWER_DEFS, BUILDING_DEFS } from "./data/types.ts";
-import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers, type LocalizedMessage } from "./ui/store.ts";
+import { TOWER_DEFS, BUILDING_DEFS, DOT_KINDS, type DotKind, type DotPayload } from "./data/types.ts";
+import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers, type LocalizedMessage, type DotStatRow } from "./ui/store.ts";
 import { initI18n, resolveInitialLanguage, defName } from "./i18n/index.ts";
 import { HUD } from "./ui/hud.tsx";
 import { DebugPanel } from "./ui/DebugPanel.tsx";
 import { render } from "preact";
+
+// Canonical DoT rows for a float panel (StatusNormalizationPlan.md Phase 6):
+// DOT_KINDS-ordered and stable, one row per kind present in `dots`; `next`
+// supplies the tier+1 dps. undefined when nothing is declared, so hud.tsx hides
+// the block instead of rendering empty cells.
+function dotRows(
+  dots: Partial<Record<DotKind, DotPayload>> | undefined,
+  next?: Partial<Record<DotKind, DotPayload>>
+): DotStatRow[] | undefined {
+  if (!dots) return undefined;
+  const rows: DotStatRow[] = [];
+  for (let i = 0; i < DOT_KINDS.length; i++) {
+    const kind = DOT_KINDS[i];
+    const d = dots[kind];
+    if (!d) continue;
+    rows.push({ kind, dps: d.damagePerSecond, nextDps: next?.[kind]?.damagePerSecond });
+  }
+  return rows.length ? rows : undefined;
+}
 
 async function init() {
   // i18n must be initialized before anything renders or calls t().
@@ -285,9 +304,11 @@ async function init() {
     const def = TOWER_DEFS[t.defId];
     const up = def.upgradeTiers?.[t.tier];
     const nextCost = up ? up.cost : null;
-    // FrostPlan v2: frostbite DoT scales with the cumulative damageMultiplier
-    // (like campfire burn) — the next value comes from towerStats(tier+1).
-    const nextFrostbite = up ? towerStats(t.defId, t.tier + 1).frostbite : null;
+    // Canonical DoT rows (Phase 6 cutover): iterate DOT_KINDS over stats.dots so
+    // a new DotKind surfaces automatically; nextDps comes from towerStats(tier+1)
+    // (frostbite dps scales with the cumulative damageMultiplier, like burn).
+    const stats = towerStats(t.defId, t.tier);
+    const nextStats = up ? towerStats(t.defId, t.tier + 1) : null;
     const nextRange = up ? t.range * up.rangeMultiplier : null;
     const nextDamage = up ? t.damage * up.damageMultiplier : null;
     let refunded = def.cost;
@@ -313,10 +334,10 @@ async function init() {
       critBoost: eff.boost,
       critCapChance: caps.chance,
       critCapBoost: caps.boost,
-      frostbiteDps: t.frostbite ? t.frostbite.damagePerSecond : null,
-      nextFrostbiteDps: nextFrostbite ? nextFrostbite.damagePerSecond : null,
-      freezeMeterMult: t.frostbite ? t.frostbite.meterSpeedMultiplier : null,
-      nextFreezeMeterMult: nextFrostbite ? nextFrostbite.meterSpeedMultiplier : null,
+      dots: dotRows(stats.dots, nextStats?.dots),
+      // Freeze meter stays explicitly frostbite-paired (not part of the DoT loop).
+      freezeMeterMult: stats.dots?.frostbite?.meterSpeedMultiplier ?? null,
+      nextFreezeMeterMult: nextStats?.dots?.frostbite?.meterSpeedMultiplier ?? null,
     });
     if (selectedTile) game.setSelectedTile(selectedTile.col, selectedTile.row, t.range);
   }
@@ -352,8 +373,7 @@ async function init() {
       nextDamage: nextStats ? nextStats.damage : null,
       critChance: stats.critChance,
       critBoost: stats.critBoost,
-      burnDps: stats.burn ? stats.burn.damagePerSecond : null,
-      nextBurnDps: nextStats?.burn ? nextStats.burn.damagePerSecond : null,
+      dots: dotRows(stats.dots, nextStats?.dots),
     });
     // Keep the float panel pinned to the building tile. Range ring: campfire
     // shows its current-tier warmth/throw range (rescales on upgrade),

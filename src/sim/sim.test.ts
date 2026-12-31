@@ -10,7 +10,7 @@ import { buildContext, startWave } from "./context.ts";
 import { placeTower, applyCritItem, addCritItems, critCapRemaining, upgradeTower, sellTower } from "./build.ts";
 import { placeBuilding, upgradeBuilding, sellBuilding, buildingAt } from "./buildings.ts";
 import { buildingStats, npcStats, effectiveCrit, towerStats } from "./world.ts";
-import { applyFrostbite, applyBurnStatus, applyHit } from "./systems/attack.ts";
+import { applyStackedDot, applyFrostbiteMeter, applyHit } from "./systems/attack.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, SOFT_STATUS_RULES, type RouteName } from "../data/types.ts";
 import { enemyWaveDefense } from "../data/scaling.ts";
@@ -718,7 +718,7 @@ test("armor (defense): flat subtraction on every direct hit — DoT exempt, min 
 
   // DoT exempt: burn ticks bypass applyHit entirely — defense does not apply.
   const e5 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
-  applyBurnStatus(sim.comps, e5, 5, 10, 7, ctx); // grunt immuneChance 0 → lands
+  applyStackedDot(sim.comps, e5, "burn", 5, 10, 7, ctx); // grunt immuneChance 0 → lands
   const before = e5.get(Health).current;
   step(sim, ctx, 60); // 1.0 s → exactly 5 damage if defense is ignored
   assert.ok(Math.abs(before - e5.get(Health).current - 5) < 1e-6, "burn tick ignores defense");
@@ -1149,8 +1149,8 @@ test("campfire: sell refunds full investment between waves", () => {
 // Slow in einen eigenen Slow-Component aufspaltet und Frostbite/Freeze
 // dazukommen: der Frost-Turm wirkt heute NUR über den Slow (×0.5 für 1.5 s),
 // gemildert durch statusResistance (effektiv = factor × (1 − res)). Gemessen
-// wird end-to-end durch den echten Turm (towerStats → Projectile.status →
-// applyStatus), nicht direkt über applyHit — so ist auch die Projektil-
+// wird end-to-end durch den echten Turm (towerStats → Projectile.slow →
+// applySlowStatus), nicht direkt über applyHit — so ist auch die Projektil-
 // Pipeline abgedeckt.
 
 /**
@@ -1227,7 +1227,7 @@ test("frost baseline (pre-rework): slow ×0.5 / 1.5 s; tank's 0.5 resistance hal
 // Manipulation wo der Plan exakte Meter-/Timer-Semantik pinnt.
 
 /** Legt manuell Slow + Frostbite auf einen Enemy (umgeht die Turm-Pipeline).
- *  applyFrostbite verlangt einen aktiven Slow — daher erst Slow, dann DoT.
+ *  Der Meter-Schritt (applyFrostbiteMeter) verlangt einen aktiven Slow — daher erst Slow, dann DoT.
  *  Standardmäßig meterPerHit = 0, damit reine Passiv-/Timer-Tests bei 0 starten. */
 function frostSetup(
   sim: ReturnType<typeof createSim>,
@@ -1238,7 +1238,8 @@ function frostSetup(
   meterPerHit = 0
 ) {
   e.add(sim.comps.Slow, { factor: 0.5, remaining: slowRemaining });
-  applyFrostbite(sim.comps, e, dps, duration, meterPerHit);
+  applyStackedDot(sim.comps, e, "frostbite", dps, duration, 0);
+  applyFrostbiteMeter(sim.comps, e, FROST_RULES.meterPerSecond, meterPerHit);
   return e.get(sim.comps.Freeze);
 }
 
@@ -1424,9 +1425,9 @@ test("frost: burn + slow + freeze coexist — fire-then-frost and frost-then-fir
     const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
     if (frostFirst) {
       frostSetup(sim, e, 1.2, 30, 30);
-      applyBurnStatus(sim.comps, e, 2, 10, 7); // 7 = fremde Quell-ID (Stack-Slot)
+      applyStackedDot(sim.comps, e, "burn", 2, 10, 7); // 7 = fremde Quell-ID (Stack-Slot)
     } else {
-      applyBurnStatus(sim.comps, e, 2, 10, 7);
+      applyStackedDot(sim.comps, e, "burn", 2, 10, 7);
       frostSetup(sim, e, 1.2, 30, 30);
     }
     step(sim, ctx, 30);
@@ -1442,22 +1443,22 @@ test("frost: burn + slow + freeze coexist — fire-then-frost and frost-then-fir
 
 test("frost: upgrades scale frostbite dps with the cumulative damageMultiplier", () => {
   // towerStats (Scaling and Stats.md §1: Lv2 ×1.2, Lv3 ×1.4 kumulativ).
-  assert.equal(towerStats("frost", 0).frostbite!.damagePerSecond, 1.2);
-  assert.ok(Math.abs(towerStats("frost", 1).frostbite!.damagePerSecond - 1.44) < 1e-9);
-  assert.ok(Math.abs(towerStats("frost", 2).frostbite!.damagePerSecond - 2.016) < 1e-9);
+  assert.equal(towerStats("frost", 0).dots!.frostbite!.damagePerSecond, 1.2);
+  assert.ok(Math.abs(towerStats("frost", 1).dots!.frostbite!.damagePerSecond - 1.44) < 1e-9);
+  assert.ok(Math.abs(towerStats("frost", 2).dots!.frostbite!.damagePerSecond - 2.016) < 1e-9);
   for (const tier of [0, 1, 2]) {
-    assert.equal(towerStats("frost", tier).frostbite!.duration, 2.5, "duration stays fixed");
+    assert.equal(towerStats("frost", tier).dots!.frostbite!.duration, 2.5, "duration stays fixed");
   }
   // End-to-End: placeTower/upgradeTower refreshen die live Tower-Component.
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
   const res = placeTower(sim, ctx, 7, 5, "frost");
   assert.equal(res.ok, true);
-  assert.equal(res.entity!.get(sim.comps.Tower).frostbite!.damagePerSecond, 1.2);
+  assert.equal(res.entity!.get(sim.comps.Tower).dots!.frostbite!.damagePerSecond, 1.2);
   assert.equal(upgradeTower(sim, ctx, res.entity!).ok, true);
-  assert.ok(Math.abs(res.entity!.get(sim.comps.Tower).frostbite!.damagePerSecond - 1.44) < 1e-9);
+  assert.ok(Math.abs(res.entity!.get(sim.comps.Tower).dots!.frostbite!.damagePerSecond - 1.44) < 1e-9);
   assert.equal(upgradeTower(sim, ctx, res.entity!).ok, true);
-  assert.ok(Math.abs(res.entity!.get(sim.comps.Tower).frostbite!.damagePerSecond - 2.016) < 1e-9);
+  assert.ok(Math.abs(res.entity!.get(sim.comps.Tower).dots!.frostbite!.damagePerSecond - 2.016) < 1e-9);
 });
 
 test("frost: frostbite lands without slow (Phase 4: resisted slow blocks movement only); factor-0 slow still meters; effDps 0 stays silent", () => {
@@ -1468,7 +1469,8 @@ test("frost: frostbite lands without slow (Phase 4: resisted slow blocks movemen
   //    trotzdem ("resisted slow does NOT block Frostbite"), aber der Meter
   //    bleibt bei 0 — das Slow-Gate für Frost-Fortschritt bleibt.
   const e1 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
-  applyFrostbite(sim.comps, e1, 1.2, 10);
+  applyStackedDot(sim.comps, e1, "frostbite", 1.2, 10, 0);
+  applyFrostbiteMeter(sim.comps, e1);
   assert.ok(e1.has(sim.comps.Freeze), "no slow → frostbite DoT still lands (Phase 4)");
   assert.equal(frostbiteDps(e1, sim.comps), 1.2, "frostbite dps intact without slow");
   assert.equal(e1.get(sim.comps.Freeze).meter, 0, "meter stays 0 without an active slow");
@@ -1479,7 +1481,8 @@ test("frost: frostbite lands without slow (Phase 4: resisted slow blocks movemen
   e2.add(sim.comps.Slow, { factor: 0.5, remaining: DT });
   step(sim, ctx, 2);
   assert.ok(!e2.has(sim.comps.Slow), "expired slow deleted by its system");
-  applyFrostbite(sim.comps, e2, 1.2, 10);
+  applyStackedDot(sim.comps, e2, "frostbite", 1.2, 10, 0);
+  applyFrostbiteMeter(sim.comps, e2);
   assert.ok(e2.has(sim.comps.Freeze), "expired slow → frostbite still lands (Phase 4)");
   assert.equal(e2.get(sim.comps.Freeze).meter, 0, "meter 0 after slow expiry");
 
@@ -1489,7 +1492,8 @@ test("frost: frostbite lands without slow (Phase 4: resisted slow blocks movemen
   const e3 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   e3.get(sim.comps.Enemy).statusResistance = 1.0;
   e3.add(sim.comps.Slow, { factor: 0.5 * (1 - 1.0), remaining: 30 }); // factor 0
-  applyFrostbite(sim.comps, e3, 1.2, 10);
+  applyStackedDot(sim.comps, e3, "frostbite", 1.2, 10, 0);
+  applyFrostbiteMeter(sim.comps, e3);
   assert.ok(e3.has(sim.comps.Freeze), "factor-0 slow still counts as slowed");
   const hp0 = e3.get(sim.comps.Health).current;
   const fz3 = e3.get(sim.comps.Freeze);
@@ -1652,15 +1656,19 @@ test("frost phase 2: two simultaneous hits grow meter by 2 × meterPerHit × met
   const tank = spawnTestEnemy(sim, ctx, "tank", "mid", 100000); // res 0.5 → meterRes 0.5
 
   grunt.add(sim.comps.Slow, { factor: 0.5, remaining: 30 });
-  applyFrostbite(sim.comps, grunt, 1.2, 2.5);
+  applyStackedDot(sim.comps, grunt, "frostbite", 1.2, 2.5, 0);
+  applyFrostbiteMeter(sim.comps, grunt);
   assert.ok(Math.abs(grunt.get(sim.comps.Freeze).meter - 0.18) < 1e-9, "1st hit adds 0.18");
-  applyFrostbite(sim.comps, grunt, 1.2, 2.5);
+  applyStackedDot(sim.comps, grunt, "frostbite", 1.2, 2.5, 0);
+  applyFrostbiteMeter(sim.comps, grunt);
   assert.ok(Math.abs(grunt.get(sim.comps.Freeze).meter - 0.36) < 1e-9, "2nd hit adds another 0.18");
 
   tank.add(sim.comps.Slow, { factor: 0.25, remaining: 30 });
-  applyFrostbite(sim.comps, tank, 1.2, 2.5);
+  applyStackedDot(sim.comps, tank, "frostbite", 1.2, 2.5, 0);
+  applyFrostbiteMeter(sim.comps, tank);
   assert.ok(Math.abs(tank.get(sim.comps.Freeze).meter - 0.09) < 1e-9, "tank 1st hit adds 0.18 × 0.5 = 0.09");
-  applyFrostbite(sim.comps, tank, 1.2, 2.5);
+  applyStackedDot(sim.comps, tank, "frostbite", 1.2, 2.5, 0);
+  applyFrostbiteMeter(sim.comps, tank);
   assert.ok(Math.abs(tank.get(sim.comps.Freeze).meter - 0.18) < 1e-9, "tank 2nd hit adds another 0.09");
 });
 
@@ -1674,7 +1682,8 @@ test("frost phase 2: hits during thawFor or frozenFor add 0 meter (still refresh
   // (Phase 4: the DoT lifetime is read from `Dots`, the meter from `Freeze`).
   fz.frozenFor = 1.0;
   fz.meter = 0;
-  applyFrostbite(sim.comps, e, 2.0, 2.5);
+  applyStackedDot(sim.comps, e, "frostbite", 2.0, 2.5, 0);
+  applyFrostbiteMeter(sim.comps, e);
   let fb = dotEntry(e, sim.comps, "frostbite")!;
   assert.equal(fz.meter, 0, "no meter added while frozen");
   assert.equal(fb.damagePerSecond, 2.0, "frostbite dps refreshed while frozen");
@@ -1683,7 +1692,8 @@ test("frost phase 2: hits during thawFor or frozenFor add 0 meter (still refresh
   // During thawFor: 0 meter added, frostbite still refreshed.
   fz.frozenFor = 0;
   fz.thawFor = 2.0;
-  applyFrostbite(sim.comps, e, 2.5, 3.0);
+  applyStackedDot(sim.comps, e, "frostbite", 2.5, 3.0, 0);
+  applyFrostbiteMeter(sim.comps, e);
   fb = dotEntry(e, sim.comps, "frostbite")!;
   assert.equal(fz.meter, 0, "no meter added while thawing");
   assert.equal(fb.damagePerSecond, 2.5, "frostbite dps refreshed while thawing");
@@ -1701,8 +1711,9 @@ test("frost phase 2: hit pushing meter >= 1 triggers freeze on the same frame vi
   const realRng = ctx.rng;
   ctx.rng = { next: () => { rolls++; return 0.99; } } as any; // >= 0.75 → freeze lands
 
-  applyFrostbite(sim.comps, e, 1.2, 2.5);
-  assert.equal(rolls, 0, "applyFrostbite must NOT roll immuneChance itself");
+  applyStackedDot(sim.comps, e, "frostbite", 1.2, 2.5, 0);
+  applyFrostbiteMeter(sim.comps, e);
+  assert.equal(rolls, 0, "applyStackedDot must NOT roll immuneChance itself");
   assert.ok(fz.meter >= 1, "meter pushed above 1 before frost.ts runs");
 
   step(sim, ctx, 1);
@@ -1713,32 +1724,36 @@ test("frost phase 2: hit pushing meter >= 1 triggers freeze on the same frame vi
 });
 
 test("frost phase 3: towerStats scales passive and hit meter by ×1.0 / ×1.15 / ×1.30", () => {
-  const s0 = towerStats("frost", 0).frostbite!;
-  const s1 = towerStats("frost", 1).frostbite!;
-  const s2 = towerStats("frost", 2).frostbite!;
+  const s0 = towerStats("frost", 0).dots!.frostbite!;
+  const s1 = towerStats("frost", 1).dots!.frostbite!;
+  const s2 = towerStats("frost", 2).dots!.frostbite!;
 
   assert.equal(s0.meterSpeedMultiplier, 1.0);
   assert.equal(s1.meterSpeedMultiplier, 1.15);
   assert.equal(s2.meterSpeedMultiplier, 1.3);
 
-  assert.ok(Math.abs(s0.meterPerSecond - 0.12) < 1e-9);
-  assert.ok(Math.abs(s1.meterPerSecond - 0.12 * 1.15) < 1e-9);
-  assert.ok(Math.abs(s2.meterPerSecond - 0.12 * 1.3) < 1e-9);
+  // `!` narrows the OPTIONAL DotPayload meter fields — resolveDotEntry always
+  // sets both for frostbite, so these are runtime-guaranteed.
+  assert.ok(Math.abs(s0.meterPerSecond! - 0.12) < 1e-9);
+  assert.ok(Math.abs(s1.meterPerSecond! - 0.12 * 1.15) < 1e-9);
+  assert.ok(Math.abs(s2.meterPerSecond! - 0.12 * 1.3) < 1e-9);
 
-  assert.ok(Math.abs(s0.meterPerHit - 0.18) < 1e-9);
-  assert.ok(Math.abs(s1.meterPerHit - 0.18 * 1.15) < 1e-9);
-  assert.ok(Math.abs(s2.meterPerHit - 0.18 * 1.3) < 1e-9);
+  assert.ok(Math.abs(s0.meterPerHit! - 0.18) < 1e-9);
+  assert.ok(Math.abs(s1.meterPerHit! - 0.18 * 1.15) < 1e-9);
+  assert.ok(Math.abs(s2.meterPerHit! - 0.18 * 1.3) < 1e-9);
 
   // Max-wins merge: Lv1 hit must not downgrade Lv3 passive meterPerSecond.
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
   const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   e.add(sim.comps.Slow, { factor: 0.5, remaining: 30 });
-  applyFrostbite(sim.comps, e, s2.damagePerSecond, s2.duration, s2.meterPerHit, s2.meterPerSecond);
-  applyFrostbite(sim.comps, e, s0.damagePerSecond, s0.duration, s0.meterPerHit, s0.meterPerSecond);
+  applyStackedDot(sim.comps, e, "frostbite", s2.damagePerSecond, s2.duration, 0);
+  applyFrostbiteMeter(sim.comps, e, s2.meterPerSecond, s2.meterPerHit);
+  applyStackedDot(sim.comps, e, "frostbite", s0.damagePerSecond, s0.duration, 0);
+  applyFrostbiteMeter(sim.comps, e, s0.meterPerSecond, s0.meterPerHit);
   const fz = e.get(sim.comps.Freeze);
-  assert.ok(Math.abs(fz.meterPerSecond - s2.meterPerSecond) < 1e-9, "max wins: Lv3 rate kept");
-  assert.ok(Math.abs(fz.meter - (s2.meterPerHit + s0.meterPerHit)) < 1e-9, "both hit bursts added");
+  assert.ok(Math.abs(fz.meterPerSecond - s2.meterPerSecond!) < 1e-9, "max wins: Lv3 rate kept");
+  assert.ok(Math.abs(fz.meter - (s2.meterPerHit! + s0.meterPerHit!)) < 1e-9, "both hit bursts added");
 });
 
 // --- FrostPlan v2 Phase 4: damped soft-status immunities (burn & slow) -------
@@ -1850,7 +1865,7 @@ test("phase 4: burn rolls per source — resisted source locks out, other slots 
 
   // Source 7 rolls FAIL (0.1 < 0.25): no burn, own lockout + cue.
   ctx.rng = { next: () => 0.1 } as any;
-  applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
+  applyStackedDot(sim.comps, e, "burn", 3, 4, 7, ctx);
   assert.equal(burnView(e, sim.comps), null, "resisted ignite lands no burn");
   const sr = e.get(sim.comps.StatusResist);
   assert.equal(sr.dotResistSeq?.burn ?? 0, 1);
@@ -1859,7 +1874,7 @@ test("phase 4: burn rolls per source — resisted source locks out, other slots 
 
   // Source 8 (other open slot) rolls INDEPENDENTLY and passes (0.9 >= 0.25).
   ctx.rng = { next: () => 0.9 } as any;
-  applyBurnStatus(sim.comps, e, 3, 4, 8, ctx);
+  applyStackedDot(sim.comps, e, "burn", 3, 4, 8, ctx);
   const st = burnView(e, sim.comps);
   assert.ok(st, "second source ignites despite the first failing");
   assert.deepEqual(st!.sources!.filter((s: number) => s !== 0), [8]);
@@ -1867,7 +1882,7 @@ test("phase 4: burn rolls per source — resisted source locks out, other slots 
   // Known-source refresh under a HOSTILE rng: no roll, duration refreshed.
   let rolls = 0;
   ctx.rng = { next: () => { rolls++; return 0.0; } } as any;
-  applyBurnStatus(sim.comps, e, 3, 4, 8, ctx);
+  applyStackedDot(sim.comps, e, "burn", 3, 4, 8, ctx);
   assert.equal(rolls, 0, "known source must not roll (fresh-apply-only)");
   assert.equal(st!.remaining, 4, "duration refreshed");
   assert.equal(sr.dotResistSeq?.burn ?? 0, 1, "no new cue");
@@ -1875,7 +1890,7 @@ test("phase 4: burn rolls per source — resisted source locks out, other slots 
   // After the 1.0 s lockout expires, source 7 may roll again (fails again).
   ctx.rng = { next: () => 0.1 } as any;
   step(sim, ctx, 66); // 1.1 s > 1.0 s lockout (burn DoT keeps ticking)
-  applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
+  applyStackedDot(sim.comps, e, "burn", 3, 4, 7, ctx);
   assert.equal(sr.dotResistSeq?.burn ?? 0, 2, "re-rolls after the lockout expires");
   assert.deepEqual(st!.sources!.filter((s: number) => s !== 0), [8], "resisted source stays out");
   assert.equal(sr.dotLockouts.burn?.length, 1, "fresh lockout for source 7");
@@ -1891,7 +1906,7 @@ test("phase 4: grunt (immuneChance 0) never resists slow/burn, even with rng at 
 
   applyHit(sim.comps, e, 10, "ice", null, { factor: 0.5, duration: 1.5 }, false, ctx, 0);
   assert.ok(e.has(sim.comps.Slow), "0 % immune → slow always lands");
-  applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
+  applyStackedDot(sim.comps, e, "burn", 3, 4, 7, ctx);
   assert.ok(burnView(e, sim.comps), "0 % immune → burn always lands");
   const sr = e.get(sim.comps.StatusResist);
   assert.equal(sr.slowResistSeq, 0, "no resist cue at 0 % immune");
@@ -1927,7 +1942,7 @@ test("M10a: aoe splash — everyone within the impact radius takes full damage, 
     targetId: null, targetX: sx, targetY: sy,
     speed: 24, damage: 12, radius: 0.8, kind: "aoe",
     crit: false, visual: "shell", tracer: false, sourceId: 0,
-    status: null, frostbite: null, element: "physical",
+    element: "physical",
   });
 
   sim.world.step(DT, ctx);

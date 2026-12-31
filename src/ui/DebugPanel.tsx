@@ -13,6 +13,7 @@ import {
   FROST_RULES,
   BURN_RULES,
   SOFT_STATUS_RULES,
+  DOT_KINDS,
   type MapDef,
 } from "../data/types.ts";
 import { towerStats, npcStats, buildingStats } from "../sim/world.ts";
@@ -200,10 +201,13 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
                     {def.critBoost} · {payload.type}
                     {payload.radius ? ` r${payload.radius}` : ""}
                     {payload.speed ? ` spd${payload.speed}` : ""}
-                    {payload.status ? ` ${payload.status.type}${payload.status.type === "slow" ? ` ×${payload.status.factor}/${payload.status.duration}s` : ` ${payload.status.damagePerSecond}/s ×${payload.status.duration}s`}` : ""}
-                    {payload.frostbite
-                      ? ` frostbite ${payload.frostbite.damagePerSecond}/s ×${payload.frostbite.duration}s${payload.frostbite.meterSpeedTiers ? ` (meter ${payload.frostbite.meterSpeedTiers.map((m) => `×${m}`).join("/")})` : ""}`
-                      : ""}
+                    {payload.slow ? ` slow ×${payload.slow.factor}/${payload.slow.duration}s` : ""}
+                    {DOT_KINDS.map(
+                      (kind) =>
+                        payload.dots?.[kind]
+                          ? ` ${kind} ${payload.dots[kind]!.damagePerSecond}/s ×${payload.dots[kind]!.duration}s${payload.dots[kind]!.meterSpeedTiers ? ` (meter ${payload.dots[kind]!.meterSpeedTiers.map((m) => `×${m}`).join("/")})` : ""}`
+                          : ""
+                    )}
                   </span>
                 </div>
                 <table className="dp-table">
@@ -435,7 +439,7 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
             </div>
             {(() => {
               const frost = TOWER_DEFS.frost;
-              const tiers = frost.payload.frostbite?.meterSpeedTiers ?? [1, 1, 1];
+              const tiers = frost.payload.dots?.frostbite?.meterSpeedTiers ?? [1, 1, 1];
               const enemies = Object.values(ENEMY_DEFS);
               const stacks = [1, 2]; // overlapping same-tier Frost towers
               return (
@@ -459,7 +463,7 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
                         // landed hit x hits/s), both scaled by the tier multiplier.
                         // N overlapping same-tier towers stack ONLY the hit gain —
                         // the passive rate is shared via Math.max across sources
-                        // (attack.ts applyFrostbite: meterPerSecond = max, but
+                        // (attack.ts applyFrostbiteMeter: meterPerSecond = max, but
                         // cur.meter += hitMeter per tower). Hence n x hitRate.
                         const baseRate =
                           FROST_RULES.meterPerSecond * meterSpeed +
@@ -513,7 +517,7 @@ export function DebugPanel({ getMap }: { getMap: () => MapDef }) {
                 range: s.attackRange,
                 garrison: bs.garrisonSize,
                 maxEngaged: def.maxEngaged ? bs.maxEngaged : null,
-                burn: s.burn ? s.burn.damagePerSecond : null,
+                burn: s.dots?.burn?.damagePerSecond ?? null,
                 upCost: tier > 0 ? def.upgradeTiers[tier - 1].cost : null,
                 invested,
               };

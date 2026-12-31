@@ -1,7 +1,9 @@
 // Preact + Zustand HUD overlay.
 import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST, MAPS, CRIT_ITEMS } from "../data/types.ts";
 import { useUI, type Speed } from "./store.ts";
+import { Fragment } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
+import { DOT_LABEL_KEY } from "./store.ts";
 import { t as tFn, tDynamic, defName, SUPPORTED_LANGS } from "../i18n/index.ts";
 
 function shallowEqual<T>(a: T, b: T): boolean {
@@ -380,20 +382,18 @@ export function HUD() {
                   <span className="fp-stat-arrow">→</span>
                   <span className="fp-stat-next">{Math.round(selected.nextDamage!)}</span>
 
-                  {/* FrostPlan v2: frostbite DoT scales with the tier's
-                      cumulative damageMultiplier — preview the next value. */}
-                  {selected.frostbiteDps != null && (
-                    <>
-                      <span className="fp-stat-label">{t("hud.statFrostbite")}</span>
-                      <span className="fp-stat-cur">{selected.frostbiteDps.toFixed(1)}/s</span>
+                  {/* Canonical DoT rows (Phase 6): one row per DotKind, labelled
+                      via DOT_LABEL_KEY; the next cell previews tier+1. */}
+                  {selected.dots?.map((row) => (
+                    <Fragment key={row.kind}>
+                      <span className="fp-stat-label">{t(DOT_LABEL_KEY[row.kind])}</span>
+                      <span className="fp-stat-cur">{row.dps.toFixed(1)}/s</span>
                       <span className="fp-stat-arrow">→</span>
                       <span className="fp-stat-next">
-                        {selected.nextFrostbiteDps != null
-                          ? `${selected.nextFrostbiteDps.toFixed(1)}/s`
-                          : "—"}
+                        {row.nextDps != null ? `${row.nextDps.toFixed(1)}/s` : "—"}
                       </span>
-                    </>
-                  )}
+                    </Fragment>
+                  ))}
                   {selected.freezeMeterMult != null && (
                     <>
                       <span className="fp-stat-label">{t("hud.statFreeze")}</span>
@@ -426,13 +426,13 @@ export function HUD() {
                   <span className="fp-stat-label">{t("hud.statDamage")}</span>
                   <span className="fp-stat-cur">{Math.round(selected.damage)}</span>
 
-                  {/* FrostPlan v2: frostbite DoT row (max tier: no next). */}
-                  {selected.frostbiteDps != null && (
-                    <>
-                      <span className="fp-stat-label">{t("hud.statFrostbite")}</span>
-                      <span className="fp-stat-cur">{selected.frostbiteDps.toFixed(1)}/s</span>
-                    </>
-                  )}
+                  {/* Canonical DoT rows (max tier: no next preview). */}
+                  {selected.dots?.map((row) => (
+                    <Fragment key={row.kind}>
+                      <span className="fp-stat-label">{t(DOT_LABEL_KEY[row.kind])}</span>
+                      <span className="fp-stat-cur">{row.dps.toFixed(1)}/s</span>
+                    </Fragment>
+                  ))}
                   {selected.freezeMeterMult != null && (
                     <>
                       <span className="fp-stat-label">{t("hud.statFreeze")}</span>
@@ -651,20 +651,18 @@ export function HUD() {
                     {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
                   </span>
 
-                  {/* Campfire only: burn DPS on hit (duration fixed, scales
-                      with the tier damageMultiplier). Guard/Outpost: hidden. */}
-                  {selectedBuilding.burnDps != null && (
-                    <>
-                      <span className="fp-stat-label">{t("hud.statBurn")}</span>
-                      <span className="fp-stat-cur">{selectedBuilding.burnDps.toFixed(1)}/s</span>
+                  {/* Canonical DoT rows (Campfire = burn): one row per DotKind,
+                      duration fixed, dps scales with the tier damageMultiplier. */}
+                  {selectedBuilding.dots?.map((row) => (
+                    <Fragment key={row.kind}>
+                      <span className="fp-stat-label">{t(DOT_LABEL_KEY[row.kind])}</span>
+                      <span className="fp-stat-cur">{row.dps.toFixed(1)}/s</span>
                       <span className="fp-stat-arrow">→</span>
                       <span className="fp-stat-next">
-                        {selectedBuilding.nextBurnDps != null
-                          ? `${selectedBuilding.nextBurnDps.toFixed(1)}/s`
-                          : "—"}
+                        {row.nextDps != null ? `${row.nextDps.toFixed(1)}/s` : "—"}
                       </span>
-                    </>
-                  )}
+                    </Fragment>
+                  ))}
                 </div>
               ) : (
                 <div className="fp-stats-grid is-max">
@@ -684,13 +682,13 @@ export function HUD() {
                     {Math.round(selectedBuilding.critChance * 100)}% · ×{selectedBuilding.critBoost.toFixed(1)}
                   </span>
 
-                  {/* Campfire only, max tier: current burn DPS. */}
-                  {selectedBuilding.burnDps != null && (
-                    <>
-                      <span className="fp-stat-label">{t("hud.statBurn")}</span>
-                      <span className="fp-stat-cur">{selectedBuilding.burnDps.toFixed(1)}/s</span>
-                    </>
-                  )}
+                  {/* Canonical DoT rows (max tier: current dps only). */}
+                  {selectedBuilding.dots?.map((row) => (
+                    <Fragment key={row.kind}>
+                      <span className="fp-stat-label">{t(DOT_LABEL_KEY[row.kind])}</span>
+                      <span className="fp-stat-cur">{row.dps.toFixed(1)}/s</span>
+                    </Fragment>
+                  ))}
                 </div>
               )}
 

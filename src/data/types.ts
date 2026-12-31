@@ -72,19 +72,12 @@ export interface Payload {
   radius?: number;
   // Projectile flight speed (world units / second). Only for `projectile`.
   speed?: number;
-  // Status effect applied on hit (optional).
-  status?: StatusEffect;
-  // Frostbite DoT (frost tower, FrostPlan v2) — optional sibling of `status`.
-  // damagePerSecond is RAW (status resistance is applied at tick time).
-  // meterSpeedTiers (FrostPlan Phase 3): optional per-tier multiplier (index =
-  // tier 0..2) applied to BOTH passive meterPerSecond and hit-based meterPerHit.
-  frostbite?: {
-    damagePerSecond: number;
-    duration: number;
-    meterSpeedTiers?: readonly number[];
-  };
-  // Canonical non-DoT slow & DoT declarations (StatusNormalizationPlan.md Phase 1).
-  // Coexist with legacy `status` / `frostbite` until Phase 6 cutover.
+  // Canonical status channels (StatusNormalizationPlan.md Phase 6 cutover):
+  // `slow` (non-DoT movement penalty) + `dots` (keyed DoT map) are the ONLY
+  // declarations — the legacy `status` union and the `frostbite` sibling are
+  // gone. `damagePerSecond` stays RAW (the resistance mode is per kind via
+  // DOT_RULES.resistAt); `meterSpeedTiers` (frostbite only, index = tier 0..2)
+  // scales BOTH the passive meterPerSecond and the hit-based meterPerHit.
   slow?: { factor: number; duration: number };
   dots?: Partial<Record<DotKind, DotEffect>>;
   // Declarative projectile look (rev10): render-side visual id
@@ -96,24 +89,11 @@ export interface Payload {
   tracer?: boolean;
 }
 
-export type StatusEffect =
-  | { type: "slow"; factor: number; duration: number }
-  | { type: "burn"; damagePerSecond: number; duration: number };
-
-// Runtime status payload (sim-internal shape). The data-layer StatusEffect
-// above uses `.type`; sim code that APPLIES statuses works on this `.kind`
-// shape — towerStats() in sim/world.ts converts between the two. Typing
-// applyHit (and the shared burn/slow helpers) with this instead of `any`
-// (rev10) makes passing a raw StatusEffect a compile error: it has no
-// `.kind`, so applyHit's burn/slow dispatch would silently apply nothing.
-export interface StatusPayload {
-  kind: "slow" | "burn";
-  factor: number;
-  damagePerSecond: number;
-  duration: number;
-}
-
-// Canonical DoT & slow schemas (StatusNormalizationPlan.md Phase 1).
+// Canonical DoT & slow schemas (StatusNormalizationPlan.md Phase 1). Since the
+// Phase 6 cutover there is exactly ONE shape per channel: slow rides
+// `SlowPayload`, DoTs ride the kind-keyed `DotPayload` — the data-layer
+// `StatusEffect` union and the sim-internal `StatusPayload` (whose `.kind`
+// forced towerStats() to translate) are retired.
 // slow / freeze are NOT DoTs — they remain separate status paths.
 export type DotKind = "burn" | "frostbite";
 
@@ -319,10 +299,10 @@ export interface NpcDef {
   // v2: 6.5 (v1 hatte 3.2), damit ein 4.2-Runner trotz Kurven getroffen wird;
   // der Vorhalt sitzt im Sim, das ist nur die Fluggeschwindigkeit.
   projectileSpeed?: number;
-  // Nur ranged: Burn über das Projektil. DPS skaliert mit dem
-  // damageMultiplier des Gebäudes (npcStats).
-  burn?: { damagePerSecond: number; duration: number };
-  // Canonical DoT map (StatusNormalizationPlan.md Phase 1) — replaces `burn` in Phase 6.
+  // Nur ranged: DoT über das Projektil (Campfire = Burn). DPS skaliert mit
+  // dem damageMultiplier des Gebäudes (npcStats). Phase-6-Cutover: der
+  // Legacy-Spaltenwert `burn` ist der Keyed-Map-Eintrag `dots.burn` —
+  // identische Werte, eine einzige Form.
   dots?: Partial<Record<DotKind, DotEffect>>;
   // Nur ranged: Windup in Sekunden zwischen Angriffsbeginn und Projektil-Spawn
   // (= THROW_RELEASE in render/npcs.ts, damit die Wurf-Animation passt).
@@ -560,15 +540,18 @@ export const TOWER_DEFS: Record<string, TowerDef> = {
       damage: 3,
       element: "ice", // frost = ice element (ELEMENT_MATRIX matchup)
       speed: 28,
-      status: { type: "slow", factor: 0.5, duration: 1.5 },
-      // Frostbite DoT (FrostPlan v2) — scales with the tower's cumulative
+      // Canonical channels (Phase 6 cutover): `slow` is the movement penalty,
+      // `dots.frostbite` the DoT. Frostbite scales with the tower's cumulative
       // damageMultiplier (Lv1 1.2 / Lv2 1.44 / Lv3 2.016), like campfire burn.
-      // Phase 3: meter speed scales ×1.0 / ×1.15 / ×1.30 per tier (both passive
+      // Meter speed scales ×1.0 / ×1.15 / ×1.30 per tier (both passive
       // meterPerSecond and hit-based meterPerHit).
-      frostbite: {
-        damagePerSecond: 1.2,
-        duration: 2.5,
-        meterSpeedTiers: [1.0, 1.15, 1.3],
+      slow: { factor: 0.5, duration: 1.5 },
+      dots: {
+        frostbite: {
+          damagePerSecond: 1.2,
+          duration: 2.5,
+          meterSpeedTiers: [1.0, 1.15, 1.3],
+        },
       },
       projectileVisual: "frost",
       tracer: true,
@@ -789,7 +772,7 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     element: "fire", // fire element: burn ticks + hits scale via ELEMENT_MATRIX
     projectileSpeed: 6.5,
     throwWindup: 0.15, // = THROW_RELEASE in render/npcs.ts
-    burn: { damagePerSecond: 2, duration: 3 }, // skaliert mit damageMultiplier
+    dots: { burn: { damagePerSecond: 2, duration: 3 } }, // skaliert mit damageMultiplier
     meshRecipe: "fireThrowerNpc",
     color: [1.0, 0.5, 0.12],
   },
@@ -1000,16 +983,16 @@ export const FROST_RULES = Object.freeze({
 });
 
 // Burn rules (Plan v2 2c) — single source of truth for burn stacking,
-// mirroring FROST_RULES. Consumed by sim/systems/attack.ts (applyStackedDot,
-// wrapped by applyBurnStatus); render only reads the resulting snapshot entry
-// (SnapshotEnemy.dots.burn — StatusNormalizationPlan.md §3.5).
+// mirroring FROST_RULES. Consumed by sim/systems/attack.ts (applyStackedDot —
+// the legacy applyBurnStatus wrapper was retired in Phase 6); render only reads
+// the resulting snapshot entry (SnapshotEnemy.dots.burn — §3.5).
 // Burn DoT ticks scale with the ELEMENT_MATRIX ("fire" vs the target's
 // element) like every other damage source — see the note above FROST_RULES.
 export const BURN_RULES = Object.freeze({
   // Max distinct burn sources (source entity ids) on one enemy: a known
   // source only refreshes duration, a new source takes a free slot and lifts
   // the DPS to base × source count. A 4th source on a full stack changes
-  // nothing (downgrade-protected — see applyBurnStatus).
+  // nothing (downgrade-protected — see applyStackedDot).
   maxStacks: 3,
 });
 

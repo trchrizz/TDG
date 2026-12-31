@@ -71,10 +71,8 @@ export function placeTower(
     kind: stats.kind,
     projectileSpeed: stats.projectileSpeed,
     splashRadius: stats.splashRadius,
-    status: stats.status,
-    frostbite: stats.frostbite,
-    // Canonical DoT & slow (StatusNormalizationPlan.md Phase 3) — dual-emitted
-    // alongside the legacy fields; towerStats fills both from one resolution.
+    // Canonical DoT & slow (StatusNormalizationPlan.md Phase 6 cutover) —
+    // towerStats emits ONLY these two; the legacy fields are gone.
     dots: stats.dots,
     slow: stats.slow,
     projectileVisual: stats.projectileVisual,
@@ -109,8 +107,6 @@ export function upgradeTower(sim: Sim, ctx: GameContext, tower: any): PlacementR
   t.kind = stats.kind;
   t.projectileSpeed = stats.projectileSpeed;
   t.splashRadius = stats.splashRadius;
-  t.status = stats.status;
-  t.frostbite = stats.frostbite;
   t.dots = stats.dots;
   t.slow = stats.slow;
   ctx.gold -= up.cost;
