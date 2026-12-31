@@ -4,6 +4,10 @@ Consolidated from `Docs/Map und Element Design.md` (design) and `Docs/ElementWor
 (implementation plan, audited against the codebase Dec 2025). Where the design doc and the
 codebase disagreed, the **audited plan wins** (see §5 "Corrections"). Verification: `npm run typecheck`, `npm test`.
 
+**Revision (31 Dec 2026):** the core system stays as it is. This version delivers new biomes plus
+elemental monsters mixed into the basic spawn pool. Custom layouts, world mechanics and element
+reactions are postponed.
+
 ---
 
 ## 1. Goal & Core Rule
@@ -12,8 +16,13 @@ codebase disagreed, the **audited plan wins** (see §5 "Corrections"). Verificat
 lightning, light, darkness) — on **one engine with zero code duplication**: pure data configs
 (`BiomeTheme` + `MapDef`) instead of 8 copied scenes.
 
+Each element world also spawns **elemental variants** of the basic enemies.
+
 **Core rule:** never duplicate sim/render code per world. One bug fix must fix all worlds.
-Every tower, NPC and enemy works everywhere — but each world rewards different positioning and combos.
+Every tower, NPC and enemy works everywhere.
+
+**In scope:** themes, theme-aware rendering, prop kits and backdrops, elemental monsters.
+**Postponed (§7):** custom layouts, world mechanics, element reactions.
 
 ---
 
@@ -25,7 +34,9 @@ liquid shader, path chevrons and ambient props consistently per element.
 
 ### Per-world overview
 
-| Element | Visual world | Gameplay mechanic (interacts with towers, NPCs, river) |
+The mechanics column is a **postponed** design reference (§7).
+
+| Element | Visual world | Gameplay mechanic (postponed) |
 |---|---|---|
 | **Default (meadow)** | Gentle hills, pines/oaks, bushes, clear brook, wooden bridges | Classic TD, no environmental modifier (reference map) |
 | **Fire (volcano)** | Cracked basalt cliffs, charred stumps, glowing lava instead of river, flying sparks | **Overheating & thermals:** towers next to lava gain +BURN damage (`HitElement.BURN`) but overheat briefly on sustained fire. Bomber on lava bridges triggers small eruptions |
@@ -104,12 +115,48 @@ broken shadow-rune monoliths (right).
 
 ---
 
-## 3. Element Reactions (work on all maps)
+## 3. Elemental Monsters
 
-- **Frost + Bomber (ice + explosion):** *Shatter* — breaks off armor (bonus damage).
-- **Frost + Fire/Lava:** *Steam cloud* — short-lived fog that slows all enemies in radius.
-- **Lightning + Water (river proximity):** *Electrified river segment* — electrifies the entire
-  river segment including the bridge.
+A variant is an **existing enemy type + an element affix**. No duplicated enemy definitions.
+
+```ts
+export interface ElementAffix {
+  element: Exclude<ElementId, "default">;
+  tint: string;
+  hpMul: number;
+  speedMul: number;
+  damageTaken?: Partial<Record<HitElement, number>>; // 1 = normal
+}
+```
+
+### Starting values (to be balanced)
+
+| Element | HP | Speed | Damage taken |
+|---|---|---|---|
+| Fire | 1.0 | 1.05 | BURN 0.5, ICE 1.5 |
+| Ice | 1.1 | 0.95 | ICE 0.5, BURN 1.5 |
+| Water | 1.1 | 1.0 | BURN 0.75 |
+| Earth | 1.4 | 0.8 | — |
+| Wind | 0.75 | 1.35 | — |
+| Lightning | 0.85 | 1.2 | — |
+| Light | 1.2 | 1.0 | — |
+| Darkness | 1.0 | 1.15 | — |
+
+`ICE` damage resistance affects damage only; frost slow stays unchanged.
+
+### Spawn mixing
+
+- Elemental variants **replace** basic spawns; the enemy count per wave stays the same.
+- Share by wave number `w`: `w < 3 ? 0 : min(0.5, 0.2 + 0.05 * (w - 3))`.
+- Which spawns convert is decided by `hash(seed, worldId, wave, spawnIndex)`, so the existing
+  RNG stream is not consumed.
+- The element comes from `WorldDef.themeId`, passed into the sim context. `default` = no variants.
+- Bosses stay unchanged in the first version.
+
+### Visuals
+
+Element tint per instance plus one small shared marker (glow or particle) per element, so
+variants are readable and draw calls stay low.
 
 ---
 
@@ -122,14 +169,14 @@ separated into layout (`MapDef`, gameplay) and `BiomeTheme` (visuals).
 
 ```
 src/data/                      # pure TS, no THREE imports
-├── types.ts                   # existing types + ElementId, BiomeTheme, WorldDef, BackdropMode
-│                              #   MapDef += element?: ElementId (theme key); optional spawn?/beacon?
+├── types.ts                   # existing types + ElementId, BiomeTheme, WorldDef,
+│                              #   BackdropMode, ElementAffix
 ├── themes.ts                  # THEMES: Record<ElementId, BiomeTheme> — default + 8 elements
+├── elements.ts                # element affixes + spawn share
 ├── maps/
-│   ├── plain-01.ts            # extracted as-is (PLAIN01 routes/tiles builders untouched)
-│   └── <element>-01.ts        # Phase 4: own spawn/beacon/routes/layouts
+│   └── plain-01.ts            # extracted as-is (PLAIN01 routes/tiles builders untouched)
 ├── worlds.ts                  # WORLDS: WorldDef[] (id → mapId + themeId); MAPS derived for compat
-├── river.ts                   # unchanged in phases 1–4 (free-form riverPath later)
+├── river.ts                   # unchanged
 └── scaling.ts                 # unchanged
 
 src/render/                    # theme consumers — one copy of each
@@ -196,7 +243,7 @@ export interface BiomeTheme {
 export interface WorldDef {
   id: string;
   mapId: string;
-  themeId: string;
+  themeId: ElementId;
 }
 ```
 
@@ -207,7 +254,7 @@ export interface WorldDef {
 - Route names in code: `short / mid / long` (`ROUTE_ORDER`). The design doc's `medium` does not exist → use `mid`.
 - Required fields that must be kept: `displayName`, `tiles`, `startWave`, `scatter`, `river`.
 - Free-form/diagonal `riverPath`: current `computeRiverCells` is grid-based, axis-aligned, shape-seed `1337`.
-  Sim only cares about orthogonal water tiles → diagonal rivers are a **renderer-only** change; defer to Phase 4+.
+  Sim only cares about orthogonal water tiles → diagonal rivers are a **renderer-only** change; postponed.
   Bridges auto-appear where roads cross the trench (optional `bridges` array later).
 - Determinism: seed via `?seed=` (default `"TDG"`); decor can use `hash(seed, worldId, col, row)`
   so new seeds give slightly different decor with zero extra code.
@@ -222,7 +269,8 @@ export interface WorldDef {
 | `river.ts` | `buildRiverAndBridges(map, theme)`: liquid colors/emissive/flowSpeed from `theme.liquid`; `makeBridgeGeometry` style switch; `createWaterMaterial` emissive path for lava/energy/void (foam color = glowing lava crust in fire; ice cracks instead of waves in ice) |
 | `mountains.ts` | Peak palette per theme; `backdropMode` switch: `mountains` (existing ring, recolored: basalt, glacier, terracotta, obsidian, alabaster) · `ocean` (water plane + shore islands, no valley) · `sky-islands` (no ground ring; island underside + low-poly clouds + floating rocks) |
 | `meshes.ts` / `props.ts` | `PROP_FACTORIES[theme.propKit]`. ~80 % are recolors of existing builders (snow pine, charred tree, gold-leaf, twisted dead willow — same mesh, different vertex colors). Few real new shapes: palm (water), crystal spike (ice/fire/lightning/light/dark), wind turbine (wind), tesla coil (lightning) |
-| `beacon.ts` / `cave.ts` / `ruins.ts` | Phase 3+: element skins (flame-bowl beacon, ice cave, tesla-spire beacon, …) — optional, lowest priority |
+| `enemies.ts` / `batches.ts` | Per-instance element tint and shared element marker |
+| `beacon.ts` / `cave.ts` / `ruins.ts` | Polish phase: element skins (flame-bowl beacon, ice cave, tesla-spire beacon, …) — optional, lowest priority |
 
 **Disposal / live switching — already in place:** `loadMap()` traverses the old scene and
 disposes all geometry/materials; theme-driven meshes just need to live under `Scene.root`.
@@ -232,11 +280,14 @@ single entry (`plain-01`). `MAPS` (~15 importers) stays exported as a **derived 
 
 ### Sim layer
 
-- **Phases 1–3: zero changes.** Sim never imports THREE or themes.
-- **Phase 4:** per-element modifier systems in `src/sim/systems/<element>.ts`, gated by
-  `ctx.map.element`, following the `warmth.ts` pattern (pure, headless-testable).
-- **Phase 5:** element reactions as small systems/hooks in `attack.ts`/`projectile.ts`,
-  reusing `HitElement` attribution + `status` stacking.
+The only sim changes are for elemental monsters. Sim still never imports THREE or themes.
+
+| File | Change |
+|---|---|
+| `context.ts` | Receives the world's element |
+| Wave spawning (`systems/`, exact file to be confirmed) | Applies spawn share and affix (HP, speed) |
+| `ecs.ts` (to be confirmed) | Stores the enemy's element |
+| `systems/attack.ts` / `projectile.ts` | Applies `damageTaken` |
 
 ---
 
@@ -267,98 +318,111 @@ Corrections the plan follows:
 11. `scatterFlora` hardcodes `rock/pine/oak/birch/bush` — needs a theme descriptor passed into the
     data layer (no THREE imports there).
 12. **No lantern meshes** on guard posts/outposts (only campfire flames + beacon light). The
-    darkness-world lantern mechanic needs new meshes + light sources (Phase 5).
+    postponed darkness mechanic needs new meshes + light sources.
 13. `MAPS` registry has ~15 importers — keep exported as derived index.
 
 ---
 
 ## 6. Phased Implementation
 
-### Phase 0 — Baseline (½ day)
+### Phase 0 — Baseline
 - [ ] `npm run typecheck` + `npm test` green; note results.
 - [ ] Confirm `?seed=TDG` run is reproducible (visual + test seed).
 
-### Phase 1 — Data foundation (1 day)
-- [ ] `types.ts`: add `ElementId`, `BiomeTheme`, `WorldDef`, `BackdropMode`; `MapDef += element?`.
+### Phase 1 — Data foundation
+- [ ] `types.ts`: add `ElementId`, `BiomeTheme`, `WorldDef`, `BackdropMode`, `ElementAffix`.
 - [ ] `themes.ts`: `default` theme = exact current hardcoded values (SKY_HORIZON `0xb9d3e6`,
       path `0xd6be94`, water `0x0e9ad8`/`0x4cc3f0`/`0xe0f2fe`, plank `0x8b5a2b`, …) + 8 element
       palettes (hex values from §2 above).
 - [ ] Extract `maps/plain-01.ts` verbatim; `MAPS` stays exported (derived).
-- [ ] `worlds.ts`: 9 worlds, initially **all on plain-01 geometry** → every theme testable immediately.
+- [ ] `worlds.ts`: 9 worlds, **all on plain-01 geometry** → every theme testable immediately.
 - [ ] `store.ts`/`hud.tsx`: world dropdown lists `WORLDS` (displayName + accent swatch).
 - **Accept:** typecheck + tests green; plain-01 renders pixel-identical; menu lists 9 worlds.
 
-### Phase 2 — Theme-aware rendering (2–3 days)
+### Phase 2 — Theme-aware rendering (Fire first)
 - [ ] `game.ts`: apply bg/fog/lights from theme in **both** `start()` and `loadMap()` (fixes gap #9).
 - [ ] Thread theme through `buildScene` → `buildFloor`, `buildPathDecor`, `buildFence`, `buildSky`, `buildClouds`.
 - [ ] `river.ts`: liquid + bridge style from theme.
 - [ ] `terrain.ts`: height profile + ground detail from theme (default = unchanged output).
 - [ ] `mountains.ts`: peak palette from theme (`backdropMode: "mountains"` for all 9 for now).
-- **Accept:** all 9 worlds switchable live; default identical to before; no stale lighting;
+- [ ] Get Fire working end to end before tuning the other worlds.
+- **Accept:** Fire and default switch live; default identical to before; no stale lighting;
       draw calls stay under <100/frame.
 
-### Phase 3 — Prop kits & special backdrops (2 days)
+### Phase 3 — Elemental monsters (Fire first)
+- [ ] `elements.ts`: affixes and spawn share (§3).
+- [ ] Pass the world's element into the sim context.
+- [ ] Mix variants into wave spawns; apply HP, speed and `damageTaken`.
+- [ ] Tint and marker in `enemies.ts`/`batches.ts`.
+- [ ] Headless tests: share per wave, same seed = same result, default world has no variants,
+      resistances apply.
+- **Accept:** Fire spawns readable variants; default run is identical to the Phase 0 baseline.
+
+### Phase 4 — Remaining worlds, prop kits & backdrops
+- [ ] Tune the other 7 themes and affixes.
 - [ ] `PROP_FACTORIES` per `propKit` (recolors first: snowPine/charred/crystal/gold-leaf/deadWillow).
 - [ ] `scatterFlora(map, seed, floraDescriptor)`: theme-aware kinds/densities.
 - [ ] `backdropMode: "ocean"` (water) and `"sky-islands"` (wind) variants.
 - [ ] Ambient particles: ash (fire), snow (ice), embers, sparks (lightning), motes (light), void (dark).
-- **Accept:** water = archipelago look, wind = floating islands; fire/ice read instantly.
+- **Accept:** all 9 worlds switchable and playable; water = archipelago look, wind = floating
+      islands; fire/ice read instantly.
 
-### Phase 4 — Custom layouts (~1 day each)
-- [ ] `maps/<element>-01.ts`: own spawn/beacon/route corners (axis-aligned as today), own `startWave`.
-- [ ] Optional: explicit `spawn`/`beacon` fields (fallback waypoints); `landmarks` array for camp/ruins.
-- [ ] Optional sub-project: free-form `riverPath` (renderer-only diagonal mesh; sim tiles orthogonal).
-- [ ] Extend test pattern: route/blocker sanity test per new map (`buildContext` + walk routes).
-- **Accept:** each world playable with its own layout; all tests green.
-
-### Phase 5 — World mechanics & element reactions (sim; reactions first)
-- [ ] **Reactions:** Shatter, Steam cloud, Electrified river segment (see §3).
-- [ ] **Water:** tide — flooded segments slow enemies, guardNpcs can't block.
-- [ ] **Wind:** rotating direction; tailwind/headwind effects on sniper, cannon, projectiles, light enemies.
-- [ ] **Fire:** overheating; bomber-on-lava eruptions.
-- [ ] **Ice:** slide physics; frozen shortcuts until bomber breaks ice.
-- [ ] **Earth:** destructible rocks open high-ground spots; occasional collapse.
-- [ ] **Lightning:** charge/chain induction between nearby metal towers & armored NPCs.
-- [ ] **Light:** wandering sunbeam cones; crit bonus via existing crit roll; NPC regen; shadow speed buff.
-- [ ] **Darkness:** range limited outside light; shrine + **new** guard-post/outpost lantern meshes.
-- **Accept:** each mechanic headless-testable (`node --test`), gated by `map.element`;
-      default map has **no** modifiers.
-
-### Phase 6 — Polish
+### Phase 5 — Polish
 - [ ] Element skins for beacon/cave/ruins.
-- [ ] UI accent swatches, world-select thumbnails, balance pass on modifiers.
+- [ ] UI accent swatches, world-select thumbnails, balance pass on affixes and spawn share.
 
 ---
 
-## 7. Risks & Guardrails
+## 7. Postponed
 
-1. **Determinism:** plain-01 behavior stays byte-identical (tests + `?seed=TDG`). Themes are
-   render-only until Phase 5; sim changes strictly gated by `map.element`.
+Not part of this iteration.
+
+**Custom layouts**
+- `maps/<element>-01.ts` with own spawn/beacon/route corners and `startWave`; optional
+  `landmarks` array and free-form `riverPath`; route/blocker test per new map.
+
+**World mechanics** (see the table in §2), gated by the world's element, following the
+`warmth.ts` pattern.
+
+**Element reactions** (work on all maps)
+- **Frost + Bomber:** *Shatter* — breaks off armor (bonus damage).
+- **Frost + Fire/Lava:** *Steam cloud* — short-lived fog that slows all enemies in radius.
+- **Lightning + Water:** *Electrified river segment* — electrifies the entire segment
+  including the bridge.
+
+---
+
+## 8. Risks & Guardrails
+
+1. **Determinism:** plain-01 behavior stays byte-identical (tests + `?seed=TDG`). Sim changes only
+   act when the world's element is not `default`.
 2. **Naming:** `ElementId` (world theme) vs `HitElement` (damage attribution) — keep separate, document both.
-3. **Data purity:** `themes.ts`/`types.ts` stay THREE-free (plain numbers/strings).
+3. **Data purity:** `themes.ts`/`types.ts`/`elements.ts` stay THREE-free (plain numbers/strings).
 4. **MAPS compat:** keep `MAPS` exported (derived) — ~15 importers.
-5. **loadMap lighting gap (#9)** must be fixed before Phase 2.
+5. **loadMap lighting gap (#9)** must be fixed in Phase 2.
 6. **Perf:** instancing/merging as today; <100 draw-call budget; `ocean`/`sky-islands` backdrops
    must not add unbounded meshes.
-7. **River scope creep:** `computeRiverCells` stays grid-based through Phase 4.
+7. **Balance:** higher HP and resistances make element worlds harder. Check that each world
+   stays winnable with every tower mix.
+8. **River scope creep:** `computeRiverCells` stays grid-based.
 
 ---
 
-## 8. Open Decisions
+## 9. Open Decisions
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Explicit `spawn`/`beacon` on MapDef now, or waypoint-derived? | Waypoint-derived until a world needs otherwise |
-| 2 | Free-form/diagonal `riverPath` in scope? | Defer — renderer-only payoff, sim stays orthogonal |
-| 3 | All 8 mechanics + 3 reactions, or reactions first? | Reactions first (cross-map value, small systems), then per-world Phase-5 order |
+| 1 | Elemental monsters: look and stats only, or also special abilities? | Look and stats first |
+| 2 | Bosses with element affixes? | Not in the first version |
+| 3 | Explicit `spawn`/`beacon` on MapDef? | Keep waypoint-derived |
 | 4 | New `render/props.ts` vs extend `meshes.ts`? | Extend if < ~300 new lines, else split |
-| 5 | Theme key on `MapDef.element` or `WorldDef.themeId`? | `themeId` on `WorldDef` only — geometry and theme vary independently |
 
 ---
 
-## 9. Definition of Done
+## 10. Definition of Done
 
 - 9 worlds selectable live in the main menu, each visually distinct, zero duplicated engine code.
+- All 8 element worlds mix elemental variants into the basic spawn pool.
 - `npm run typecheck` + `npm test` green at every phase boundary.
-- Default world pixel-identical to pre-refactor state.
-- Per-world mechanics (Phase 5) each covered by a headless sim test.
+- Default world pixel-identical and behaving as before.
+- Elemental spawning and resistances covered by headless sim tests.

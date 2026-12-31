@@ -83,6 +83,10 @@ export interface Payload {
     duration: number;
     meterSpeedTiers?: readonly number[];
   };
+  // Canonical non-DoT slow & DoT declarations (StatusNormalizationPlan.md Phase 1).
+  // Coexist with legacy `status` / `frostbite` until Phase 6 cutover.
+  slow?: { factor: number; duration: number };
+  dots?: Partial<Record<DotKind, DotEffect>>;
   // Declarative projectile look (rev10): render-side visual id
   // ("shell" | "bomb" | "bullet" | "frost" | ...) and the tracer-bolt flag.
   // Keeps new elemental towers data-only — the sim no longer hardcodes a
@@ -106,6 +110,33 @@ export interface StatusPayload {
   kind: "slow" | "burn";
   factor: number;
   damagePerSecond: number;
+  duration: number;
+}
+
+// Canonical DoT & slow schemas (StatusNormalizationPlan.md Phase 1).
+// slow / freeze are NOT DoTs — they remain separate status paths.
+export type DotKind = "burn" | "frostbite";
+
+export interface DotEffect {
+  damagePerSecond: number; // RAW — resistance mode is per-kind via DOT_RULES.resistAt
+  duration: number;
+  // Frostbite-only extra; ignored by other kinds until they ship.
+  meterSpeedTiers?: readonly number[];
+}
+
+export interface DotPayload {
+  kind: DotKind;
+  damagePerSecond: number;
+  duration: number;
+  // Frostbite-only resolved extras (FROST_RULES × meterSpeedTiers[tier]);
+  // ignored by kinds without freeze-meter mechanics.
+  meterPerSecond?: number;
+  meterPerHit?: number;
+  meterSpeedMultiplier?: number;
+}
+
+export interface SlowPayload {
+  factor: number;
   duration: number;
 }
 
@@ -291,6 +322,8 @@ export interface NpcDef {
   // Nur ranged: Burn über das Projektil. DPS skaliert mit dem
   // damageMultiplier des Gebäudes (npcStats).
   burn?: { damagePerSecond: number; duration: number };
+  // Canonical DoT map (StatusNormalizationPlan.md Phase 1) — replaces `burn` in Phase 6.
+  dots?: Partial<Record<DotKind, DotEffect>>;
   // Nur ranged: Windup in Sekunden zwischen Angriffsbeginn und Projektil-Spawn
   // (= THROW_RELEASE in render/npcs.ts, damit die Wurf-Animation passt).
   throwWindup?: number;
@@ -978,6 +1011,27 @@ export const BURN_RULES = Object.freeze({
   // nothing (downgrade-protected — see applyBurnStatus).
   maxStacks: 3,
 });
+
+// Canonical DoT rules registry (StatusNormalizationPlan.md §3.2).
+// Must stay below BURN_RULES (runtime reference to maxStacks).
+export interface DotRules {
+  element: Element; // matchup source side at tick time
+  maxStacks: number; // per-source stacking cap (1 = no stacking / max-refresh)
+  // §4.1 LOCKED (per-kind): "none" = scalar statusResistance ignored (burn);
+  // "tick" = applied at tick time (frostbite); "apply"/"roll" reserved for slow/freeze.
+  resistAt: "none" | "tick" | "apply" | "roll";
+  // Separate from scalar statusResistance: whether fresh applies run the
+  // SOFT_STATUS_RULES damped immuneChance roll + lockout + resistSeq bump.
+  softRoll: boolean;
+}
+
+export const DOT_RULES: Record<DotKind, DotRules> = Object.freeze({
+  burn: { element: "fire", maxStacks: BURN_RULES.maxStacks, resistAt: "none", softRoll: true },
+  frostbite: { element: "ice", maxStacks: 1, resistAt: "tick", softRoll: false },
+});
+
+// Frozen iteration order for allocation-free loops (avoid Object.keys in hot paths).
+export const DOT_KINDS: readonly DotKind[] = Object.freeze(["burn", "frostbite"] as const);
 
 // Soft-status rules (FrostPlan v2 Phase 4) — single source of truth for the
 // damped immunity roll on burn & slow. Full `immuneChance` stays strictly

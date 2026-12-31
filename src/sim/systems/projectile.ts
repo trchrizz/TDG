@@ -65,11 +65,11 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
             e,
             proj.damage,
             proj.element ?? "physical",
-            proj.status,
+            proj.dots,
+            proj.slow,
             proj.crit,
             ctx,
-            proj.sourceId ?? 0,
-            proj.frostbite
+            proj.sourceId ?? 0
           );
           // Retaliation-Aggro (NPC-Quelle): der überlebende Feind bindet an
           // den Werfer, wenn er in Nahkampf-Reichweite ist.
@@ -84,11 +84,11 @@ export function registerProjectile(world: ECSWorld, c: SimComponents) {
           target,
           proj.damage,
           proj.element ?? "physical",
-          proj.status,
+          proj.dots,
+          proj.slow,
           proj.crit,
           ctx,
-          proj.sourceId ?? 0,
-          proj.frostbite
+          proj.sourceId ?? 0
         );
         // Retaliation-Aggro (NPC-Quelle): Ember-Treffer bindet den überlebenden
         // Feind an den Werfer (aggroFromSource prüft sourceId/Reichweite/Leben).

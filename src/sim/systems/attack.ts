@@ -6,13 +6,17 @@ import { effectiveCrit } from "../world.ts";
 import { recordCrit, recordDamage } from "../stats.ts";
 import {
   BURN_RULES,
+  DOT_KINDS,
+  DOT_RULES,
   FROST_RULES,
   SOFT_STATUS_RULES,
   elementMultiplier,
   toHitElement,
+  type DotKind,
+  type DotPayload,
   type Element,
+  type SlowPayload,
   type StatusKind,
-  type StatusPayload,
 } from "../../data/types.ts";
 
 /**
@@ -246,6 +250,40 @@ export function applyFrostbite(
 }
 
 /**
+ * Canonical DoT application entry point (StatusNormalizationPlan.md Phase 3).
+ * Dispatches via DOT_RULES onto the existing Phase-3 helpers (`Status` /
+ * `Freeze`) until Phase 4 moves both onto the unified `Dots` component.
+ */
+export function applyDot(
+  c: SimComponents,
+  target: any,
+  payload: DotPayload,
+  sourceId: number,
+  ctx?: GameContext
+): void {
+  const rules = DOT_RULES[payload.kind];
+  if (payload.kind === "frostbite") {
+    applyFrostbite(
+      c,
+      target,
+      payload.damagePerSecond,
+      payload.duration,
+      payload.meterPerHit,
+      payload.meterPerSecond
+    );
+    return;
+  }
+  applyBurnStatus(
+    c,
+    target,
+    payload.damagePerSecond,
+    payload.duration,
+    sourceId,
+    rules.softRoll ? ctx : undefined
+  );
+}
+
+/**
  * Gemeinsame Treffer-Hilfe (rev8): Health abziehen + optional Status.
  * Exportiert, damit npcCombatSystem/blockerCombatSystem dieselbe Logik
  * nutzen statt sie zu duplizieren.
@@ -271,6 +309,11 @@ export function applyFrostbite(
  * Immunisierung (immuneChance × 0.5, 1.0 s Lockout, StatusResist-Component,
  * slowResistSeq/burnResistSeq Render-Cues); ein resistierter Slow blockt den
  * Frostbite-DoT NICHT mehr (applyFrostbite verlangt keinen aktiven Slow).
+ * Phase 3 (StatusNormalizationPlan.md §4.6): `status` + the trailing
+ * `frostbite` sibling are replaced by the canonical `dots` map and `slow`
+ * payload (no positional shims). Dispatch runs slow FIRST (applyFrostbite
+ * gates hitMeter on an active Slow), then iterates DOT_KINDS in a fixed,
+ * allocation-free order; immunities are checked per kind before applyDot.
  * Armor (defense): flat subtraction from EVERY direct hit AFTER the element
  * matchup, rounded UP and floored at 1 damage — DoT ticks (burn/frostbite)
  * never route through applyHit, so they stay exempt by design. Non-enemy
@@ -285,18 +328,14 @@ export function applyHit(
   // frostbite-only hit with status null must stay "ice", not fall back to
   // physical).
   element: Element,
-  status: StatusPayload | null | undefined,
+  // Canonical DoT map + slow (Phase 3): replaces the legacy `status` payload
+  // and the trailing `frostbite` sibling param — no positional shims, every
+  // caller is re-pointed in the same phase (§4.6).
+  dots: Partial<Record<DotKind, DotPayload>> | null | undefined,
+  slow: SlowPayload | null | undefined,
   crit: boolean,
   ctx?: GameContext,
-  sourceId = 0,
-  // Frostbite-DoT (FrostPlan v2): optionales Sibling-Payload; wird NACH dem
-  // Slow applied (applyFrostbite verlangt einen aktiven Slow).
-  frostbite?: {
-    damagePerSecond: number;
-    duration: number;
-    meterPerHit?: number;
-    meterPerSecond?: number;
-  }
+  sourceId = 0
 ) {
   const { Health, Enemy, Dead, Position } = c;
   if (!target || !target.has(Health) || target.has(Dead)) return;
@@ -346,44 +385,24 @@ export function applyHit(
 
   const immunities: StatusKind[] | undefined = en?.statusImmunities;
 
-  if (status) {
-    if (status.kind === "burn") {
-      // Burn-Stacking pro Quelle (Plan v2 2c): geteilte Hilfe — projectile.ts
-      // routet jetzt durch diesen Helper statt eigene Helfer zu duplizieren.
-      // Phase 4: ctx Enables the damped per-source fresh-ignite roll.
-      if (!immunities?.includes("burn")) {
-        applyBurnStatus(c, target, status.damagePerSecond, status.duration, sourceId, ctx);
-      }
-    } else if (status.kind === "slow") {
-      if (!immunities?.includes("slow")) {
-        // Clamp like frost.ts: resistance is 0..1 by contract; a missing or
-        // out-of-range value must not NaN the factor (rev10 hardening).
-        const rawRes = en?.statusResistance ?? 0;
-        const resistance = Math.min(1, Math.max(0, rawRes));
-        const factor = Math.max(0, status.factor * (1 - resistance));
-
-        // Phase 4: shared helper — refreshes of an active slow bypass the
-        // immunity roll; fresh applies roll against the DAMPED chance
-        // (immuneChance × 0.5) and lock out for 1.0 s on failure
-        // (slowResistSeq render cue). Slow lives in its own component
-        // (FrostPlan v2 Step 2) — burn + frost slow coexist.
-        applySlowStatus(c, target, factor, status.duration, ctx);
-      }
-    }
+  // Apply slow BEFORE dots: applyFrostbite gates hitMeter on active Slow.
+  if (slow && !immunities?.includes("slow")) {
+    // Clamp like frost.ts: resistance is 0..1 by contract; a missing or
+    // out-of-range value must not NaN the factor (rev10 hardening).
+    const rawRes = en?.statusResistance ?? 0;
+    const resistance = Math.min(1, Math.max(0, rawRes));
+    const factor = Math.max(0, slow.factor * (1 - resistance));
+    applySlowStatus(c, target, factor, slow.duration, ctx);
   }
 
-  // Runs after slow (freshly added OR refreshed) AND works without `status`
-  // (e.g. a frostbite-only hit). No early return above, so a burn + frostbite
-  // hit can coexist on one hit (future reactions).
-  if (frostbite && !immunities?.includes("frostbite")) {
-    applyFrostbite(
-      c,
-      target,
-      frostbite.damagePerSecond,
-      frostbite.duration,
-      frostbite.meterPerHit,
-      frostbite.meterPerSecond
-    );
+  // Deterministic, allocation-free iteration over DOT_KINDS.
+  if (dots) {
+    for (const kind of DOT_KINDS) {
+      const payload = dots[kind];
+      if (!payload) continue;
+      if (immunities?.includes(kind)) continue;
+      applyDot(c, target, payload, sourceId, ctx);
+    }
   }
 }
 
@@ -463,7 +482,17 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           // Source = this tower's entity id (> 0): burn stacks per source
           // entity (Plan v2 2c). Towers carry no Npc comp, so the projectile
           // system's aggroFromSource ignores them (rev10).
-          applyHit(c, target, isCrit ? t.damage * crit.boost : t.damage, t.element, t.status, isCrit, ctx, tower.id, t.frostbite);
+          applyHit(
+            c,
+            target,
+            isCrit ? t.damage * crit.boost : t.damage,
+            t.element,
+            t.dots,
+            t.slow,
+            isCrit,
+            ctx,
+            tower.id
+          );
           t.cooldownTimer = t.cooldown;
           continue;
         }
@@ -498,6 +527,11 @@ export function registerAttack(world: ECSWorld, c: SimComponents) {
           // Frostbite-DoT (FrostPlan v2) — eine Quelle pro Turm
           // (sourceId = tower.id, rev10), kein per-source Stacking.
           frostbite: t.frostbite,
+          // Canonical DoT + slow (StatusNormalizationPlan.md Phase 3) — the
+          // projectile carries both shapes until Phase 6 retires the legacy
+          // `status` / `frostbite` fields.
+          dots: t.dots,
+          slow: t.slow,
           // Damage element (beforeScaling Step 4): copied from the Tower
           // component — resolveImpact routes through applyHit with it.
           element: t.element,

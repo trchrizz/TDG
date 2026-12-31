@@ -73,6 +73,10 @@ export function placeTower(
     splashRadius: stats.splashRadius,
     status: stats.status,
     frostbite: stats.frostbite,
+    // Canonical DoT & slow (StatusNormalizationPlan.md Phase 3) — dual-emitted
+    // alongside the legacy fields; towerStats fills both from one resolution.
+    dots: stats.dots,
+    slow: stats.slow,
     projectileVisual: stats.projectileVisual,
     tracer: stats.tracer,
     critBonusChance: 0,
@@ -107,6 +111,8 @@ export function upgradeTower(sim: Sim, ctx: GameContext, tower: any): PlacementR
   t.splashRadius = stats.splashRadius;
   t.status = stats.status;
   t.frostbite = stats.frostbite;
+  t.dots = stats.dots;
+  t.slow = stats.slow;
   ctx.gold -= up.cost;
   ctx.onGoldChange(ctx.gold);
   return { ok: true };

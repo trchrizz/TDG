@@ -617,14 +617,15 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
   const immune = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   immune.get(Enemy).statusImmunities = ["burn"];
 
-  applyHit(sim.comps, weak, 100, "ice", null, false, ctx);
-  applyHit(sim.comps, strong, 100, "ice", null, false, ctx);
+  applyHit(sim.comps, weak, 100, "ice", null, null, false, ctx);
+  applyHit(sim.comps, strong, 100, "ice", null, null, false, ctx);
   applyHit(
     sim.comps,
     immune,
     50,
     "fire",
-    { kind: "burn", factor: 0, damagePerSecond: 5, duration: 3 },
+    { burn: { kind: "burn", damagePerSecond: 5, duration: 3 } },
+    null,
     false,
     ctx
   );
@@ -648,7 +649,7 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
 
   // Killing blow: the death event carries the SAME hitEffectiveness key and
   // the post-multiplier damage (snapshot.ts drains deathEvents into deaths).
-  applyHit(sim.comps, strong, 200000, "ice", null, false, ctx);
+  applyHit(sim.comps, strong, 200000, "ice", null, null, false, ctx);
   const snap2 = buildSnapshot(sim, ctx);
   const death = snap2.deaths.find((d) => d.id === strong.id);
   assert.ok(death, "killing blow logged a death event");
@@ -666,23 +667,23 @@ test("armor (defense): flat subtraction on every direct hit — DoT exempt, min 
 
   // Grunt defense 5 — flat subtraction AFTER the element matchup.
   const e = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
-  applyHit(sim.comps, e, 100, "physical", null, false, ctx);
+  applyHit(sim.comps, e, 100, "physical", null, null, false, ctx);
   assert.equal(e.get(Health).current, 100000 - 95, "100 physical − 5 defense = 95");
 
   // Matchup first, then armor: ice vs ice = 0.77×, then −5.
   const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   e2.get(Enemy).element = "ice";
-  applyHit(sim.comps, e2, 100, "ice", null, false, ctx);
+  applyHit(sim.comps, e2, 100, "ice", null, null, false, ctx);
   assert.equal(e2.get(Health).current, 100000 - 72, "0.77× matchup then −5 defense");
 
   // Floor: a hit the armor fully absorbs (5 − 5 = 0) still lands as exactly 1.
   const e3 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
-  applyHit(sim.comps, e3, 5, "physical", null, false, ctx);
+  applyHit(sim.comps, e3, 5, "physical", null, null, false, ctx);
   assert.equal(e3.get(Health).current, 100000 - 1, "armor floor: minimum 1 damage");
 
   // Fractional remainder rounds UP (5.5 − 5 = 0.5 → 1).
   const e4 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
-  applyHit(sim.comps, e4, 5.5, "physical", null, false, ctx);
+  applyHit(sim.comps, e4, 5.5, "physical", null, null, false, ctx);
   assert.equal(e4.get(Health).current, 100000 - 1, "0.5 remainder rounds up to 1");
 
   // DoT exempt: burn ticks bypass applyHit entirely — defense does not apply.
@@ -1716,9 +1717,9 @@ test("phase 4: resisted slow → no Slow component, lockout + slowResistSeq cue;
   // Frost-shaped hit: slow payload + frostbite sibling (tower payload shape).
   applyHit(
     sim.comps, e, 10, "ice",
-    { kind: "slow", factor: 0.5, damagePerSecond: 0, duration: 1.5 },
-    false, ctx, 0,
-    { damagePerSecond: 1.2, duration: 2.5 }
+    { frostbite: { kind: "frostbite", damagePerSecond: 1.2, duration: 2.5 } },
+    { factor: 0.5, duration: 1.5 },
+    false, ctx, 0
   );
 
   assert.ok(!e.has(sim.comps.Slow), "resisted slow must NOT land");
@@ -1746,35 +1747,35 @@ test("phase 4: slow lockout blocks fresh re-rolls (no flicker); refresh of an ac
   let rollValue = 0.1; // < 0.25 (tank damped) → resist
   let rolls = 0;
   ctx.rng = { next: () => { rolls++; return rollValue; } } as any;
-  const slow = { kind: "slow", factor: 0.5, damagePerSecond: 0, duration: 1.5 } as const;
+  const slow = { factor: 0.5, duration: 1.5 } as const;
 
   // 1) Fresh apply rolls once and resists → lockout.
-  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  applyHit(sim.comps, e, 10, "ice", null, slow, false, ctx, 0);
   assert.equal(rolls, 1, "fresh apply rolls once");
   assert.ok(!e.has(sim.comps.Slow), "resisted slow lands nothing");
 
   // 2) During the lockout a fresh apply neither rolls nor lands (no flicker).
-  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  applyHit(sim.comps, e, 10, "ice", null, slow, false, ctx, 0);
   assert.equal(rolls, 1, "locked-out fresh apply must NOT roll");
   assert.ok(!e.has(sim.comps.Slow), "locked-out fresh apply lands nothing");
 
   // 3) Lockout expires after resistLockout s → re-roll allowed (fails again).
   step(sim, ctx, 66); // 1.1 s > 1.0 s lockout
-  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  applyHit(sim.comps, e, 10, "ice", null, slow, false, ctx, 0);
   assert.equal(rolls, 2, "re-rolls after the lockout expires");
   assert.equal(e.get(sim.comps.StatusResist).slowResistSeq, 2, "second resist cue");
 
   // 4) A passing roll lands the Slow (lockout from step 3 must expire first).
   step(sim, ctx, 66);
   rollValue = 0.9;
-  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  applyHit(sim.comps, e, 10, "ice", null, slow, false, ctx, 0);
   assert.ok(e.has(sim.comps.Slow), "slow lands once the roll passes");
   assert.equal(e.get(sim.comps.Slow).factor, 0.25, "tank res 0.5 scales factor 0.5 → 0.25");
 
   // 5) Refresh bypass: active slow + hostile rng → refreshed, NO roll.
   rollValue = 0.0;
   step(sim, ctx, 30); // 0.5 s → remaining ~1.0
-  applyHit(sim.comps, e, 10, "ice", slow, false, ctx, 0);
+  applyHit(sim.comps, e, 10, "ice", null, slow, false, ctx, 0);
   assert.equal(rolls, 3, "refresh of an active slow must NOT roll (fresh-apply-only)");
   assert.equal(e.get(sim.comps.Slow).remaining, 1.5, "duration refreshed");
   ctx.rng = realRng;
@@ -1784,19 +1785,19 @@ test("phase 4: damped immunity — runner rolls against 12.5 % (immuneChance × 
   const sim = createSim();
   const ctx = buildContext("plain-01", { gold: 500, lives: 50, seed: TEST_SEED });
   const realRng = ctx.rng;
-  const slow = { kind: "slow", factor: 0.5, damagePerSecond: 0, duration: 1.5 } as const;
+  const slow = { factor: 0.5, duration: 1.5 } as const;
 
   // 0.15 < 0.25 (full chance) but >= 0.125 (damped) → the DAMPED roll LANDS.
   const e1 = spawnTestEnemy(sim, ctx, "runner", "mid", 100000);
   ctx.rng = { next: () => 0.15 } as any;
-  applyHit(sim.comps, e1, 10, "ice", slow, false, ctx, 0);
+  applyHit(sim.comps, e1, 10, "ice", null, slow, false, ctx, 0);
   assert.ok(e1.has(sim.comps.Slow), "damped roll lands where the full roll would resist");
   assert.equal(e1.get(sim.comps.Slow).factor, 0.5, "runner res 0 → factor unchanged");
 
   // 0.11 < 0.125 (damped) → resisted even on the damped scale.
   const e2 = spawnTestEnemy(sim, ctx, "runner", "mid", 100000);
   ctx.rng = { next: () => 0.11 } as any;
-  applyHit(sim.comps, e2, 10, "ice", slow, false, ctx, 0);
+  applyHit(sim.comps, e2, 10, "ice", null, slow, false, ctx, 0);
   assert.ok(!e2.has(sim.comps.Slow), "0.11 < 12.5 % damped chance → resisted");
   assert.equal(e2.get(sim.comps.StatusResist).slowResistSeq, 1);
   ctx.rng = realRng;
@@ -1850,7 +1851,7 @@ test("phase 4: grunt (immuneChance 0) never resists slow/burn, even with rng at 
   const realRng = ctx.rng;
   ctx.rng = { next: () => 0.0 } as any;
 
-  applyHit(sim.comps, e, 10, "ice", { kind: "slow", factor: 0.5, damagePerSecond: 0, duration: 1.5 }, false, ctx, 0);
+  applyHit(sim.comps, e, 10, "ice", null, { factor: 0.5, duration: 1.5 }, false, ctx, 0);
   assert.ok(e.has(sim.comps.Slow), "0 % immune → slow always lands");
   applyBurnStatus(sim.comps, e, 3, 4, 7, ctx);
   assert.ok(e.has(sim.comps.Status), "0 % immune → burn always lands");

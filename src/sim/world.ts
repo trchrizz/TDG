@@ -8,11 +8,16 @@ import {
   BUILDING_DEFS,
   NPC_DEFS,
   FROST_RULES,
+  DOT_KINDS,
   elementMultiplier,
   type RouteName,
   type StatusPayload,
   type Element,
   type StatusKind,
+  type DotKind,
+  type DotEffect,
+  type DotPayload,
+  type SlowPayload,
 } from "../data/types.ts";
 import { recordDamage } from "./stats.ts";
 
@@ -23,6 +28,30 @@ export interface FrostbitePayload {
   meterPerSecond: number;
   meterPerHit: number;
   meterSpeedMultiplier: number;
+}
+
+// Canonical DoT resolution (StatusNormalizationPlan.md Phase 2): scales RAW
+// dps by the source's damage multiplier and resolves frostbite meter extras
+// (FROST_RULES × meterSpeedTiers[tier]). Shared by towerStats() / npcStats()
+// dual-emit so the legacy and canonical shapes stay bit-identical.
+function resolveDotEntry(
+  kind: DotKind,
+  effect: DotEffect,
+  dmgMult: number,
+  tier: number
+): DotPayload {
+  const resolved: DotPayload = {
+    kind,
+    damagePerSecond: effect.damagePerSecond * dmgMult,
+    duration: effect.duration,
+  };
+  if (kind === "frostbite") {
+    const meterSpeed = effect.meterSpeedTiers?.[tier] ?? 1;
+    resolved.meterPerSecond = FROST_RULES.meterPerSecond * meterSpeed;
+    resolved.meterPerHit = FROST_RULES.meterPerHit * meterSpeed;
+    resolved.meterSpeedMultiplier = meterSpeed;
+  }
+  return resolved;
 }
 
 // Building/ NPC stat resolution — explicit tier-index resolution (rev8).
@@ -51,6 +80,22 @@ export function npcStats(buildingDefId: string, tier: number) {
   const npc = NPC_DEFS[def.npcDefId];
   if (!npc) throw new Error(`Unknown npc def: ${def.npcDefId}`);
   const stats = buildingStats(buildingDefId, tier);
+  // Canonical DoT dual-emit (StatusNormalizationPlan.md Phase 2): `dots` is
+  // resolved from NpcDef.dots first, falling back to the legacy `burn` field.
+  const dots: Partial<Record<DotKind, DotPayload>> = {};
+  let hasDots = false;
+  if (npc.dots) {
+    for (const kind of DOT_KINDS) {
+      const eff = npc.dots[kind];
+      if (!eff) continue;
+      dots[kind] = resolveDotEntry(kind, eff, stats.damageMultiplier, tier);
+      hasDots = true;
+    }
+  }
+  if (!dots.burn && npc.burn) {
+    dots.burn = resolveDotEntry("burn", npc.burn, stats.damageMultiplier, tier);
+    hasDots = true;
+  }
   return {
     health: npc.health * stats.healthMultiplier,
     damage: npc.damage * stats.damageMultiplier,
@@ -75,6 +120,8 @@ export function npcStats(buildingDefId: string, tier: number) {
           duration: npc.burn.duration,
         }
       : undefined,
+    // Canonical DoT map (Phase 2 dual-emit) — mirrors the legacy burn above.
+    dots: hasDots ? dots : undefined,
     // beforeScaling §5 Step 2: Npc stores no attack stats (resolved per-hit
     // by npcStats), so the element rides along here — combat systems read
     // stats.element for the ELEMENT_MATRIX matchup instead of a component
@@ -111,6 +158,51 @@ export function towerStats(defId: string, tier: number) {
     dmgMult *= up.damageMultiplier;
   }
   const payload = def.payload;
+  // Frostbite resolved once (Phase 2 dual-emit): the legacy `frostbite` field
+  // and the canonical `dots.frostbite` share this exact resolution.
+  const frostbite: FrostbitePayload | undefined = payload.frostbite
+    ? (() => {
+        const meterSpeed = payload.frostbite.meterSpeedTiers?.[tier] ?? 1;
+        return {
+          damagePerSecond: payload.frostbite.damagePerSecond * dmgMult,
+          duration: payload.frostbite.duration,
+          meterPerSecond: FROST_RULES.meterPerSecond * meterSpeed,
+          meterPerHit: FROST_RULES.meterPerHit * meterSpeed,
+          meterSpeedMultiplier: meterSpeed,
+        };
+      })()
+    : undefined;
+
+  // Canonical non-DoT slow (Phase 2 dual-emit): payload.slow first, legacy
+  // payload.status slow union as fallback.
+  const slow: SlowPayload | undefined = payload.slow
+    ? { factor: payload.slow.factor, duration: payload.slow.duration }
+    : payload.status?.type === "slow"
+      ? { factor: payload.status.factor, duration: payload.status.duration }
+      : undefined;
+
+  // Canonical DoT map (Phase 2 dual-emit): payload.dots first, legacy
+  // payload.status burn (1:1, unscaled) and frostbite as fallbacks.
+  const dots: Partial<Record<DotKind, DotPayload>> = {};
+  let hasDots = false;
+  if (payload.dots) {
+    for (const kind of DOT_KINDS) {
+      const eff = payload.dots[kind];
+      if (!eff) continue;
+      dots[kind] = resolveDotEntry(kind, eff, dmgMult, tier);
+      hasDots = true;
+    }
+  }
+  if (!dots.burn && payload.status?.type === "burn") {
+    // Legacy payload.status burn did not scale by dmgMult — preserve 1:1.
+    dots.burn = resolveDotEntry("burn", payload.status, 1, tier);
+    hasDots = true;
+  }
+  if (!dots.frostbite && frostbite) {
+    dots.frostbite = { kind: "frostbite", ...frostbite };
+    hasDots = true;
+  }
+
   return {
     range,
     cooldown,
@@ -133,22 +225,13 @@ export function towerStats(defId: string, tier: number) {
             duration: payload.status.duration,
           }
       : undefined,
+    slow,
     // Frostbite (FrostPlan v2 + Phases 2–3): RAW dps scaled by the cumulative
     // damageMultiplier (Lv1 1.2 / Lv2 1.44 / Lv3 2.016 for frost), mirroring
     // how campfire burn scales. Duration stays fixed; meter speed scales via
     // meterSpeedTiers (×1.0 / ×1.15 / ×1.30) on both passive and hit-based gain.
-    frostbite: payload.frostbite
-      ? (() => {
-          const meterSpeed = payload.frostbite.meterSpeedTiers?.[tier] ?? 1;
-          return {
-            damagePerSecond: payload.frostbite.damagePerSecond * dmgMult,
-            duration: payload.frostbite.duration,
-            meterPerSecond: FROST_RULES.meterPerSecond * meterSpeed,
-            meterPerHit: FROST_RULES.meterPerHit * meterSpeed,
-            meterSpeedMultiplier: meterSpeed,
-          };
-        })()
-      : undefined,
+    frostbite,
+    dots: hasDots ? dots : undefined,
     // Declarative projectile look (rev10): flows into the Tower component and
     // from there onto spawned Projectiles — registerAttack no longer switches
     // on defId, so new elemental towers stay data-only.
@@ -312,6 +395,10 @@ export function defineComponents(world: ECSWorld): SimComponents {
       status?: StatusPayload;
       // Frostbite-DoT (FrostPlan v2 + Phases 2–3), von towerStats gescaled.
       frostbite?: FrostbitePayload;
+      // Canonical DoT & slow payloads (StatusNormalizationPlan.md Phase 3).
+      // Coexist with legacy `status` / `frostbite` until Phase 6.
+      dots?: Partial<Record<DotKind, DotPayload>>;
+      slow?: SlowPayload;
       // Declarative projectile look (rev10), von towerStats durchgereicht —
       // ersetzt den alten defId-Switch in registerAttack.
       projectileVisual?: string;
@@ -347,6 +434,10 @@ export function defineComponents(world: ECSWorld): SimComponents {
       // Frostbite-DoT (FrostPlan v2 + Phases 2–3): RAW dps, Dauer + Meter-Raten,
       // von towerStats gescaled.
       frostbite?: FrostbitePayload;
+      // Canonical DoT & slow payloads (StatusNormalizationPlan.md Phase 3).
+      // Coexist with legacy `status` / `frostbite` until Phase 6.
+      dots?: Partial<Record<DotKind, DotPayload>>;
+      slow?: SlowPayload;
       // Damage element of this shot (ELEMENT_MATRIX source side), copied from
       // the Tower component in registerAttack (beforeScaling Step 4). Read
       // by projectile.ts resolveImpact — which routes through applyHit.
