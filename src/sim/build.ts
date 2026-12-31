@@ -4,6 +4,7 @@
 import type { Sim } from "./sim.ts";
 import type { GameContext } from "./context.ts";
 import { towerStats } from "./world.ts";
+import { recordTower } from "./stats.ts";
 import { TOWER_DEFS, CRIT_ITEMS, type TargetingMode } from "../data/types.ts";
 
 const TARGET_MODES: TargetingMode[] = ["first", "strongest", "closest", "last"];
@@ -84,6 +85,7 @@ export function placeTower(
   e.add(Movable, null);
   ctx.gold -= def.cost;
   ctx.onGoldChange(ctx.gold);
+  recordTower(ctx.stats); // towers only — upgrades/sells do not count
   return { ok: true, entity: e };
 }
 

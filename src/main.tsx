@@ -10,6 +10,7 @@ import {
   buildingAt,
 } from "./sim/buildings.ts";
 import { buildingStats, npcStats, towerStats } from "./sim/world.ts";
+import { recordGoldEarned } from "./sim/stats.ts";
 import { Game } from "./render/game.ts";
 import { TOWER_DEFS, BUILDING_DEFS } from "./data/types.ts";
 import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers, type LocalizedMessage } from "./ui/store.ts";
@@ -86,6 +87,8 @@ async function init() {
     useUI.getState().setMessage(null);
     useUI.getState().setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, false);
     useUI.getState().setEnded(false, false);
+    // Fresh run: reset the end-screen statistics (docs/RunStatsPlan.md §4).
+    useUI.getState().setRunStats(ctx.stats);
     startSim(sim, ctx, () => game.renderFrame());
   }
 
@@ -388,6 +391,14 @@ async function init() {
   };
 
   function bindRunCallbacks(runCtx: typeof ctx) {
+    // Gold earned (docs/RunStatsPlan.md §3): track positive deltas here —
+    // kill rewards (cleanup.ts) and the wave-clear bonus (below) both flow
+    // through onGoldChange; spends are negative and ignored.
+    let lastGold = runCtx.gold;
+    runCtx.onGoldChange = (g) => {
+      recordGoldEarned(runCtx.stats, g - lastGold);
+      lastGold = g;
+    };
     runCtx.onWaveCleared = () => {
       const bonus = waveClearBonus(runCtx);
       runCtx.gold += bonus;
@@ -516,7 +527,12 @@ async function init() {
     const ended = ctx.victory || ctx.lives <= 0;
     const won = ctx.victory && game.isVictorySequenceDone();
     const ui = useUI.getState();
-    if (ui.ended !== ended || ui.victory !== won) ui.setEnded(ended, won);
+    if (ui.ended !== ended || ui.victory !== won) {
+      ui.setEnded(ended, won);
+      // Run over (defeat or victory): the sim is paused from here on, so the
+      // stats are final — hand the (live) stats object to the store once.
+      if (ended) ui.setRunStats(ctx.stats);
+    }
     requestAnimationFrame(tick);
   };
   tick();

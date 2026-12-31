@@ -2,6 +2,7 @@
 import { createStore } from "zustand/vanilla";
 import type { TargetingMode, BuildTarget } from "../data/types.ts";
 import { MAPS } from "../data/types.ts";
+import { createStats, type RunStats } from "../sim/stats.ts";
 import {
   applyI18nLanguage,
   resolveInitialLanguage,
@@ -258,6 +259,9 @@ export interface UIState {
   waveIndex: number;
   betweenWaves: boolean;
   gameOver: boolean;
+  // Run statistics for the end screens (docs/RunStatsPlan.md). Mirrors
+  // ctx.stats; pushed once when the run ends (sim is paused then).
+  runStats: RunStats;
   // victory sequence
   ended: boolean; // run is over (defeat or victory): wave controls are closed
   victory: boolean; // show the victory screen
@@ -277,6 +281,7 @@ export interface UIState {
   bindHandlers: (h: HUDHandlers) => void;
   // Mutators.
   setStats: (g: number, l: number, w: number, between: boolean, over: boolean) => void;
+  setRunStats: (stats: RunStats) => void;
   setCritItems: (items: Record<string, number>) => void;
   setSpeed: (s: Speed) => void;
   setBuildMenu: (b: BuildMenuState | null) => void;
@@ -376,6 +381,7 @@ export const useUI = createStore<UIState>((set, get) => ({
   waveIndex: 0,
   betweenWaves: true,
   gameOver: false,
+  runStats: createStats(),
   ended: false,
   victory: false,
   banner: null,
@@ -396,6 +402,7 @@ export const useUI = createStore<UIState>((set, get) => ({
 
   setStats: (g, l, w, between, over) =>
     set({ gold: g, lives: l, waveIndex: w, betweenWaves: between, gameOver: over }),
+  setRunStats: (stats) => set({ runStats: stats }),
   setCritItems: (items) => set({ critItems: { ...items } }),
   setSpeed: (s) => {
     set({ speed: s });

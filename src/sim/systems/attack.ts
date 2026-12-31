@@ -3,6 +3,7 @@ import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import type { GameContext } from "../context.ts";
 import { effectiveCrit } from "../world.ts";
+import { recordCrit, recordDamage } from "../stats.ts";
 import {
   BURN_RULES,
   FROST_RULES,
@@ -305,6 +306,13 @@ export function applyHit(
 
   hp.current -= finalDamage;
   if (en) {
+    // Run stats (docs/RunStatsPlan.md §3): every direct hit funnels through
+    // applyHit — towers, splash, crits and garrison NPCs all land here.
+    // Only damage dealt TO enemies counts; record the landed (post-matchup) value.
+    if (ctx) {
+      recordDamage(ctx.stats, finalDamage, element, "direct");
+      if (crit) recordCrit(ctx.stats, finalDamage); // highest crit that landed
+    }
     en.hitSeq++;
     en.hitCrit = crit ? 1 : 0;
     en.hitElement = toHitElement(element);

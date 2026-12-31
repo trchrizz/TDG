@@ -5,6 +5,7 @@ import { MAPS, scatterFlora, type MapDef, type RouteName, type SnapshotDeath } f
 import { wavePlan, waveClearBonusFor } from "../data/scaling.ts";
 import { computeRiverCells } from "../data/river.ts";
 import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
+import { createStats, type RunStats } from "./stats.ts";
 
 // --- Victory (two stages) ---------------------------------------------------
 // Stage 1: every MILESTONE_EVERY-th cleared wave is a celebration; the run goes on.
@@ -31,6 +32,9 @@ export interface GameContext {
   // here; buildSnapshot drains them into snapshot.deaths so the render can
   // spawn the popup for hits that kill (entity despawns same step).
   deathEvents: SnapshotDeath[];
+  // Run statistics (docs/RunStatsPlan.md): plain counters, mutated only via
+  // the hooks in sim/stats.ts. Shown on the defeat/victory screens.
+  stats: RunStats;
   lives: number;
   waveIndex: number;
   // Victory state (waveSpawner.endWave). `victory` is derived like `lives <= 0` for defeat.
@@ -104,6 +108,7 @@ export function buildContext(
     gold: opts.gold ?? 200,
     critItems: {},
     deathEvents: [],
+    stats: createStats(),
     lives: opts.lives ?? 20,
     waveIndex: 0,
     victory: false,

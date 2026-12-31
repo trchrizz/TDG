@@ -1,5 +1,6 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
+import { recordKill } from "../stats.ts";
 
 export function registerCleanup(world: ECSWorld, c: SimComponents) {
   const { Health, Enemy, Dead } = c;
@@ -12,6 +13,7 @@ export function registerCleanup(world: ECSWorld, c: SimComponents) {
         if (e.get(Health).current <= 0) {
           if (e.has(Enemy)) {
             ctx.gold += e.get(Enemy).reward;
+            recordKill(ctx.stats); // one count per kill (docs/RunStatsPlan.md §3)
             goldChanged = true;
           }
           e.add(Dead, null);

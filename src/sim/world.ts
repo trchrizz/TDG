@@ -14,6 +14,7 @@ import {
   type Element,
   type StatusKind,
 } from "../data/types.ts";
+import { recordDamage } from "./stats.ts";
 
 /** Resolved runtime frostbite payload on Towers and Projectiles (FrostPlan v2 + Phases 2–3). */
 export interface FrostbitePayload {
@@ -419,7 +420,7 @@ export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
 
   // Tick status effects on enemies (burn-only since the Slow split).
   world.defineSystem(
-    (entities, { dt }) => {
+    (entities, { dt, ctx }) => {
       for (const e of entities) {
         const s = e.get(Status);
         s.remaining -= dt;
@@ -430,7 +431,10 @@ export function defineEarlyTickSystems(world: ECSWorld, c: SimComponents) {
           // targets (none today) degrade to neutral instead of NaN.
           const en = e.has(Enemy) ? e.get(Enemy) : null;
           const mult = en ? elementMultiplier("fire", en.element) : 1;
-          e.get(Health).current -= s.damagePerSecond * mult * dt;
+          const tick = s.damagePerSecond * mult * dt;
+          e.get(Health).current -= tick;
+          // Run stats (docs/RunStatsPlan.md §3): burn DoT only counts on enemies.
+          if (en && ctx) recordDamage(ctx.stats, tick, "fire", "burn");
         }
         if (s.remaining <= 0) e.delete(Status);
       }

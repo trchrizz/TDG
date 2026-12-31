@@ -24,6 +24,7 @@
 import type { ECSWorld } from "../ecs.ts";
 import type { SimComponents } from "../world.ts";
 import { FROST_RULES, elementMultiplier } from "../../data/types.ts";
+import { recordDamage } from "../stats.ts";
 
 export function registerFrost(world: ECSWorld, c: SimComponents) {
   const { Freeze, Health, Enemy, Movable, Slow, Dead } = c;
@@ -55,7 +56,11 @@ export function registerFrost(world: ECSWorld, c: SimComponents) {
           // direct hits and burn ticks (documented next to FROST_RULES).
           const effDps =
             fz.damagePerSecond * (1 - res) * elementMultiplier("ice", en.element);
-          if (effDps > 0) hp.current -= effDps * tickDt;
+          if (effDps > 0) {
+            hp.current -= effDps * tickDt;
+            // Run stats (docs/RunStatsPlan.md §3): frostbite DoT is ICE-element.
+            recordDamage(ctx.stats, effDps * tickDt, "ice", "frostbite");
+          }
 
           // --- freeze meter: grows only while slowed, not frozen, not thawing ---
           const slowActive = e.has(Slow) && e.get(Slow).remaining > 0;

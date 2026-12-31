@@ -91,24 +91,31 @@ function useCopyState(): {
   return { copied, triggerCopy };
 }
 
-// Run statistics block shared by the defeat and victory end screens —
-// placeholder values until the sim tracks them.
+// Run statistics block shared by the defeat and victory end screens.
+// Values come from ctx.stats via the store (docs/RunStatsPlan.md); the sim
+// is paused when the run ends, so the numbers are final here.
+const statFormat = new Intl.NumberFormat();
 function RunStatsBlock() {
   const t = useT();
   const waveIndex = useStore((s) => s.waveIndex);
+  const runStats = useStore((s) => s.runStats);
   return (
     <div className="gameover-stats" aria-label={t("death.runStatistics")}>
       <div className="gameover-stats-header">{t("death.runStatistics")}</div>
       <span className="gameover-stat-label">{t("death.wavesReached")}</span>
       <span className="gameover-stat-val">{waveIndex}</span>
       <span className="gameover-stat-label">{t("death.enemiesDefeated")}</span>
-      <span className="gameover-stat-val">—</span>
+      <span className="gameover-stat-val">{statFormat.format(runStats.enemiesDefeated)}</span>
       <span className="gameover-stat-label">{t("death.towersBuilt")}</span>
-      <span className="gameover-stat-val">—</span>
+      <span className="gameover-stat-val">{statFormat.format(runStats.towersBuilt)}</span>
+      <span className="gameover-stat-label">{t("death.buildingsBuilt")}</span>
+      <span className="gameover-stat-val">{statFormat.format(runStats.buildingsBuilt)}</span>
       <span className="gameover-stat-label">{t("death.totalDamage")}</span>
-      <span className="gameover-stat-val">—</span>
+      <span className="gameover-stat-val">{statFormat.format(Math.round(runStats.damage.total))}</span>
+      <span className="gameover-stat-label">{t("death.highestCrit")}</span>
+      <span className="gameover-stat-val">{statFormat.format(Math.round(runStats.highestCritDamage))}</span>
       <span className="gameover-stat-label">{t("death.goldEarned")}</span>
-      <span className="gameover-stat-val">—</span>
+      <span className="gameover-stat-val">{statFormat.format(runStats.goldEarned)}</span>
     </div>
   );
 }

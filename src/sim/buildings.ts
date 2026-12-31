@@ -13,6 +13,7 @@ import type { SimComponents } from "./world.ts";
 import { BUILDING_DEFS, NPC_DEFS, CAMPFIRE_LAYOUT } from "../data/types.ts";
 import { buildingStats, npcStats } from "./world.ts";
 import { findBlockerTile, pruneStaleBlockers } from "./blockers.ts";
+import { recordBuilding } from "./stats.ts";
 import { towerAt } from "./build.ts";
 
 export interface BuildingPlacementResult {
@@ -257,6 +258,7 @@ export function placeBuilding(
 
   ctx.gold -= def.cost;
   ctx.onGoldChange(ctx.gold);
+  recordBuilding(ctx.stats); // NPC-garrison buildings counted separately from towers
   return { ok: true, entity: e };
 }
 
