@@ -28,3 +28,88 @@ Cut tails short: Keep rapid-fire shots and hits around 80–300 ms; long reverb 
 Peak-normalize + short fade-out: Normalize peaks consistently (e.g., -1 dB) and add a 10–30 ms fade-out so clips don't pop when cut off.
 
 Export mono, watch format compatibility: Mono halves file size and plays cleanly on phones. Short SFX work safely everywhere as .wav or .mp3/.m4a (avoid relying purely on .ogg if iOS/Safari compatibility ever matters, since Android/Chromium handles .ogg fine while older Apple WebViews are pickier).
+
+
+
+
+
+## 8. Sound inventory — what to create
+
+Verified against actual game content: towers = cannon, sniper, bomber (splash), frost; enemies = grunt, runner, tank, boss (all `physical` today); buildings = guard post, outpost, campfire; NPCs = guard, raider, fire thrower (fire); 9 elements (physical, fire, ice, water, earth, wind, lightning, light, darkness). Limits come from §3; "high" = bypasses the 11-voice low cap.
+
+**A. UI — Effects slider, code-synth first (instant, zero files)**
+
+| ID | Fires when | Priority |
+|---|---|---|
+| `ui.click` | any button / slider / mute tap | high |
+| `ui.build` | `onConfirmBuild` success | high |
+| `ui.upgrade` | `onUpgrade` / `onUpgradeBuilding` success | high |
+| `ui.sell` | `onSell` / `onSellBuilding` | high |
+| `ui.deny` | toast with a reason (not-enough-gold, invalid-tile, max-tier) | high |
+| `ui.gold` | gold gained on kill (55 ms / 3, low) | low |
+
+**B. Tower shots — Effects, jitter 0.07, code-synth placeholders → CC0/AI later**
+
+| ID | Fires when | Group (§3) |
+|---|---|---|
+| `tower.cannon.shot` | cannon fires shell | shots 65 ms / 3 |
+| `tower.cannon.boom` | shell impact (aoe radius 0.8) | cannon 75 ms / 2 |
+| `tower.bomber.launch` | bomber drops bomb | shots 65 ms / 3 |
+| `tower.bomber.explosion` | bomb detonates (radius 1.6) | cannon 75 ms / 2 |
+| `tower.sniper.shot` | bullet + tracer | shots 65 ms / 3 |
+| `tower.frost.shot` | frost projectile launch | shots 65 ms / 3 |
+| `tower.frost.impact` | frost hit / shatter | hits 75 ms / 3 |
+
+**C. Combat common — Effects, low priority**
+
+| ID | Fires when | Group (§3) |
+|---|---|---|
+| `hit.physical` | generic enemy hit (all current enemies are physical) | hits 75 ms / 3 |
+| `status.burn` | burn tick sizzle | 90 ms / 2 |
+| `status.frostbite` | frostbite tick | 90 ms / 2 |
+| `status.resist` | resisted slow/DoT roll — `resistSeq` cue already diffed in `entitySync.ts` | 90 ms / 2 |
+| `freeze.break` | hard-freeze shatter — `freezeResistSeq` cue already diffed in `entitySync.ts` | 75 ms / 2 |
+
+**D. Enemy deaths — Effects**
+
+| ID | Fires when | Group (§3) |
+|---|---|---|
+| `death.grunt` | grunt dies (55 ms / 3) | deaths |
+| `death.runner` | runner dies — quick pop (45 ms / 3) | deaths |
+| `death.tank` | tank dies — heavy (55 ms / 2) | deaths |
+| `death.boss` | boss dies — big, high priority (200 ms / 1) | high |
+| `death.<element>` × 8 | fire, ice, water, earth, wind, lightning, light, darkness — **only when elemental enemies ship** (no enemy def has an `element` yet; only the Fire Thrower NPC does) | future |
+
+**E. NPCs and melee — Effects, low**
+
+| ID | Fires when | Group (§3) |
+|---|---|---|
+| `melee.slash` | guard/raider clash — `meleeSeq` diff in `entitySync.ts` | melee 85 ms / 2 |
+| `npc.fireThrower` | fire thrower attack (fire element) | melee 85 ms / 2 |
+
+**F. Base and run flow — Effects, high priority**
+
+| ID | Fires when | Limits |
+|---|---|---|
+| `beacon.hit` | enemy reaches the beacon | 500 ms / 1 |
+| `wave.horn` | `onStartWave` | 500 ms / 1 |
+| `wave.clear` | `waveClearBonus` / `betweenWaves` transition | 500 ms / 1 |
+| `defeat` | run lost (`ctx.lives <= 0`) | one-shot |
+| `victory` | run won (`ctx.victory`, after victory sequence) | one-shot |
+| `boss.warn` | optional — boss wave spawn | 500 ms / 1 |
+
+**G. Music — Music slider, local AI (ACE-Step 1.5), must loop cleanly**
+
+| ID | World |
+|---|---|
+| `music.default` | Open Fields / meadow (also the pre-ElementWorlds fallback) |
+| `music.water`, `music.fire`, `music.earth`, `music.wind`, `music.ice`, `music.lightning`, `music.light`, `music.darkness` | one per ElementWorlds theme (8) |
+
+**H. Ambience — Effects slider, local AI, loopable, low-energy**
+
+| ID | World |
+|---|---|
+| `ambience.default` | Open Fields / meadow |
+| `ambience.<theme>` × 8 | same themes as music |
+
+**Totals:** ~47 files now (6 UI + 7 tower + 5 combat + 4 deaths + 2 NPC + 5 flow + 9 music + 9 ambience), +8 elemental death layers later. Per `Docs/Music Generation.md`: A–E start as code-synth via `ctx.createBuffer()` into the same `buffers` map (they inherit cooldowns/caps/compressor); F horn/defeat/victory from local AI; G–H from local AI with the post-processing rules from §6.

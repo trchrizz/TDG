@@ -1,7 +1,7 @@
 
-Step 1 moved to docs/done/pause-menu.md
+Step 1 moved to Docs/Done/pause-menu.md
 
-Audio section: you can build it now. Later, the applyAudioSettings stub just becomes audio.setSettings(audio) from AudioPlan.md (rename the parameter so it doesn't shadow the engine).
+Audio section: you can build it now. Later, the applyAudioSettings stub just becomes audio.setSettings(audio) from the V2 section below (rename the parameter so it doesn't shadow the engine).
 
 
 STEP 2:
@@ -197,7 +197,13 @@ Bonus for x3 speed: When useUI.getState().speed === 3, gently nudge hit/shot coo
 V2 refines
 # Audio Plan — TDG
 
-Companion to `ElementWorlds-UnifiedPlan.md`.
+Companion to `Docs/ElementWorlds.md`. (Verified: there is no `ElementWorlds-UnifiedPlan.md`; the old `ElementWorldsPlan.md` lives in `Docs/Done/`.)
+
+**Dependency check (verified against `src/`):**
+- `applyAudioSettings` stub exists in `src/main.tsx` (called from `onAudioChange` and once at boot) — this plan replaces it.
+- `AudioSettings` is **already exported from `src/ui/store.ts`** (sfxVolume, sfxMuted, musicVolume, musicMuted, persisted in localStorage). Reuse it; do not redefine.
+- `theme.audio` (`{ music, ambience? }`) is defined in `Docs/ElementWorlds.md`'s MapDef theme but **does not exist in `src/` yet** — `WorldDef.themeId` and the theme struct are still pending. World music is wired when ElementWorlds lands; until then the engine uses the fallback track.
+- `useUI.getState().speed` (`Speed = 1|2|3`) and the `onSpeed` handler exist; `src/sim/` is audio-free; render-diff sources (`damagePopups.ts`, `shotfx.ts`, `slashfx.ts`, `entitySync.ts` meleeSeq diffs) all exist.
 
 ## 1. Rules
 - One `AudioEngine` for all worlds. No per-world audio code.
@@ -235,10 +241,8 @@ Companion to `ElementWorlds-UnifiedPlan.md`.
 ## 4. Engine — `src/audio/audio.ts`
 
 ```ts
-export interface AudioSettings {
-  sfxVolume: number; sfxMuted: boolean;
-  musicVolume: number; musicMuted: boolean;
-}
+// AudioSettings already exists — import it instead of redefining:
+//   import type { AudioSettings } from "../ui/store.ts";
 export interface SfxOptions {
   volume?: number; cooldownMs?: number; maxVoices?: number;
   pitchJitter?: number; priority?: "low" | "high";
@@ -248,8 +252,9 @@ export interface WorldAudio { music: string; ambience?: string }
 const FADE_MS = 400;
 
 export class AudioEngine {
-  cooldownScale = 1; // set to 1.3 at x3 speed
-
+  cooldownScale = 1; // 1 at x1, 1.15 at x2, 1.3 at x3
+  private maxVoices = 14;  // global cap
+  private highReserve = 3; // slots reserved for priority "high"
   private ctx: AudioContext | null = null;
   private sfxGain: GainNode | null = null;
   private music: HTMLAudioElement | null = null;
@@ -283,7 +288,9 @@ export class AudioEngine {
   /** Call on every pointerdown/keydown. Cheap after the first time. */
   unlock() {
     if (!this.ctx) {
-      this.ctx = new AudioContext();
+      const Ctx = window.AudioContext ??
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new Ctx();
       this.sfxGain = this.ctx.createGain();
       const limiter = this.ctx.createDynamicsCompressor();
       limiter.threshold.value = -10;
@@ -328,7 +335,7 @@ export class AudioEngine {
     if (now - (this.lastPlayed.get(id) ?? -Infinity) < cooldown) return;
     const count = this.active.get(id) ?? 0;
     if (count >= (opts.maxVoices ?? 3)) return;
-    if (this.total >= (opts.priority === "high" ? 14 : 11)) return;
+    if (this.total >= (opts.priority === "high" ? this.maxVoices : this.maxVoices - this.highReserve)) return;
 
     const src = ctx.createBufferSource();
     const gain = ctx.createGain();
@@ -452,10 +459,30 @@ window.addEventListener("pointerdown", () => audio.unlock());
 window.addEventListener("keydown", () => audio.unlock());
 document.addEventListener("visibilitychange", () => audio.setSuspended(document.hidden));
 
-// boot and onAudioChange:  audio.setSettings(settings)
-// after game.loadMap():    audio.setWorldAudio(theme.audio)
-// on speed change:         audio.cooldownScale = speed === 3 ? 1.3 : 1
+// Boot (replaces the applyAudioSettings stub) and onAudioChange:
+//   audio.setSettings(audio)
+// Speed — inside the existing onSpeed handler (onSpeed: (s) => setSpeed(s)):
+//   audio.cooldownScale = s === 3 ? 1.3 : s === 2 ? 1.15 : 1
+//   (x2 also doubles the real-time event rate, so it gets a mild scale too.)
+
+// World music/ambience — blocked on ElementWorlds (theme.audio not in src yet):
+//   later, after game.loadMap(): audio.setWorldAudio(theme.audio)
+//   until then, at boot: audio.setWorldAudio({ music: "/audio/music/default.mp3" })
+//   so the fallback track plays; real world switches just cross-fade.
 ```
+
+**SFX firing points (all outside `src/sim/`):**
+
+| Cue | Source |
+|---|---|
+| UI: build / upgrade / sell / gold | `onConfirmBuild`, `onUpgrade`/`onUpgradeBuilding`, `onSell`/`onSellBuilding` in `main.tsx` |
+| Wave horn | `onStartWave` in `main.tsx` |
+| Shots | `shotfx.ts` render diffs |
+| Hits, deaths | `damagePopups.ts` diffs via `entitySync.ts` |
+| Melee | `entitySync.ts` per-enemy `meleeSeq` diff |
+| Beacon hit, defeat, victory | defeat/victory detection in the `tick()` loop (`ctx.victory || ctx.lives <= 0`) — high priority |
+
+Note: opening the menu freezes the sim (`stopSim`), so no combat SFX fire while paused; music keeps playing, which is correct.
 
 ## 6. Files
 
@@ -468,15 +495,18 @@ public/audio/
 └── ambience/ default + one per element
 ```
 
-`src/data/sounds.ts` maps IDs to these URLs and holds the limits from §3.
+`src/data/sounds.ts` maps IDs to these URLs and holds the limits from §3. The full ID list is §8.
 
 - Effects: mono, 80–300 ms for rapid sounds, no leading silence, short fade-out, peak -1 dB.
 - Format: `.mp3` or `.m4a`. Music and ambience must loop cleanly (check MP3 for gaps).
 - Start with code-generated or CC0 placeholders. Check the license of every model and file.
 
 ## 7. Steps
-1. Engine, manifest and wiring with a few placeholder sounds.
+1. Engine, manifest (`src/data/sounds.ts` — does not exist yet) and wiring with a few placeholder sounds. Wire the fallback music at boot (`setWorldAudio({ music: fallback })`) so music works before ElementWorlds lands.
 2. UI sounds, then tower, hit and death sounds.
 3. Default music and ambience.
-4. Per-world tracks and element layers, Fire first.
-5. Mix and test on a real phone: x3 speed, app switching, mute, world switching.
+4. Per-world tracks and element layers, Fire first. **Blocked on ElementWorlds** (`theme.audio` / `WorldDef.themeId` are not in `src/` yet) — do this when `Docs/ElementWorlds.md` lands.
+5. Mix and test on a real phone: x2 and x3 speed, app switching, mute, world switching.
+
+Asset pipeline note: `Docs/Music Generation.md` covers source choice (code-synth for UI/combat placeholders, local AI for music/ambience) and the post-processing rules (trim leading silence, short tails, -1 dB peak, mono) that §6 assumes.
+

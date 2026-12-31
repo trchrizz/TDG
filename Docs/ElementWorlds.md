@@ -6,7 +6,7 @@ codebase disagreed, the **audited plan wins** (see §5 "Corrections"). Verificat
 
 **Revision (31 Dec 2026):** the core system stays as it is. This version delivers new biomes plus
 elemental monsters mixed into the basic spawn pool. Custom layouts, world mechanics and element
-reactions are postponed. Adds per-world music and ambience (details in `AudioPlan.md`).
+reactions are postponed. Adds per-world music and ambience (details in `Docs/Audio.md`).
 
 ---
 
@@ -176,7 +176,7 @@ src/data/                      # pure TS, no THREE imports
 ├── elements.ts                # element affixes + spawn share
 ├── maps/
 │   └── plain-01.ts            # extracted as-is (PLAIN01 routes/tiles builders untouched)
-├── sounds.ts                  # sound manifest and limits (see AudioPlan.md)
+├── sounds.ts                  # sound manifest and limits (see Docs/Audio.md §8)
 ├── worlds.ts                  # WORLDS: WorldDef[] (id → mapId + themeId); MAPS derived for compat
 ├── river.ts                   # unchanged
 └── scaling.ts                 # unchanged
@@ -346,7 +346,7 @@ Corrections the plan follows:
 - **Accept:** typecheck + tests green; plain-01 renders pixel-identical; menu lists 9 worlds.
 
 ### Phase 1b — Audio engine
-- [ ] `src/audio/audio.ts` and `src/data/sounds.ts` (see `AudioPlan.md`).
+- [ ] `src/audio/audio.ts` and `src/data/sounds.ts` (see `Docs/Audio.md`).
 - [ ] Wire unlock, visibility and volume settings in `main.tsx`.
 - [ ] Default UI and game sounds, default music.
 - **Accept:** volume and mute work; no noise buildup at x3; missing files cause no errors.

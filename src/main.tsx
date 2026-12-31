@@ -88,7 +88,7 @@ async function init() {
   }) {
     const _sfxGain = audio.sfxMuted ? 0 : audio.sfxVolume;
     const _musicGain = audio.musicMuted ? 0 : audio.musicVolume;
-    // TODO: audio.setSettings(...) once src/audio/audio.ts exists (AudioPlan.md).
+    // TODO: audio.setSettings(...) once src/audio/audio.ts exists (Docs/Audio.md).
     void _sfxGain;
     void _musicGain;
   }
