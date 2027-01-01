@@ -144,6 +144,16 @@ export default {
     buildings: { guard: "Guard Post", outpost: "Outpost", campfire: "Campfire" },
     npcs: { guardNpc: "Guard", raiderNpc: "Raider", fireThrowerNpc: "Fire Thrower" },
     items: { critChip: "Crit Chip", critCore: "Crit Core" },
-    maps: { "plain-01": "Open Fields" },
+    maps: {
+      "plain-01": "Open Fields",
+      fire: "Fire",
+      water: "Water",
+      earth: "Earth",
+      wind: "Wind",
+      lightning: "Lightning",
+      ice: "Ice",
+      light: "Light",
+      darkness: "Darkness",
+    },
   },
 } as const;

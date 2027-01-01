@@ -146,7 +146,17 @@ const de: DeepString<typeof en> = {
     buildings: { guard: "Wachposten", outpost: "Außenposten", campfire: "Lagerfeuer" },
     npcs: { guardNpc: "Wächter", raiderNpc: "Räuber", fireThrowerNpc: "Flammenwerfer" },
     items: { critChip: "Krit-Chip", critCore: "Krit-Kern" },
-    maps: { "plain-01": "Offene Felder" },
+    maps: {
+      "plain-01": "Offene Felder",
+      fire: "Feuer",
+      water: "Wasser",
+      earth: "Erde",
+      wind: "Wind",
+      lightning: "Blitz",
+      ice: "Eis",
+      light: "Licht",
+      darkness: "Dunkelheit",
+    },
   },
 };
 

@@ -126,24 +126,27 @@ export interface ElementAffix {
   tint: string;
   hpMul: number;
   speedMul: number;
-  damageTaken?: Partial<Record<HitElement, number>>; // 1 = normal
 }
 ```
 
+Matchups come from the shared `ELEMENT_MATRIX` via the enemy's element (target side) — no
+per-affix `damageTaken` values.
+
 ### Starting values (to be balanced)
 
-| Element | HP | Speed | Damage taken |
+| Element | HP | Speed | Matchup (ELEMENT_MATRIX: strong 1.3× / resist 0.7×) |
 |---|---|---|---|
-| Fire | 1.0 | 1.05 | BURN 0.5, ICE 1.5 |
-| Ice | 1.1 | 0.95 | ICE 0.5, BURN 1.5 |
-| Water | 1.1 | 1.0 | BURN 0.75 |
-| Earth | 1.4 | 0.8 | — |
-| Wind | 0.75 | 1.35 | — |
-| Lightning | 0.85 | 1.2 | — |
-| Light | 1.2 | 1.0 | — |
-| Darkness | 1.0 | 1.15 | — |
+| Fire | 1.0 | 1.05 | strong vs Ice · weak vs Water · resists Fire |
+| Ice | 1.1 | 0.95 | strong vs Wind · weak vs Fire · resists Ice |
+| Water | 1.1 | 1.0 | strong vs Fire · weak vs Lightning · resists Water |
+| Earth | 1.4 | 0.8 | strong vs Lightning · weak vs Wind · resists Earth |
+| Wind | 0.75 | 1.35 | strong vs Earth · weak vs Ice · resists Wind |
+| Lightning | 0.85 | 1.2 | strong vs Water · weak vs Earth · resists Lightning |
+| Light | 1.2 | 1.0 | strong vs Darkness · weak vs Darkness · resists Light |
+| Darkness | 1.0 | 1.15 | strong vs Light · weak vs Light · resists Darkness |
 
-`ICE` damage resistance affects damage only; frost slow stays unchanged.
+Cycle: water → fire → ice → wind → earth → lightning → water; light ↔ darkness.
+Element resistance affects damage only; frost slow stays unchanged.
 
 ### Spawn mixing
 
@@ -356,12 +359,13 @@ Corrections the plan follows:
 > (scene rebuilds no longer leak textures).
 >
 > **Open items left over from Phases 1–2:**
-> - i18n: add `maps.fire/water/earth/wind/lightning/ice/light/darkness` to en + de (done manually).
->   Until then the dropdown shows raw world ids as fallback labels.
+> - i18n: `maps.*` keys for all 8 worlds added to en + de ✅ (dropdown shows localized names).
 > - Delete leftover `src/render/themes.ts` — unused duplicate of `src/data/themes.ts`.
 > - Decide whether the uncommitted `pathTelegraph.ts` route-chevron coloring (not part of this plan)
 >   stays; it is unrelated to the world themes.
-> - Fire monster matrix: resists fire + frost, no weakness — keep for the first playtest, then decide.
+> - Fire monster matrix: **decided** — clean cycle matrix implemented in `ELEMENT_MATRIX`
+>   (strong 1.3× / resist 0.7×; every element has one strength + one weakness; Fire resists
+>   only Fire). See §3.
 
 ### Phase 0 — Baseline
 - [x] `npm run typecheck` + `npm test` green — typecheck clean, 74/74 pass (working tree, uncommitted).
@@ -379,7 +383,7 @@ Corrections the plan follows:
 - [x] `store.ts`/`hud.tsx`: world dropdown lists `WORLDS`; `selectWorld` validates against `WORLDS`.
       Accent swatches postponed to Phase 5; names via i18n `maps.<id>` (8 keys pending — manual).
 - **Accept:** typecheck + tests green ✅; plain-01 pixel-identical ✅ by construction (default theme =
-      old fallbacks; visual confirmation pending); menu lists 9 worlds ✅ (labels fall back to ids until i18n).
+      old fallbacks; visual confirmation pending); menu lists 9 worlds ✅ (localized names in en + de).
 
 ### Phase 1b — Audio engine
 - [x] `src/audio/audio.ts` and `src/data/sounds.ts` (commit `ed9d5ae`; see `Docs/Audio.md`).

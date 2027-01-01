@@ -22,17 +22,19 @@ export type RGB = [number, number, number];
 // Docs/ElementWorldsPlan.md's world-theme ElementId is a THIRD, separate
 // namespace — world theme ≠ damage element.
 //
-// Design rules (beforeScaling.md §1):
-// - "Weak against" uses 1 / 1.3 ≈ 0.77, not 0.7 — a 1.3 / 0.7 split quietly
-//   punishes wrong matchups slightly harder than it rewards good ones.
+// Design rules (beforeScaling.md §1; matchup values updated for ElementWorlds):
+// - Clean cycle: strong against = 1.3× (+30 %), resist = 0.7× (−30 %). The old
+//   0.77 asymmetry is retired — every element has exactly one strength and one
+//   weakness, and resists its own element (Fire resists only Fire, etc.).
+// - Cycle: water → fire → ice → wind → earth → lightning → water
+//   (douses / melts / freezes / erodes / grounds / conducts); light and
+//   darkness oppose each other mutually.
 // - "physical" stays 1.0 against everything (no weaknesses, no resists) until
 //   armor exists, so Cannon/Sniper remain reliable fallback towers.
-// - No 0 / 0.5 hard-blocks on normal enemies; 0.75–0.8 rewards matching
-//   elements without making a placed tower feel completely dead.
+// - No 0 / 0.5 hard-blocks on normal enemies; 0.7 keeps a matched tower useful.
 // - The matrix multiplies BOTH direct hits and elemental DoT ticks (burn /
 //   frostbite) — see the note by FROST_RULES so tick loops don't diverge.
-// - Only list elements you plan to support; the matrix is sparse (missing
-//   pairs default to 1.0 neutral).
+// - Missing pairs default to 1.0 neutral.
 
 export type Element =
   | "physical"
@@ -47,13 +49,20 @@ export type Element =
 
 export type StatusKind = "slow" | "burn" | "frostbite" | "freeze";
 
-// Sparse matchup matrix: missing pairs default to 1.0 (neutral). Add
-// matchups only as those elements actually ship.
+// Matchup matrix: attack element (outer key) × defense element (inner key).
+// Strong against = 1.3, resist (own element) = 0.7, missing pairs = 1.0.
+// water → fire → ice → wind → earth → lightning → water; light ↔ darkness.
 export const ELEMENT_MATRIX: Partial<
   Record<Element, Partial<Record<Element, number>>>
 > = Object.freeze({
-  fire: { ice: 1.3, fire: 0.77 },
-  ice: { fire: 0.77, wind: 1.3, ice: 0.77 },
+  fire: { ice: 1.3, fire: 0.7 },
+  ice: { wind: 1.3, ice: 0.7 },
+  wind: { earth: 1.3, wind: 0.7 },
+  earth: { lightning: 1.3, earth: 0.7 },
+  lightning: { water: 1.3, lightning: 0.7 },
+  water: { fire: 1.3, water: 0.7 },
+  light: { darkness: 1.3, light: 0.7 },
+  darkness: { light: 1.3, darkness: 0.7 },
 });
 
 // Safe helper — never returns undefined/NaN on missing entries.

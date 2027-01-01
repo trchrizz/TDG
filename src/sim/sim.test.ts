@@ -639,7 +639,7 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
   const { Enemy, Health } = sim.comps;
   const EPS = 1e-6;
 
-  // Wind enemy: ice is super-effective (1.3×). Ice enemy: resisted (0.77×).
+  // Wind enemy: ice is super-effective (1.3×). Ice enemy: resisted (0.7×).
   const weak = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   weak.get(Enemy).element = "wind";
   const strong = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
@@ -661,14 +661,14 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
     ctx
   );
 
-  // Armor (grunt defense 5) subtracts AFTER the matchup: 130 − 5 / 77 − 5.
+  // Armor (grunt defense 5) subtracts AFTER the matchup: 130 − 5 / 70 − 5.
   assert.ok(
     Math.abs(weak.get(Health).current - (100000 - 125)) < EPS,
     "ice vs wind must deal 1.3× then −5 defense"
   );
   assert.ok(
-    Math.abs(strong.get(Health).current - (100000 - 72)) < EPS,
-    "ice vs ice must deal 0.77× then −5 defense"
+    Math.abs(strong.get(Health).current - (100000 - 65)) < EPS,
+    "ice vs ice must deal 0.7× then −5 defense"
   );
   assert.equal(burnView(immune, sim.comps), null, "burn immunity blocks the burn status");
 
@@ -686,8 +686,8 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
   assert.ok(death, "killing blow logged a death event");
   assert.equal(death?.hitEffectiveness, -1);
   assert.ok(
-    Math.abs((death?.damage ?? 0) - 153995) < EPS,
-    "death damage is the post-multiplier, post-armor value (154000 − 5)"
+    Math.abs((death?.damage ?? 0) - 139995) < EPS,
+    "death damage is the post-multiplier, post-armor value (140000 − 5)"
   );
 });
 
@@ -701,11 +701,11 @@ test("armor (defense): flat subtraction on every direct hit — DoT exempt, min 
   applyHit(sim.comps, e, 100, "physical", null, null, false, ctx);
   assert.equal(e.get(Health).current, 100000 - 95, "100 physical − 5 defense = 95");
 
-  // Matchup first, then armor: ice vs ice = 0.77×, then −5.
+  // Matchup first, then armor: ice vs ice = 0.7×, then −5.
   const e2 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
   e2.get(Enemy).element = "ice";
   applyHit(sim.comps, e2, 100, "ice", null, null, false, ctx);
-  assert.equal(e2.get(Health).current, 100000 - 72, "0.77× matchup then −5 defense");
+  assert.equal(e2.get(Health).current, 100000 - 65, "0.7× matchup then −5 defense");
 
   // Floor: a hit the armor fully absorbs (5 − 5 = 0) still lands as exactly 1.
   const e3 = spawnTestEnemy(sim, ctx, "grunt", "mid", 100000);
