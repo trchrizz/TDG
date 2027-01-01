@@ -1,3 +1,4 @@
+import type { BiomeTheme } from "../data/themes.ts";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { MapDef } from "../data/types.ts";
@@ -21,8 +22,8 @@ import { nearRuin, ruinSites } from "./ruins.ts";
 // on WebGPURenderer later.
 // ---------------------------------------------------------------------------
 
-export const SKY_HORIZON = 0xb9d3e6; // also the fog + scene.background color
-export const SKY_ZENITH = 0x5b95d0;
+export let SKY_HORIZON = 0xb9d3e6; // also the fog + scene.background color
+export let SKY_ZENITH = 0x5b95d0;
 export const SUN_OFFSET = new THREE.Vector3(8, 18, 8); // same as makeLights()
 
 const TAU = Math.PI * 2;
@@ -67,6 +68,15 @@ const G_MID = new THREE.Color(0x5a9a48);
 const G_LIGHT = new THREE.Color(0x86bf5c);
 const G_DRY = new THREE.Color(0xa3b862);
 const G_CLOVER = new THREE.Color(0x4b8f55);
+
+/** Must run before any geometry is built. Missing fields restore the meadow. */
+export function setTerrainTheme(t: BiomeTheme) {
+  [SKY_HORIZON, SKY_ZENITH] = t.sky ?? [0xb9d3e6, 0x5b95d0];
+  const g = t.grass ?? [0x3d7440, 0x5a9a48, 0x86bf5c, 0xa3b862, 0x4b8f55];
+  [G_DARK, G_MID, G_LIGHT, G_DRY, G_CLOVER].forEach((c, i) => c.setHex(g[i]));
+  FOREST_FLOOR.setHex(t.grass?.[0] ?? 0x2f5e36);
+  ROCK.setHex(t.rock ?? 0x6b7280);
+}
 
 export function grassColorAt(x: number, z: number, out: THREE.Color): THREE.Color {
   const n1 = fbm(x * 0.35, z * 0.35, 1, 3);

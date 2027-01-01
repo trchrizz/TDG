@@ -1,3 +1,4 @@
+import type { BiomeTheme } from "../data/themes.ts";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { MapDef } from "../data/types.ts";
@@ -36,6 +37,8 @@ const sstep = (a: number, b: number, v: number) => {
 // Pick river cells from row 0 (north mountain spring) to row h - 1 (south exit).
 
 
+let bridgeTint: number | undefined;
+
 function makeBridgeGeometry(eastWest: boolean, span = 1): THREE.BufferGeometry[] {
   const parts: THREE.BufferGeometry[] = [];
   const cStone = new THREE.Color(0x64748b);
@@ -43,6 +46,9 @@ function makeBridgeGeometry(eastWest: boolean, span = 1): THREE.BufferGeometry[]
   const cPlankB = new THREE.Color(0x744720);
   const cRail = new THREE.Color(0x5c3616);
   const cTimber = new THREE.Color(0x4a2c12);
+  if (bridgeTint !== undefined) {
+    [cPlankA, cPlankB, cRail, cTimber].forEach((c, i) => c.setHex(bridgeTint!).multiplyScalar([1, 0.82, 0.6, 0.45][i]));
+  }
 
   // Deck length across `span` tiles; planks/rails span continuously so a
   // 2-tile crossing reads as one long bridge instead of two small ones.
@@ -148,16 +154,20 @@ function makeBridgeGeometry(eastWest: boolean, span = 1): THREE.BufferGeometry[]
 // WebGPURenderer, replace the body with a MeshPhysicalNodeMaterial using a
 // colorNode that mixes in the same foam + glint terms; callers are unaffected.
 // ---------------------------------------------------------------------------
-function createWaterMaterial(uTime: { value: number }): THREE.Material {
+function createWaterMaterial(uTime: { value: number }, liquid: BiomeTheme["liquid"]): THREE.Material {
   const waterMat = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
-    roughness: 0.12,
+    roughness: liquid?.roughness ?? 0.12,
+    emissive: liquid?.emissive ?? 0x000000,
+    emissiveIntensity: liquid?.glow ?? 0,
     metalness: 0.05,
     clearcoat: 1.0,
     clearcoatRoughness: 0.08,
   });
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uTime;
+    shader.uniforms.uFlow = { value: liquid?.flow ?? 1 };
+    shader.uniforms.uFoam = { value: liquid ? new THREE.Color(liquid.foam) : new THREE.Color(0.88, 0.97, 1.0) };
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vWorldPos;")
       .replace(
@@ -165,14 +175,14 @@ function createWaterMaterial(uTime: { value: number }): THREE.Material {
         "#include <worldpos_vertex>\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;"
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform float uTime;\nvarying vec3 vWorldPos;")
+      .replace("#include <common>", "#include <common>\nuniform float uTime;\nuniform float uFlow;\nuniform vec3 uFoam;\nvarying vec3 vWorldPos;")
       .replace(
         "#include <dithering_fragment>",
         `
-        float flow = vWorldPos.z - vWorldPos.y - uTime * 0.85;
+        float flow = vWorldPos.z - vWorldPos.y - uTime * 0.85 * uFlow;
         float ripple = sin(flow * 9.0 + sin(vWorldPos.x * 7.0 + uTime * 0.6) * 1.6);
         float foam = smoothstep(0.82, 0.98, ripple);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.88, 0.97, 1.0), foam * 0.35);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFoam, foam * 0.35);
         float glint = pow(max(0.0, sin(vWorldPos.x * 23.0 + uTime * 0.7) * sin(vWorldPos.z * 19.0 - uTime * 0.55)), 18.0);
         gl_FragColor.rgb += vec3(1.0, 0.97, 0.85) * glint * 0.45;
         #include <dithering_fragment>
@@ -281,7 +291,8 @@ function makeDriftwoodParts(
   return parts;
 }
 
-export function buildRiverAndBridges(map: MapDef): RiverBuildResult {
+export function buildRiverAndBridges(map: MapDef, theme?: BiomeTheme): RiverBuildResult {
+  bridgeTint = theme?.bridge;
   const group = new THREE.Group();
   const w = map.width;
   const h = map.height;
@@ -300,9 +311,9 @@ export function buildRiverAndBridges(map: MapDef): RiverBuildResult {
   const bankParts: THREE.BufferGeometry[] = [];
   const bridgeParts: THREE.BufferGeometry[] = [];
 
-  const cWaterDeep = new THREE.Color(0x0e9ad8);
-  const cWaterShallow = new THREE.Color(0x4cc3f0);
-  const cFoam = new THREE.Color(0xe0f2fe);
+  const cWaterDeep = new THREE.Color(theme?.liquid?.deep ?? 0x0e9ad8);
+  const cWaterShallow = new THREE.Color(theme?.liquid?.shallow ?? 0x4cc3f0);
+  const cFoam = new THREE.Color(theme?.liquid?.foam ?? 0xe0f2fe);
   const cBankStone = new THREE.Color(0x6b7688);
   const cBankMoss = new THREE.Color(0x4d7c47);
   const cReed = new THREE.Color(0x7a9a3c);
@@ -473,7 +484,7 @@ export function buildRiverAndBridges(map: MapDef): RiverBuildResult {
   waterParts.push(buildExtensionRibbon(h, extX, cWaterShallow, cWaterDeep, cFoam));
 
   const uniforms = { uTime: { value: 0 } };
-  const waterMat = createWaterMaterial(uniforms.uTime);
+  const waterMat = createWaterMaterial(uniforms.uTime, theme?.liquid);
 
   if (waterParts.length > 0) {
     const waterMesh = new THREE.Mesh(mergeGeometries(waterParts, false), waterMat);

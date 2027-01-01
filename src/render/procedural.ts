@@ -35,11 +35,18 @@ function noiseSeed() {
 
 // Tileable grayscale noise for roughnessMap / bumpMap. `contrast` controls the
 // light/dark spread; higher = more visible micro-surface relief.
+// Cached: scenes are rebuilt on world/seed changes and material.dispose() does
+// not free textures, so identical noise maps are created only once.
+const noiseCache = new Map<string, THREE.CanvasTexture>();
+
 export function makeNoiseTexture(
   size = 256,
   contrast = 40,
   repeat = 4
 ): THREE.CanvasTexture {
+  const key = `${size}:${contrast}:${repeat}`;
+  const cached = noiseCache.get(key);
+  if (cached) return cached;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
@@ -59,6 +66,7 @@ export function makeNoiseTexture(
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeat, repeat);
   tex.colorSpace = THREE.SRGBColorSpace;
+  noiseCache.set(key, tex);
   return tex;
 }
 

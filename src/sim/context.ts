@@ -3,6 +3,7 @@
 
 import { MAPS, scatterFlora, type MapDef, type RouteName, type SnapshotDeath } from "../data/types.ts";
 import { wavePlan, waveClearBonusFor } from "../data/scaling.ts";
+import { WORLDS } from "../data/worlds.ts";
 import { computeRiverCells } from "../data/river.ts";
 import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
 import { createStats, type RunStats } from "./stats.ts";
@@ -73,7 +74,8 @@ export function buildContext(
   mapId: string,
   opts: { gold?: number; lives?: number; seed?: number; rngState?: number; victoryWave?: number } = {}
 ): GameContext {
-  const baseMap = MAPS[mapId];
+  // Accepts a world id (or a plain map id).
+  const baseMap = MAPS[WORLDS[mapId]?.mapId ?? mapId];
   if (!baseMap) throw new Error(`Unknown map: ${mapId}`);
   // Per-run map clone: the river is baked in first (water tiles become
   // obstacles), then the seed-driven flora scatter marks its obstacle tiles —

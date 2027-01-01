@@ -1,5 +1,6 @@
 // Preact + Zustand HUD overlay.
-import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST, MAPS, CRIT_ITEMS } from "../data/types.ts";
+import { TOWER_DEFS, BUILDING_DEFS, BUILDING_LIST, CRIT_ITEMS } from "../data/types.ts";
+import { WORLDS } from "../data/worlds.ts";
 import { useUI, type Speed } from "./store.ts";
 import { Fragment } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
@@ -189,7 +190,7 @@ export function HUD() {
   const setSfxMuted = useStore((s) => s.setSfxMuted);
   const setMusicVolume = useStore((s) => s.setMusicVolume);
   const setMusicMuted = useStore((s) => s.setMusicMuted);
-  const worldList = Object.values(MAPS);
+  const worldList = Object.values(WORLDS);
 
   // Seed copy-to-clipboard states: HUD row, menu box, death and victory screens.
   const menuSeedCopy = useCopyState();

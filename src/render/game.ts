@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { createRenderer, createRenderPipeline, type AnyRenderer, type RenderPipeline } from "./renderer.ts";
 import { buildScene, makeLights, makeFog, SKY_HORIZON, type Scene } from "./scene.ts";
+import { themeFor } from "../data/worlds.ts";
+import type { BiomeTheme } from "../data/themes.ts";
 import { applyStudioEnvironment } from "./procedural.ts";
 import { CameraController } from "./camera.ts";
 import { FX } from "./vfx.ts";
@@ -117,10 +119,11 @@ export class Game {
     this.threeScene = new THREE.Scene();
     this.threeScene.background = this.bg;
     this.threeScene.fog = makeFog(this.bg);
+    const theme = themeFor(mapId);
 
     // ctx.map is the per-run clone (seed scatter + obstacle tiles baked in).
     const map = this.ctx.map;
-    this.lights = makeLights(map.width / 2, map.height / 2);
+    this.lights = makeLights(map.width / 2, map.height / 2, theme);
     this.threeScene.add(this.lights);
 
     // Studio reflections: one-time PMREM env map so metal/crystal parts pick
@@ -128,8 +131,9 @@ export class Game {
     applyStudioEnvironment(this.renderer, this.threeScene, 0.35);
     this.pipeline = createRenderPipeline(this.renderer, this.threeScene, this.camera.camera);
 
-    this.scene = buildScene(map);
+    this.scene = buildScene(map, theme);
     this.threeScene.add(this.scene.root);
+    this.applyAtmosphere(theme);
     this.camera.focus(map.width / 2, map.height / 2);
     this.maxLives = Math.max(1, this.ctx.lives);
     this.prevLives = this.maxLives;
@@ -173,6 +177,14 @@ export class Game {
   /** true once the victory choreography has played long enough for the victory screen to appear */
   isVictorySequenceDone(): boolean {
     return this.victoryDone;
+  }
+
+  // Background + fog follow the theme. buildScene() has already set SKY_HORIZON.
+  private applyAtmosphere(theme: BiomeTheme) {
+    this.bg.set(SKY_HORIZON);
+    const fog = this.threeScene.fog as THREE.FogExp2;
+    fog.color.copy(this.bg);
+    fog.density = theme.fogDensity ?? 0.016;
   }
 
   // Remember the lights + sky dome colours so the "golden hour" can be blended in and out.
@@ -501,7 +513,7 @@ export class Game {
   // Rebuild the 3D scene for a different map (main-menu world switch): the
   // old scene root is disposed, the new one takes its place, FX emitters are
   // re-attached and the camera re-focuses on the new board center.
-  loadMap(_mapId: string, ctx: GameContext) {
+  loadMap(worldId: string, ctx: GameContext) {
     this.ctx = ctx;
     this.endDefeat();
     this.endVictory();
@@ -517,8 +529,14 @@ export class Game {
         else if (mat) mat.dispose();
       });
     }
-    this.scene = buildScene(map);
+    const theme = themeFor(worldId);
+    this.threeScene.remove(this.lights);
+    this.lights.traverse((o) => (o as THREE.DirectionalLight).shadow?.dispose());
+    this.lights = makeLights(map.width / 2, map.height / 2, theme);
+    this.threeScene.add(this.lights);
+    this.scene = buildScene(map, theme);
     this.threeScene.add(this.scene.root);
+    this.applyAtmosphere(theme);
     this.scene.attachFx(this.particles);
     this.hookScene();
     this.victoryFx.setArea(map.width, map.height);

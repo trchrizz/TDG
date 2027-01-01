@@ -1,3 +1,4 @@
+import type { BiomeTheme } from "../data/themes.ts";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { MapDef } from "../data/types.ts";
@@ -390,6 +391,19 @@ interface PeakInfo {
   r: number;
   height: number;
   snowLineY: number; // Welt-Y ab dem Schnee beginnt
+}
+
+export function setMountainTheme(t: BiomeTheme) {
+  const tint = new THREE.Color(t.rock ?? 0);
+  const set = (c: THREE.Color, hex: number, amount: number) => {
+    c.setHex(hex);
+    if (t.rock !== undefined) c.lerp(tint, amount);
+  };
+  set(P_BASE, 0x3a4458, 0.7);
+  set(P_ROCK, 0x66748c, 0.75);
+  set(P_ROCK2, 0x7d889c, 0.7);
+  set(P_MOSS, 0x4d7046, 0.85);
+  set(P_GRASS, 0x5b8c47, 0.85);
 }
 
 export function buildBackMountainsAndCave(

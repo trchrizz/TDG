@@ -93,7 +93,7 @@ async function init() {
   }
 
   const game = new Game(canvas, audio);
-  await game.start(ctx.map.id, sim, ctx);
+  await game.start(useUI.getState().selectedWorldId, sim, ctx);
 
   let selected: any = null;
   let selectedTile: { col: number; row: number } | null = null;
@@ -109,6 +109,8 @@ async function init() {
   // map, not the world (all worlds may share one map). onResumeGame restores
   // this instead of ctx.map.id.
   let activeWorldId = useUI.getState().selectedWorldId;
+  // The scenery depends on world (theme) and seed (flora); rebuild when either changes.
+  let sceneKey = `${activeWorldId}:${runSeed.seed}`;
   // Sell refunds flow through onGoldChange — suppress the gold cue there so
   // selling plays ui.sell only (Docs/Audio.md).
   let sellRefund = false;
@@ -141,8 +143,10 @@ async function init() {
     activeWorldId = worldId;
     sim.world.clear();
     ctx = buildContext(worldId, { gold: 200, lives: 20, seed: runSeed.seed });
-    if (ctx.map.id !== game.getMapId()) game.loadMap(ctx.map.id, ctx);
+    const key = `${worldId}:${runSeed.seed}`;
+    if (key !== sceneKey) game.loadMap(worldId, ctx);
     else game.setContext(ctx);
+    sceneKey = key;
     bindRunCallbacks(ctx);
     lastBuildDefId = "cannon";
     closeAllPopovers();

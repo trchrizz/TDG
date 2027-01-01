@@ -1,7 +1,7 @@
 // Zustand store for the HUD overlay.
 import { createStore } from "zustand/vanilla";
 import type { TargetingMode, BuildTarget, DotKind } from "../data/types.ts";
-import { MAPS } from "../data/types.ts";
+import { WORLDS } from "../data/worlds.ts";
 import { createStats, type RunStats } from "../sim/stats.ts";
 import {
   applyI18nLanguage,
@@ -455,7 +455,7 @@ function readAudio(s: UIState): AudioSettings {
 
 export const useUI = createStore<UIState>((set, get) => ({
   menuOpen: true,
-  selectedWorldId: Object.keys(MAPS)[0],
+  selectedWorldId: "plain-01",
   seedInfo: typeof window !== "undefined" ? parseSeedInfo() : { value: DEFAULT_SEED_TEXT, source: "default" },
   savedRun: null,
   activeSeed: typeof window !== "undefined" ? parseSeedInfo().value : DEFAULT_SEED_TEXT,
@@ -589,7 +589,7 @@ export const useUI = createStore<UIState>((set, get) => ({
 
   startWave: () => get().handlers.onStartWave(),
   selectWorld: (worldId) => {
-    if (!MAPS[worldId]) return;
+    if (!WORLDS[worldId]) return;
     set({ selectedWorldId: worldId });
     // Live-preview worlds on boot / Game Over, but don't wipe a paused run.
     if (!get().canResume) {

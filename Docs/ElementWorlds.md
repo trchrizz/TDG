@@ -331,35 +331,77 @@ Corrections the plan follows:
 
 ## 6. Phased Implementation
 
+> **Status (working tree, uncommitted):** Phase 0 (tests/typecheck), Phase 1, Phase 1b and Phase 2
+> are implemented. `npm run typecheck` clean, `npm test` 74/74 green.
+> **Visual check still pending:** run the game, check default first, then switch through all 9 worlds.
+>
+> **Deviations from §4 (types):**
+> - `ElementId`/`BiomeTheme` live in `src/data/themes.ts`, `WorldDef`/`WORLDS`/`themeFor()` in
+>   `src/data/worlds.ts`; `types.ts` untouched (matches open decision #5: theme on WorldDef only).
+>   `ElementAffix`/`BackdropMode` come with Phases 3/4.
+> - Implemented `BiomeTheme` is slimmer than the §4 sketch: every field optional, missing fields fall
+>   back to the hardcoded meadow values. No `accent`/`displayName` (dropdown labels come from i18n
+>   `maps.<id>`); `bridge`/`fence` are colors, not style enums; no `chevron*`, `terrain.*`,
+>   `flora.treeStyle`/`propStyle`, `backdropMode`, `propKit`, `ambientParticle`. Those fields are
+>   added when their phase needs them — §4 stays the target shape.
+> - `SKY_HORIZON`/`SKY_ZENITH` are mutable (`let`) in `terrain.ts`, set via `setTerrainTheme()`.
+>   `applyAtmosphere()` and `applyGolden()` read them, so golden hour blends from the *current*
+>   theme sky instead of resetting to the default color (gap from the audit).
+> - `MAPS` stays in `types.ts` (not derived from worlds); `buildContext()` resolves world id → map id.
+> - Flora stays in place (scatter blocks tiles): themes only tint/remove vegetation (`floraTint`,
+>   `groundDetail`); theme-aware flora kinds are Phase 4.
+>
+> **Fixes beyond the plan:** a new seed on the same map now rebuilds the scenery (`sceneKey` in
+> `main.tsx`, so trees/rocks match the blocked tiles); `procedural.ts` caches noise textures
+> (scene rebuilds no longer leak textures).
+>
+> **Open items left over from Phases 1–2:**
+> - i18n: add `maps.fire/water/earth/wind/lightning/ice/light/darkness` to en + de (done manually).
+>   Until then the dropdown shows raw world ids as fallback labels.
+> - Delete leftover `src/render/themes.ts` — unused duplicate of `src/data/themes.ts`.
+> - Decide whether the uncommitted `pathTelegraph.ts` route-chevron coloring (not part of this plan)
+>   stays; it is unrelated to the world themes.
+> - Fire monster matrix: resists fire + frost, no weakness — keep for the first playtest, then decide.
+
 ### Phase 0 — Baseline
-- [ ] `npm run typecheck` + `npm test` green; note results.
-- [ ] Confirm `?seed=TDG` run is reproducible (visual + test seed).
+- [x] `npm run typecheck` + `npm test` green — typecheck clean, 74/74 pass (working tree, uncommitted).
+- [ ] Confirm `?seed=TDG` run is reproducible — code path verified (seed → `buildContext`), visual check pending.
 
 ### Phase 1 — Data foundation
-- [ ] `types.ts`: add `ElementId`, `BiomeTheme`, `WorldDef`, `BackdropMode`, `ElementAffix`.
-- [ ] `themes.ts`: `default` theme = exact current hardcoded values (SKY_HORIZON `0xb9d3e6`,
-      path `0xd6be94`, water `0x0e9ad8`/`0x4cc3f0`/`0xe0f2fe`, plank `0x8b5a2b`, …) + 8 element
-      palettes (hex values from §2 above).
-- [ ] Extract `maps/plain-01.ts` verbatim; `MAPS` stays exported (derived).
-- [ ] `worlds.ts`: 9 worlds, **all on plain-01 geometry** → every theme testable immediately.
-- [ ] `store.ts`/`hud.tsx`: world dropdown lists `WORLDS` (displayName + accent swatch).
-- **Accept:** typecheck + tests green; plain-01 renders pixel-identical; menu lists 9 worlds.
+- [x] Types: `ElementId`/`BiomeTheme` in `src/data/themes.ts`, `WorldDef`/`WORLDS` in `src/data/worlds.ts`
+      (`types.ts` untouched; `ElementAffix`/`BackdropMode` deferred to Phases 3/4).
+- [x] `themes.ts`: `default` theme = exact current hardcoded values (all fields optional, fallbacks are
+      the old constants: SKY_HORIZON `0xb9d3e6`, path `0xd6be94`, water `0x0e9ad8`/`0x4cc3f0`/`0xe0f2fe`,
+      plank `0x8b5a2b`, …) + 8 element palettes.
+- [ ] ~~Extract `maps/plain-01.ts` verbatim~~ — postponed; `MAPS` stays in `types.ts` and keeps working
+      (`buildContext` resolves world id → map id).
+- [x] `worlds.ts`: 9 worlds, **all on plain-01 geometry** → every theme testable immediately.
+- [x] `store.ts`/`hud.tsx`: world dropdown lists `WORLDS`; `selectWorld` validates against `WORLDS`.
+      Accent swatches postponed to Phase 5; names via i18n `maps.<id>` (8 keys pending — manual).
+- **Accept:** typecheck + tests green ✅; plain-01 pixel-identical ✅ by construction (default theme =
+      old fallbacks; visual confirmation pending); menu lists 9 worlds ✅ (labels fall back to ids until i18n).
 
 ### Phase 1b — Audio engine
-- [ ] `src/audio/audio.ts` and `src/data/sounds.ts` (see `Docs/Audio.md`).
-- [ ] Wire unlock, visibility and volume settings in `main.tsx`.
-- [ ] Default UI and game sounds, default music.
+- [x] `src/audio/audio.ts` and `src/data/sounds.ts` (commit `ed9d5ae`; see `Docs/Audio.md`).
+- [x] Wire unlock, visibility and volume settings in `main.tsx`.
+- [x] Default UI and game sounds, default music (`audio.setWorldAudio({ music: MUSIC_DEFAULT })`).
 - **Accept:** volume and mute work; no noise buildup at x3; missing files cause no errors.
+      Per-world music is Phase 4.
 
 ### Phase 2 — Theme-aware rendering (Fire first)
-- [ ] `game.ts`: apply bg/fog/lights from theme in **both** `start()` and `loadMap()` (fixes gap #9).
-- [ ] Thread theme through `buildScene` → `buildFloor`, `buildPathDecor`, `buildFence`, `buildSky`, `buildClouds`.
-- [ ] `river.ts`: liquid + bridge style from theme.
-- [ ] `terrain.ts`: height profile + ground detail from theme (default = unchanged output).
-- [ ] `mountains.ts`: peak palette from theme (`backdropMode: "mountains"` for all 9 for now).
-- [ ] Get Fire working end to end before tuning the other worlds.
-- **Accept:** Fire and default switch live; default identical to before; no stale lighting;
-      draw calls stay under <100/frame.
+- [x] `game.ts`: theme applied in **both** `start()` and `loadMap()` — lights rebuilt via
+      `makeLights(cx, cz, theme)`, background/fog via `applyAtmosphere(theme)` (fixes gap #9, incl.
+      stale lighting on world switch).
+- [x] Thread theme through `buildScene(map, theme)` → floor (`DIRT`/`WET`/grass palette), path color,
+      fence tint, sky/clouds (`setTerrainTheme`), flora tint (`floraTint` on instanced meshes).
+- [x] `river.ts`: liquid deep/shallow/foam + emissive/glow/flow from theme; bridge tint from theme.
+- [x] `terrain.ts`: sky + ground palette from theme; `groundDetail` hides grass tufts/flowers.
+      Height profile (`hillScale`/`ridgeSharpness`) **not** implemented — postponed (field not in theme yet).
+- [x] `mountains.ts`: peak palette from theme `rock` color (`setMountainTheme`); all 9 use the existing
+      mountain ring (`backdropMode` field comes with Phase 4).
+- [x] Fire palette defined and wired end to end (lava river, charred flora, dark sky); visual confirmation pending.
+- **Accept:** Fire and default switch live ✅ (wired; visual test pending); default identical to before ✅;
+      no stale lighting ✅; draw calls not measured yet (<100/frame guardrail).
 
 ### Phase 3 — Elemental monsters (Fire first)
 - [ ] `elements.ts`: affixes and spawn share (§3).

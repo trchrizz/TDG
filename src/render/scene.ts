@@ -9,7 +9,9 @@ import {
   makeOakTree,
   makePineTree,
   makeRock,
+  setMountainTheme,
 } from "./mountains.ts";
+import type { BiomeTheme } from "../data/themes.ts";
 import { buildRiverAndBridges } from "./river.ts";
 import { createPathTelegraph } from "./pathTelegraph.ts";
 import { createVortex, VORTEX_BEACON, VORTEX_SPAWN } from "./vortex.ts";
@@ -19,7 +21,7 @@ import { buildRuins, ruinSites } from "./ruins.ts";
 import { Ambient, SwayInstances } from "./ambient.ts";
 import type { FxLike } from "./ambient.ts";
 import type { RiverBuildResult } from "./river.ts";
-import { buildBackdrop, buildGroundDetail, fbm, grassColorAt, SUN_OFFSET } from "./terrain.ts";
+import { buildBackdrop, buildGroundDetail, fbm, grassColorAt, setTerrainTheme, SUN_OFFSET } from "./terrain.ts";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { CaveGate } from "./cave.ts";
 
@@ -212,11 +214,12 @@ function buildPathDecor(map: MapDef, bridgeTiles: Set<number>, riverCells: Set<n
 
 // Wooden fence along the east and south edges (mountains close the other two),
 // with gaps wherever a road or the river leaves the board.
-function buildFence(map: MapDef, river: RiverBuildResult): THREE.Mesh | null {
+function buildFence(map: MapDef, river: RiverBuildResult, tint?: number): THREE.Mesh | null {
   const w = map.width, h = map.height;
   const parts: THREE.BufferGeometry[] = [];
-  const woodA = new THREE.Color(0x7a5636);
-  const woodB = new THREE.Color(0x6a4a2e);
+  const woodA = new THREE.Color(tint ?? 0x7a5636);
+  const woodB = new THREE.Color(tint ?? 0x6a4a2e);
+  if (tint !== undefined) woodB.multiplyScalar(0.82);
   const posts = new Set<string>();
   const rand = (() => {
     let s = 91;
@@ -585,18 +588,30 @@ function buildSouthMysticPathAndShrine(
 
 export function buildScene(
   map: MapDef,
-  _groundColor = new THREE.Color(0x4b7d47), // kept for API compatibility; the meadow palette lives in terrain.ts
-  pathColor = new THREE.Color(0xd6be94)
+  theme: BiomeTheme = { id: "default" }
 ): Scene {
+  // Palettes first: every builder below reads them.
+  setTerrainTheme(theme);
+  setMountainTheme(theme);
+  DIRT.setHex(theme.dirt ?? 0x9a8458);
+  WET.setHex(theme.grass?.[0] ?? 0x3f6a3b);
+  const pathColor = new THREE.Color(theme.path ?? 0xd6be94);
+  const floraTint = theme.floraTint ?? 0xffffff;
+  const tintInstances = (o: THREE.Object3D) =>
+    o.traverse((c) => {
+      const m = c as THREE.InstancedMesh;
+      if (m.isInstancedMesh) (m.material as THREE.MeshStandardMaterial).color?.setHex(floraTint);
+    });
   const root = new THREE.Group();
   const w = map.width;
   const h = map.height;
 
   // 1. River first: it marks water tiles as obstacles before anything is scattered.
-  const river = buildRiverAndBridges(map);
+  const river = buildRiverAndBridges(map, theme);
 
   // 2. The world around the board: terrain, peaks, forest, sky, clouds.
   const backdrop = buildBackdrop(map, river);
+  if (theme.floraTint !== undefined) tintInstances(backdrop.group);
   root.add(backdrop.group);
 
   // 3. Board floor + soft grid
@@ -706,7 +721,8 @@ export function buildScene(
       return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
     })();
     const mk = (parts: THREE.BufferGeometry[]) => mergeGeometries(parts, false)!;
-    const floraMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+    // Color only: positions and density come from the sim (scatter blocks tiles).
+    const floraMat = new THREE.MeshStandardMaterial({ color: floraTint, vertexColors: true, roughness: 0.85 });
     // Capacity scales with the scatter so big boards never overflow the pools.
     const cap = Math.max(24, scatter.length + 1);
     const pineI = new SwayInstances(mk(makePineTree(1, rand)), floraMat, cap, 0.03, 1);
@@ -763,9 +779,11 @@ export function buildScene(
   const shrineCrystalBaseY = mysticShrine.crystal.position.y;
 
   // 8. Fence along the open edges, then grass + flowers (after tiles are final)
-  const fence = buildFence(map, river);
+  const fence = buildFence(map, river, theme.fence);
   if (fence) root.add(fence);
   const detail = buildGroundDetail(map, backdrop.heightAt, river);
+  detail.group.visible = theme.groundDetail ?? true;
+  if (theme.floraTint !== undefined) tintInstances(detail.group);
   root.add(detail.group);
 
   // 9. Ambient life: wind, birds flying through, smoke + embers
@@ -874,11 +892,11 @@ export function buildScene(
 
 // Key + fill lighting. Re-exported so game.ts can add the directional key
 // light (with shadow mapping) to the scene graph.
-export function makeLights(centerX = 8, centerZ = 6): THREE.Group {
+export function makeLights(centerX = 8, centerZ = 6, theme?: BiomeTheme): THREE.Group {
   const lights = new THREE.Group();
-  lights.add(new THREE.HemisphereLight(0xcfe6ff, 0x5d7a4a, 0.85));
+  lights.add(new THREE.HemisphereLight(...(theme?.hemi ?? [0xcfe6ff, 0x5d7a4a, 0.85])));
 
-  const dir = new THREE.DirectionalLight(0xfff1d6, 1.8);
+  const dir = new THREE.DirectionalLight(...(theme?.sun ?? [0xfff1d6, 1.8]));
   dir.position.set(centerX + SUN_OFFSET.x, SUN_OFFSET.y, centerZ + SUN_OFFSET.z);
   dir.target.position.set(centerX, 0, centerZ);
   dir.castShadow = true;
