@@ -132,6 +132,7 @@ export default {
     seedCopied: "Seed copied to clipboard.",
     saveCodeCopied: "Save code copied to clipboard.",
     saveCodeImported: "Save code imported.",
+    saveCodeImportedRun: "Save code imported — run ready. Tap Continue to resume.",
     saveCodeInvalid: "Invalid save code.",
     saveDiscardedOldVersion: "Previous saved run was discarded (outdated version).",
     saveCorruptBackup: "Corrupt save detected and backed up.",

@@ -1359,6 +1359,58 @@
         color: var(--text-secondary);
       }
 
+      /* Compact buttons for the save section (src/ui/hud.tsx: "Copy code",
+         "Import" and "Continue"). This class was referenced by the save-code
+         row but never styled — buttons fell back to browser defaults. */
+      .menu-mini-btn {
+        min-height: 40px;
+        padding: 0 14px;
+        border-radius: 10px;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        background: rgba(51, 65, 85, 0.72);
+        color: var(--text-primary);
+        font-family: var(--ui-font);
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+      }
+
+      .menu-mini-btn:hover,
+      .menu-mini-btn:focus-visible {
+        border-color: var(--accent-sky);
+        background: rgba(71, 85, 105, 0.85);
+      }
+
+      .menu-mini-btn:active {
+        transform: scale(0.97);
+      }
+
+      .menu-mini-btn:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+
+      .menu-mini-btn.copied {
+        border-color: rgba(74, 222, 128, 0.7);
+        background: rgba(22, 163, 74, 0.25);
+        color: #bbf7d0;
+      }
+
+      /* "Continue" is the primary action inside the saved-run box — give it
+         the accent tint so it stands out from the transfer-code buttons. */
+      .menu-save-box .menu-mini-btn {
+        border-color: rgba(56, 189, 248, 0.5);
+        background: rgba(14, 116, 144, 0.72);
+        color: #e0f2fe;
+      }
+
+      .menu-save-box .menu-mini-btn:hover,
+      .menu-save-box .menu-mini-btn:focus-visible {
+        border-color: var(--accent-sky);
+        background: rgba(14, 116, 144, 0.9);
+      }
+
       #menu-start {
         width: 100%;
         min-height: 48px;

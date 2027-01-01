@@ -184,11 +184,35 @@ async function init() {
     });
   }
 
-  function clearActiveRunSave() {
-    pendingSavedRun = null;
-    useUI.getState().setSavedRun(null);
-    void saveManager.clearRun().catch(() => {});
-  }
+function clearActiveRunSave() {
+  pendingSavedRun = null;
+  useUI.getState().setSavedRun(null);
+  void saveManager.clearRun(activeWorldId).catch(() => {
+    // Save errors must never break gameplay.
+  });
+}
+
+/** Loads a world's saved run and refreshes the menu's Saved Run display. */
+function reloadSavedRunForWorld(worldId: string) {
+  void saveManager
+    .loadRunResult(worldId)
+    .then((res) => {
+      if (res.status === "ok" && res.run) {
+        pendingSavedRun = res.run;
+        useUI.getState().setSavedRun({
+          mapId: res.run.worldId,
+          seed: res.run.mapSeed,
+          waveIndex: res.run.wave,
+          gold: res.run.gold,
+          lives: res.run.lives,
+        });
+      } else {
+        pendingSavedRun = null;
+        useUI.getState().setSavedRun(null);
+      }
+    })
+    .catch(() => {});
+}
 
   // (Re)build the run for the given world + seed and (re)start the loop.
   // Used by the main menu (world switch / Start Game) and by restart().
@@ -303,10 +327,11 @@ async function init() {
     onControls: (inverted) => {
       game.camera.setControls(inverted);
     },
-    onSelectWorld: (worldId) => {
-      pausedByMenu = false;
-      startRunWithWorld(worldId);
-    },
+      onSelectWorld: (worldId: string) => {
+        pausedByMenu = false;
+        startRunWithWorld(worldId);
+        reloadSavedRunForWorld(worldId);
+      },
     onApplySeed: (rawSeed) => {
       // Refinement 1: loading a seed mid-run would wipe the live run — the
       // Load button is disabled while paused; this guard covers Enter-submit.
@@ -394,12 +419,37 @@ async function init() {
       startSim(sim, ctx, () => game.renderFrame());
       applySpeed(useUI.getState().speed);
     },
-    onExportSaveCode: () => saveManager.exportMetaCode(),
+    onExportSaveCode: () => {
+      // Embed the active run when safe to snapshot (between waves, not
+      // victory/defeat); otherwise fall back to the last stored checkpoint;
+      // otherwise meta-only. seed + rngState ride along inside RunSnapshot.
+      let run: RunSnapshot | null = null;
+      if (ctx && ctx.betweenWaves && !ctx.victory && ctx.lives > 0) {
+        run = captureRunSnapshot(sim, ctx, runSeed.value, BALANCE_VERSION);
+      } else if (pendingSavedRun) {
+        run = pendingSavedRun;
+      }
+      return saveManager.exportMetaCode(undefined, run);
+    },
     onImportSaveCode: (code) => {
       void saveManager
         .importMetaCode(code)
-        .then(() => {
-          useUI.getState().setMessage({ key: "toasts.saveCodeImported" });
+        .then((res) => {
+        if (res.run) {
+          pendingSavedRun = res.run;
+          useUI.setState({ selectedWorldId: res.run.worldId });
+          useUI.getState().setSavedRun({
+              mapId: res.run.worldId,
+              seed: res.run.mapSeed,
+              waveIndex: res.run.wave,
+              gold: res.run.gold,
+              lives: res.run.lives,
+            });
+            saveManager.captureCheckpoint(res.run);
+          }
+          useUI.getState().setMessage({
+            key: res.run ? "toasts.saveCodeImportedRun" : "toasts.saveCodeImported",
+          });
         })
         .catch(() => {
           useUI.getState().setMessage({ key: "toasts.saveCodeInvalid" });
@@ -678,7 +728,8 @@ async function init() {
       useUI.getState().setMessage({ key: "toasts.saveFutureVersion" });
     }
 
-    const runRes = await saveManager.loadRunResult();
+    const bootWorldId = useUI.getState().selectedWorldId;
+    const runRes = await saveManager.loadRunResult(bootWorldId);
     if (runRes.status === "ok" && runRes.run) {
       pendingSavedRun = runRes.run;
       useUI.getState().setSavedRun({
@@ -689,10 +740,10 @@ async function init() {
         lives: runRes.run.lives,
       });
     } else if (runRes.status === "incompatible") {
-      await saveManager.clearRun().catch(() => {});
+      await saveManager.clearRun(bootWorldId).catch(() => {});
       useUI.getState().setMessage({ key: "toasts.saveDiscardedOldVersion" });
     } else if (runRes.status === "corrupt") {
-      await saveManager.clearRun().catch(() => {});
+      await saveManager.clearRun(bootWorldId).catch(() => {});
       useUI.getState().setMessage({ key: "toasts.saveCorruptBackup" });
     } else if (runRes.status === "future-version") {
       useUI.getState().setMessage({ key: "toasts.saveFutureVersion" });

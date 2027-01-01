@@ -11,11 +11,13 @@ import {
   CURRENT_VERSION,
   META_CORRUPT_BACKUP_KEY,
   META_KEY,
-  RUN_KEY,
+  runKey,
   SaveManager,
+  type RunSnapshot,
 } from "./saveManager.ts";
 import { createSim } from "../sim/sim.ts";
 import { buildContext } from "../sim/context.ts";
+import { createStats } from "../sim/stats.ts";
 import { placeTower, upgradeTower, cycleTargeting } from "../sim/build.ts";
 import { placeBuilding } from "../sim/buildings.ts";
 import { captureRunSnapshot, restoreRunFromSnapshot } from "../sim/saveState.ts";
@@ -195,16 +197,84 @@ test("SaveManager: TD1 transfer code round-trip with whitespace strip, checksum,
   });
 
   const imported = await smB.importMetaCode(messyCode);
-  assert.deepEqual(imported.levelStars, { "plain-01": 3, fire: 2 });
-  assert.deepEqual(imported.upgrades, { cannon: 2 });
+  // Meta-only export (no live run passed) → run is null
+  assert.equal(imported.run, null);
+  assert.deepEqual(imported.meta.levelStars, { "plain-01": 3, fire: 2 });
+  assert.deepEqual(imported.meta.upgrades, { cannon: 2 });
   // Local device settings preserved by default
-  assert.equal(imported.settings.highQuality, true);
-  assert.equal(imported.settings.language, "en");
-  assert.equal(imported.settings.sfxVolume, 0.9);
+  assert.equal(imported.meta.settings.highQuality, true);
+  assert.equal(imported.meta.settings.language, "en");
+  assert.equal(imported.meta.settings.sfxVolume, 0.9);
 
   // Tampered checksum rejected
   const tampered = `${code.slice(0, -1)}${code.endsWith("0") ? "1" : "0"}`;
   await assert.rejects(() => smB.importMetaCode(tampered), /checksum/i);
+});
+
+test("SaveManager: TD1 transfer code carries the active run (seed, rngState, towers, wave/gold/lives)", async () => {
+  const memA = createMemoryDriver();
+  const smA = new SaveManager(memA);
+  await smA.saveMeta({
+    unlockedTowers: ["cannon", "sniper", "frost"],
+    upgrades: { cannon: 2 },
+    levelStars: { fire: 2 },
+    settings: {
+      sfxVolume: 0.5,
+      sfxMuted: false,
+      musicVolume: 0.5,
+      musicMuted: false,
+      highQuality: true,
+      language: "en",
+    },
+  });
+
+  const run: RunSnapshot = {
+    worldId: "plain-01",
+    mapId: "plain-01",
+    mapSeed: 424242,
+    seedText: "424242",
+    balanceVersion: BALANCE_VERSION,
+    wave: 4,
+    gold: 500,
+    lives: 18,
+    rngState: 123456789,
+    towers: [
+      {
+        col: 3,
+        row: 4,
+        defId: "cannon",
+        tier: 2,
+        targeting: "first",
+        critBonusChance: 0.1,
+        critBonusBoost: 0.2,
+      },
+    ],
+    buildings: [],
+    critItems: { critChip: 2 },
+    stats: createStats(),
+    savedAt: Date.now(),
+  };
+
+  const code = smA.exportMetaCode(undefined, run);
+  assert.ok(code.startsWith("TD1:"));
+
+  const memB = createMemoryDriver();
+  const smB = new SaveManager(memB);
+  const imported = await smB.importMetaCode(code);
+
+  // Meta came through
+  assert.deepEqual(imported.meta.upgrades, { cannon: 2 });
+  // Run came through with seed + rng + towers intact
+  assert.ok(imported.run);
+  assert.equal(imported.run.mapSeed, 424242);
+  assert.equal(imported.run.seedText, "424242");
+  assert.equal(imported.run.rngState, 123456789);
+  assert.equal(imported.run.wave, 4);
+  assert.equal(imported.run.gold, 500);
+  assert.equal(imported.run.lives, 18);
+  assert.equal(imported.run.towers.length, 1);
+  assert.equal(imported.run.towers[0].defId, "cannon");
+  assert.equal(imported.run.towers[0].tier, 2);
 });
 
 test("SaveManager + saveState: run snapshot capture/restore preserves towers, buildings, gold, wave, and rngState", async () => {
@@ -259,7 +329,7 @@ test("SaveManager + saveState: run snapshot capture/restore preserves towers, bu
   const sm = new SaveManager(mem);
   await sm.saveRun(snap);
 
-  const loaded = await sm.loadRunResult();
+  const loaded = await sm.loadRunResult(snap.worldId);
   assert.equal(loaded.status, "ok");
   assert.ok(loaded.run);
 
@@ -296,19 +366,57 @@ test("SaveManager: clearRun clears checkpoint so flushCheckpoint cannot resurrec
   const snap = captureRunSnapshot(sim, ctx, "TDG", BALANCE_VERSION);
 
   sm.captureCheckpoint(snap);
-  await sm.clearRun();
+  await sm.clearRun(snap.worldId);
   await sm.flushCheckpoint();
-  assert.equal(await sm.loadRun(), null);
+  assert.equal(await sm.loadRun(snap.worldId), null);
 
   // Stale balanceVersion -> incompatible
   await mem.set(
-    RUN_KEY,
+    runKey(snap.worldId),
     JSON.stringify({
       version: CURRENT_VERSION,
       data: { ...snap, balanceVersion: BALANCE_VERSION + 99 },
     })
   );
-  const res = await sm.loadRunResult();
+  const res = await sm.loadRunResult(snap.worldId);
   assert.equal(res.status, "incompatible");
   assert.equal(res.run, null);
+});
+
+test("SaveManager: per-world run slots are independent", async () => {
+  const mem = createMemoryDriver();
+  const sm = new SaveManager(mem);
+  const snapFor = (worldId: string, wave: number): RunSnapshot => ({
+    worldId,
+    mapId: "plain-01",
+    mapSeed: 424242,
+    seedText: "424242",
+    balanceVersion: BALANCE_VERSION,
+    wave,
+    gold: 200,
+    lives: 20,
+    rngState: 1234,
+    towers: [],
+    buildings: [],
+    critItems: {},
+    stats: createStats(),
+    savedAt: 1700000000000,
+  });
+
+  await sm.saveRun(snapFor("plain-01", 3));
+  await sm.saveRun(snapFor("fire", 7));
+
+  const a = await sm.loadRun("plain-01");
+  const b = await sm.loadRun("fire");
+  assert.ok(a);
+  assert.ok(b);
+  assert.equal(a.wave, 3);
+  assert.equal(b.wave, 7);
+
+  // Clearing one world's slot must not touch the other.
+  await sm.clearRun("plain-01");
+  assert.equal(await sm.loadRun("plain-01"), null);
+  const b2 = await sm.loadRun("fire");
+  assert.ok(b2);
+  assert.equal(b2.wave, 7);
 });

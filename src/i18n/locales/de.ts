@@ -137,6 +137,7 @@ const de: DeepString<typeof en> = {
     seedCopied: "Seed in die Zwischenablage kopiert.",
     saveCodeCopied: "Speichercode in die Zwischenablage kopiert.",
     saveCodeImported: "Speichercode importiert.",
+    saveCodeImportedRun: "Speichercode importiert — Spielstand bereit. Tippe auf Fortsetzen.",
     saveCodeInvalid: "Ungültiger Speichercode.",
     saveDiscardedOldVersion: "Vorheriger Spielstand wurde verworfen (veraltete Version).",
     saveCorruptBackup: "Beschädigter Spielstand erkannt und gesichert.",

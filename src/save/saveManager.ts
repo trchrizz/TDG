@@ -28,6 +28,15 @@ export const CURRENT_VERSION = 1;
 export const BALANCE_VERSION = 1;
 
 const TRANSFER_PREFIX = "TD1:";
+
+/** Per-world run slot key: every world keeps its own saved run. */
+export function runKey(worldId: string): string {
+  return `${RUN_KEY}:${worldId}`;
+}
+
+function runCorruptKey(worldId: string): string {
+  return `${RUN_CORRUPT_BACKUP_KEY}:${worldId}`;
+}
 const MAX_TRANSFER_CODE_LENGTH = 65_536; // 64 KB
 
 export interface MetaSettings {
@@ -95,6 +104,18 @@ export interface LoadMetaResult {
 export type LoadRunStatus = "ok" | "empty" | "corrupt" | "future-version" | "incompatible";
 export interface LoadRunResult {
   status: LoadRunStatus;
+  run: RunSnapshot | null;
+}
+
+// Transfer-code payload: meta + optional active run. `run: null` = meta-only.
+export interface TransferPayload {
+  version: number;
+  data: { meta: MetaSave; run: RunSnapshot | null };
+}
+
+// Result of importMetaCode — the caller persists `run` device-locally.
+export interface ImportResult {
+  meta: MetaSave;
   run: RunSnapshot | null;
 }
 
@@ -413,8 +434,8 @@ export class SaveManager {
     await this.saveMeta(next);
   }
 
-  async loadRunResult(): Promise<LoadRunResult> {
-    const raw = await this.driver.get(RUN_KEY);
+  async loadRunResult(worldId: string): Promise<LoadRunResult> {
+    const raw = await this.driver.get(runKey(worldId));
     if (!raw) return { status: "empty", run: null };
     try {
       const parsed = JSON.parse(raw) as unknown;
@@ -425,7 +446,7 @@ export class SaveManager {
         parsed.version < 1 ||
         !isPlainObject(parsed.data)
       ) {
-        await this.backupCorrupt(RUN_CORRUPT_BACKUP_KEY, raw);
+        await this.backupCorrupt(runCorruptKey(worldId), raw);
         return { status: "corrupt", run: null };
       }
       if (parsed.version > CURRENT_VERSION) {
@@ -437,7 +458,7 @@ export class SaveManager {
         return { status: "incompatible", run: null };
       }
       if (!isValidRunSnapshotShape(parsed.data)) {
-        await this.backupCorrupt(RUN_CORRUPT_BACKUP_KEY, raw);
+        await this.backupCorrupt(runCorruptKey(worldId), raw);
         return { status: "corrupt", run: null };
       }
       if (parsed.data.balanceVersion !== BALANCE_VERSION) {
@@ -451,13 +472,13 @@ export class SaveManager {
       };
       return { status: "ok", run: clean };
     } catch {
-      await this.backupCorrupt(RUN_CORRUPT_BACKUP_KEY, raw);
+      await this.backupCorrupt(runCorruptKey(worldId), raw);
       return { status: "corrupt", run: null };
     }
   }
 
-  async loadRun(): Promise<RunSnapshot | null> {
-    return (await this.loadRunResult()).run;
+  async loadRun(worldId: string): Promise<RunSnapshot | null> {
+    return (await this.loadRunResult(worldId)).run;
   }
 
   /**
@@ -475,7 +496,7 @@ export class SaveManager {
     this.lastSafeCheckpoint = clean;
     if (this.runVersionBlocked) return;
     const payload: Envelope<RunSnapshot> = { version: CURRENT_VERSION, data: clean };
-    await this.driver.set(RUN_KEY, JSON.stringify(payload));
+    await this.driver.set(runKey(clean.worldId), JSON.stringify(payload));
     this.checkpointDirty = false;
   }
 
@@ -484,26 +505,34 @@ export class SaveManager {
     if (!this.checkpointDirty || !this.lastSafeCheckpoint || this.runVersionBlocked) return;
     const snap = this.lastSafeCheckpoint;
     const payload: Envelope<RunSnapshot> = { version: CURRENT_VERSION, data: snap };
-    await this.driver.set(RUN_KEY, JSON.stringify(payload));
+    await this.driver.set(runKey(snap.worldId), JSON.stringify(payload));
     if (this.lastSafeCheckpoint === snap) this.checkpointDirty = false;
   }
 
-  async clearRun(): Promise<void> {
+  async clearRun(worldId: string): Promise<void> {
     // Clear checkpoint + dirty flag first so a concurrent visibilitychange
-    // cannot resurrect a finished/abandoned run.
-    this.lastSafeCheckpoint = null;
-    this.checkpointDirty = false;
+    // cannot resurrect a finished/abandoned run. Only reset when the checkpoint
+    // belongs to the world being cleared.
+    if (this.lastSafeCheckpoint?.worldId === worldId) {
+      this.lastSafeCheckpoint = null;
+      this.checkpointDirty = false;
+    }
     this.runVersionBlocked = false;
-    await this.driver.remove(RUN_KEY);
+    await this.driver.remove(runKey(worldId));
   }
 
   /**
-   * Exports meta progress as a UTF-8-safe Base64URL transfer code:
-   * `TD1:<base64url>.<checksum>`. Pass `liveMeta` to include unsaved changes.
+   * Exports meta progress AND the current saved run as a UTF-8-safe
+   * Base64URL transfer code: `TD1:<base64url>.<checksum>`. Pass `liveMeta`
+   * to include unsaved meta changes; pass `liveRun` to embed the active run
+   * (mapSeed, seedText, rngState, towers, buildings, wave/gold/lives, stats)
+   * so it can be resumed on another device. `liveRun` may be null/omitted
+   * (meta-only export).
    */
-  exportMetaCode(liveMeta?: MetaSave): string {
+  exportMetaCode(liveMeta?: MetaSave, liveRun?: RunSnapshot | null): string {
     const meta = liveMeta ? cloneMeta(liveMeta) : cloneMeta(this.currentMeta);
-    const json = JSON.stringify({ version: CURRENT_VERSION, data: meta });
+    const run = liveRun ? cloneRunSnapshot(liveRun) : null;
+    const json = JSON.stringify({ version: CURRENT_VERSION, data: { meta, run } });
     const bytes = new TextEncoder().encode(json);
     const payload = bytesToBase64Url(bytes);
     const checksum = fnv1aHex(payload);
@@ -512,13 +541,16 @@ export class SaveManager {
 
   /**
    * Imports a `TD1:` transfer code. Validates length, checksum, version, and
-   * plain-object shape. By default preserves device-local settings (audio,
-   * graphics quality, language) so PC->mobile transfers don't clobber them.
+   * the `{ meta, run }` payload shape. By default preserves device-local
+   * settings (audio, graphics quality, language) so PC->mobile transfers
+   * don't clobber them. Returns `{ meta, run }`; the caller is responsible
+   * for persisting `run` device-locally (saveRun/captureCheckpoint) so it can
+   * be resumed via Continue. `run` is null for meta-only codes.
    */
   async importMetaCode(
     code: string,
     opts: { preserveLocalSettings?: boolean } = {}
-  ): Promise<MetaSave> {
+  ): Promise<ImportResult> {
     const preserveLocal = opts.preserveLocalSettings ?? true;
     const compact = code.replace(/\s+/g, "");
     if (!compact || compact.length > MAX_TRANSFER_CODE_LENGTH) {
@@ -551,7 +583,22 @@ export class SaveManager {
     if (decoded.version > CURRENT_VERSION) {
       throw new Error("Save code is from a newer version");
     }
-    const migrated = migrateMeta(decoded as unknown as Envelope<unknown>);
+    const data = decoded.data as Record<string, unknown>;
+    const metaRaw = data.meta;
+    if (!isPlainObject(metaRaw)) {
+      throw new Error("Invalid save code meta payload");
+    }
+    // run is optional: null/absent = meta-only code; otherwise it must be a
+    // valid RunSnapshot (mapSeed, seedText, rngState, towers, buildings, ...).
+    let run: RunSnapshot | null = null;
+    const runRaw = data.run;
+    if (runRaw !== null && runRaw !== undefined) {
+      if (!isValidRunSnapshotShape(runRaw)) {
+        throw new Error("Invalid save code run payload");
+      }
+      run = cloneRunSnapshot(runRaw);
+    }
+    const migrated = migrateMeta({ version: decoded.version, data: metaRaw });
     const merged: MetaSave = preserveLocal
       ? {
           ...migrated,
@@ -560,7 +607,7 @@ export class SaveManager {
       : migrated;
     this.metaVersionBlocked = false;
     await this.saveMeta(merged);
-    return cloneMeta(merged);
+    return { meta: cloneMeta(merged), run };
   }
 
   private async backupCorrupt(backupKey: string, raw: string): Promise<void> {

@@ -904,7 +904,7 @@ export function HUD() {
                       : t("menu.noSavedGame")}
                   </span>
                   {menu.savedRun && (
-                    <button type="button" onClick={() => continueSavedRun()}>
+                    <button type="button" className="menu-mini-btn" onClick={() => continueSavedRun()}>
                       {t("menu.continue")}
                     </button>
                   )}

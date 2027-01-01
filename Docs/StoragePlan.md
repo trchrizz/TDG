@@ -393,3 +393,167 @@ const openDb = () => {
 - `src/main.tsx`, `src/ui/store.ts`, `src/ui/hud.tsx`, `src/i18n/locales/{en,de}.ts`: Wired boot load (`meta_v1` + `active_run_v1`), `D1` settings/language sync, `D3` single `visibilitychange` + Capacitor `appStateChange` checkpoint flush, `D4` wave-boundary & prep-phase saves, `Continue` button + `TD1:` copy/import UI.
 - `capacitor.config.ts`: Pinned `server.androidScheme: 'https'`.
 - `src/save/save.test.ts`: Added 9 unit tests; `npm run typecheck`, `npm test` (87/87), and `npm run build` all pass.
+
+---
+
+## Transfer Code Extension — Run-in-Code (TD1, no backward compat)
+
+### Goal
+Extend the `TD1:` transfer code so it carries the **active run** alongside meta
+progress, enabling cross-device resume (PC browser → mobile browser → APK).
+Keep the `TD1:` prefix and `CURRENT_VERSION = 1`; old meta-only codes are
+**not** backward-compatible (they are rejected as invalid — intentional).
+
+### What the code now carries
+Payload shape changes from `{ version, data: meta }` to:
+```json
+{ "version": 1, "data": { "meta": MetaSave, "run": RunSnapshot | null } }
+```
+`RunSnapshot` already holds the full deterministic resume state, so **seed and
+RNG are included**:
+- `mapSeed` (numeric seed) + `seedText` (shareable seed string)
+- `rngState` (mulberry32 uint32 — deterministic wave resume)
+- `worldId`, `mapId`, `balanceVersion`
+- `wave`, `gold`, `lives`
+- `towers[]` (insertion order, tier, targeting, crit bonuses)
+- `buildings[]` (tier, totalInvested)
+- `critItems`, `stats` (damage by dot/element, crit chance/boost, …)
+- `savedAt`
+
+### Design decisions
+1. **Prefix stays `TD1:`** — no `TD2:`. The payload shape change is internal;
+   the prefix/checksum scheme is unchanged.
+2. **No backward compat** — meta-only v1 codes (`data` = meta directly) fail the
+   new `data.meta` shape check and throw `"Invalid save code meta payload"`.
+3. **`run` is nullable** — exporting with no safe run yields `run: null`
+   (meta-only export still works). Import treats `null`/absent run as meta-only.
+4. **Version stays 1** — `CURRENT_VERSION` is not bumped, so device-local
+   `meta_v1` / `active_run_v1` saves are unaffected (no migration churn).
+5. **Settings preserved on import** — `preserveLocalSettings` defaults `true`,
+   so imported meta keeps the *device's* audio/graphics/language settings.
+
+### Implementation
+
+#### `src/save/saveManager.ts`
+- New types:
+  ```ts
+  export interface TransferPayload {
+    version: number;
+    data: { meta: MetaSave; run: RunSnapshot | null };
+  }
+  export interface ImportResult {
+    meta: MetaSave;
+    run: RunSnapshot | null;
+  }
+  ```
+- `exportMetaCode(liveMeta?: MetaSave, liveRun?: RunSnapshot | null): string`
+  — serializes `{ version, data: { meta, run } }`; clones the run via the
+  existing `cloneRunSnapshot`. `liveRun` optional (null → meta-only).
+- `importMetaCode(code, opts)` → returns `ImportResult` (was `Promise<MetaSave>`):
+  - validates the `{ meta, run }` shape: `data.meta` must be a plain object
+    (→ `migrateMeta`); `data.run` must be `null`/absent or pass
+    `isValidRunSnapshotShape` (→ `cloneRunSnapshot`).
+  - still saves meta (`saveMeta`), still preserves local settings by default.
+  - returns `{ meta, run }`; the **caller** persists `run` device-locally.
+
+#### `src/main.tsx`
+- `onExportSaveCode`: build the run to embed —
+  - if mid-run and safe (`ctx.betweenWaves && !ctx.victory && ctx.lives > 0`):
+    `captureRunSnapshot(sim, ctx, runSeed.value, BALANCE_VERSION)` (fresh);
+  - else fall back to `pendingSavedRun` (last safe checkpoint);
+  - else `null`.
+  Pass to `saveManager.exportMetaCode(undefined, run)`.
+- `onImportSaveCode`: on success with `res.run`:
+  - `pendingSavedRun = res.run`;
+  - `useUI.getState().setSavedRun({ mapId, seed, waveIndex, gold, lives })`
+    so the main-menu "Saved Run" row + **Continue** button appear;
+  - `saveManager.captureCheckpoint(res.run)` so a later background flush
+    re-saves it;
+  - toast `toasts.saveCodeImportedRun` (or `saveCodeImported` when meta-only).
+
+#### `src/i18n/locales/{en,de}.ts`
+- Add `toasts.saveCodeImportedRun`:
+  - en: "Save code imported — run ready. Tap Continue to resume."
+  - de: "Speichercode importiert — Spielstand bereit. Tippe auf Fortsetzen."
+
+### UX after import
+1. User copies code on device A (mid-run) → `TD1:…` includes meta + run.
+2. User pastes + imports on device B → meta applied (unlocks/upgrades/stars),
+   run stored device-locally, **"Saved Run: Wave X · Yg · Map" + Continue**
+   appears in the main menu.
+3. User taps **Continue** → `onContinueSavedRun` rebuilds `ctx` with
+   `buildContext(worldId, { gold, lives, seed: mapSeed, rngState })` +
+   `restoreRunFromSnapshot` → all towers, buildings, wave, gold, and RNG state
+   are restored exactly.
+
+### Tests (`src/save/save.test.ts`)
+- Round-trip test updated for the `ImportResult` shape (`imported.meta.*`), and
+  asserts `imported.run === null` for a meta-only export.
+- New test: export with a `RunSnapshot` → import preserves `mapSeed`, `seedText`,
+  `rngState`, `wave`, `gold`, `lives`, and `towers[]` (defId/tier).
+- Checksum / prefix / length guards unchanged.
+
+### Checklist
+- [x] `npm run typecheck`
+- [x] `npm test` (88/88)
+- [x] `npm run build`
+- [ ] Rebuild `dist/` + `npx cap sync android` for the APK (run after build).
+---
+
+## Per-World Save Slots (run saved independently per world)
+
+### Goal
+Previously a single `td_active_run` slot held the one active run, so switching
+worlds clobbered the run of the world you left. Each world now keeps its own
+saved run; switching worlds no longer overwrites another world's progress.
+
+### Key scheme (`src/save/saveManager.ts`)
+- `runKey(worldId) = ${RUN_KEY}:${worldId}` (exported so tests can build keys).
+- Corrupt backup is per-world too: `runCorruptKey(worldId) = ${RUN_CORRUPT_BACKUP_KEY}:${worldId}`.
+- `RUN_KEY` / `RUN_CORRUPT_BACKUP_KEY` constants unchanged (now only used as
+  prefixes inside the helpers).
+
+### SaveManager API
+- `loadRunResult(worldId)` / `loadRun(worldId)` — read `runKey(worldId)`.
+- `clearRun(worldId)` — remove `runKey(worldId)`; resets `lastSafeCheckpoint` /
+  `checkpointDirty` **only** when `lastSafeCheckpoint?.worldId === worldId`
+  (so clearing one world never drops another world's checkpoint).
+- `saveRun(snap)` / `flushCheckpoint()` — signatures unchanged; the storage key
+  is derived from the snapshot's `worldId` (`runKey(snap.worldId)` /
+  `runKey(lastSafeCheckpoint.worldId)`).
+- `captureCheckpoint(snap)` unchanged.
+
+### `src/main.tsx`
+- `clearActiveRunSave()` → `saveManager.clearRun(activeWorldId)`.
+- Boot: `loadRunResult(bootWorldId)` where `bootWorldId = selectedWorldId`
+  (default `"plain-01"`); incompatible/corrupt branches `clearRun(bootWorldId)`.
+- New `reloadSavedRunForWorld(worldId)`: loads that world's run and refreshes
+  `pendingSavedRun` + `setSavedRun` (the menu "Saved Run" row / Continue).
+- `onSelectWorld(worldId)`: after `startRunWithWorld(worldId)` it calls
+  `reloadSavedRunForWorld(worldId)` so the Saved Run row reflects the newly
+  selected world.
+- `onImportSaveCode`: on success with a run, also
+  `useUI.setState({ selectedWorldId: res.run.worldId })` so the menu matches the
+  imported run's world (Continue then resumes that world).
+
+### Boot / world-switch behaviour
+- Boot loads the run of the currently selected world (`plain-01` by default);
+  there is **no** persisted "last world", so a run saved in another world is
+  reached by switching to that world in the menu (its Saved Run row + Continue
+  then appear). Deliberate: avoids a boot world vs. initial-`ctx` mismatch.
+- Mid-run (paused) world change does not restart or reload (`store.selectWorld`
+  only fires `onSelectWorld` when `!canResume`) — unchanged.
+
+### Tests (`src/save/save.test.ts`)
+- Existing run tests updated to pass `snap.worldId` to
+  `loadRunResult` / `loadRun` / `clearRun`, and the stale-balanceVersion seed now
+  writes to `runKey(snap.worldId)`.
+- New test: "per-world run slots are independent" — save runs for `plain-01` and
+  `fire`, verify each loads its own wave, and clearing one slot leaves the other
+  untouched.
+
+### Checklist
+- [x] `npm run typecheck`
+- [x] `npm test` (89/89)
+- [x] `npm run build`
+- [ ] Rebuild `dist/` + `npx cap sync android` for the APK (run after build).
