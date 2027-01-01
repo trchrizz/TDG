@@ -334,9 +334,10 @@ Corrections the plan follows:
 
 ## 6. Phased Implementation
 
-> **Status (working tree, uncommitted):** Phase 0 (tests/typecheck), Phase 1, Phase 1b and Phase 2
-> are implemented. `npm run typecheck` clean, `npm test` 74/74 green.
-> **Visual check still pending:** run the game, check default first, then switch through all 9 worlds.
+> **Status (working tree, uncommitted):** Phases 0–3 implemented (Phase 3 delivered by the external
+> agent, snapshot/sync wiring completed here). `npm run typecheck` clean, `npm test` 78/78 green.
+> **Visual check still pending:** run the game, check default first, then switch through all 9 worlds;
+> fire world from wave 3 (elemental variants + gem marker readable).
 >
 > **Deviations from §4 (types):**
 > - `ElementId`/`BiomeTheme` live in `src/data/themes.ts`, `WorldDef`/`WORLDS`/`themeFor()` in
@@ -360,7 +361,7 @@ Corrections the plan follows:
 >
 > **Open items left over from Phases 1–2:**
 > - i18n: `maps.*` keys for all 8 worlds added to en + de ✅ (dropdown shows localized names).
-> - Delete leftover `src/render/themes.ts` — unused duplicate of `src/data/themes.ts`.
+> - Leftover `src/render/themes.ts` (unused duplicate of `src/data/themes.ts`) — deleted ✅.
 > - Decide whether the uncommitted `pathTelegraph.ts` route-chevron coloring (not part of this plan)
 >   stays; it is unrelated to the world themes.
 > - Fire monster matrix: **decided** — clean cycle matrix implemented in `ELEMENT_MATRIX`
@@ -408,20 +409,37 @@ Corrections the plan follows:
       no stale lighting ✅; draw calls not measured yet (<100/frame guardrail).
 
 ### Phase 3 — Elemental monsters (Fire first)
-- [ ] `elements.ts`: affixes and spawn share (§3).
-- [ ] Pass the world's element into the sim context.
-- [ ] Mix variants into wave spawns; apply HP, speed and `damageTaken`.
-- [ ] Tint and marker in `enemies.ts`/`batches.ts`.
-- [ ] Headless tests: share per wave, same seed = same result, default world has no variants,
-      resistances apply.
+- [x] `elements.ts`: affixes and spawn share (§3) — `src/data/elements.ts`: `ELEMENT_AFFIXES` (values per
+      §3 table), `variantShare(w)`, `rollAffix` via FNV-1a `hash(seed|worldId|wave|spawnIndex)` so the run
+      RNG stream stays untouched.
+- [x] Pass the world's element into the sim context — `GameContext.worldId`/`element` (from
+      `WORLDS[mapId].themeId`); `buildContext` accepts a world id.
+- [x] Mix variants into wave spawns; apply HP, speed and `damageTaken` — `waveSpawner.ts` rolls per stable
+      spawn index; bosses and defs with their own element never convert. Matchups flow through the existing
+      `Enemy.element` → `ELEMENT_MATRIX` path (no new damage code, per §3 "no per-affix damageTaken").
+- [x] Tint and marker in `enemies.ts`/`batches.ts` — `EnemyFleet`: one shared instanced gem mesh above each
+      variant + affix tint multiplied over the status tint; `entitySync` forwards `SnapshotEnemy.element`
+      (`types.ts` field, `snapshot.ts` build, 10th `upsert` arg). `batches.ts` untouched — the marker lives
+      in `enemies.ts`.
+- [x] Headless tests: share per wave, same seed = same result, default world has no variants
+      (`src/sim/elements.test.ts`, 3 tests); resistances apply end-to-end (fire world wave 3, seed 12:
+      7/17 spawns convert; water 1.3× / fire 0.7× through the real spawn path + snapshot forwarding,
+      in `sim.test.ts`).
 - **Accept:** Fire spawns readable variants; default run is identical to the Phase 0 baseline.
+      — wiring + headless ✅; in-game visual check pending (fire world from wave 3).
 
 ### Phase 4 — Remaining worlds, prop kits & backdrops
 - [ ] Tune the other 7 themes and affixes.
 - [ ] `PROP_FACTORIES` per `propKit` (recolors first: snowPine/charred/crystal/gold-leaf/deadWillow).
 - [ ] `scatterFlora(map, seed, floraDescriptor)`: theme-aware kinds/densities.
 - [ ] `backdropMode: "ocean"` (water) and `"sky-islands"` (wind) variants.
-- [ ] `theme.audio` per world; `loadMap()` triggers `setWorldAudio()`.
+- [x] `setWorldAudio()` wiring: `BiomeTheme.audio?` field (`{ music, ambience? }`);
+      `startRunWithWorld()` in `main.tsx` applies `themeFor(worldId).audio ?? { music: MUSIC_DEFAULT }`
+      on **every** world switch (menu select, Start Game, restart, seed apply) and at boot;
+      `AudioEngine.switchMusic()` skips an unchanged URL, so two worlds sharing a track
+      (different ambience) keep the music running instead of restarting it.
+- [ ] `theme.audio` per world: music/ambience files under `public/audio/` + theme entries
+      (worlds without audio keep the default track until then).
 - [ ] Element layer on the death sound of elemental monsters.
 - [ ] Ambient particles: ash (fire), snow (ice), embers, sparks (lightning), motes (light), void (dark).
 - **Accept:** all 9 worlds switchable and playable; water = archipelago look, wind = floating

@@ -40,6 +40,10 @@ export class AudioEngine {
   private ctx: AudioContext | null = null;
   private sfxGain: GainNode | null = null;
   private music: HTMLAudioElement | null = null;
+  /** URL of the currently assigned music track. switchMusic() no-ops on the
+   *  same URL: two worlds may share a track while their ambience differs —
+   *  restarting the music on every such switch would be wrong. */
+  private musicUrl: string | null = null;
   private ambience: AudioBufferSourceNode | null = null;
 
   private urls = new Map<string, string>();
@@ -200,7 +204,10 @@ export class AudioEngine {
   /** Fade out, swap the track, fade in. Reuses one element (mobile autoplay rules). */
   private switchMusic(url: string) {
     const el = this.music;
-    if (!el) return;
+    // Already playing this exact track — skip the fade cycle entirely (same
+    // music + different ambience across worlds must not restart the track).
+    if (!el || url === this.musicUrl) return;
+    this.musicUrl = url;
     clearInterval(this.fadeTimer);
     let next: string | null = url;
     let level = el.src ? 1 : 0;

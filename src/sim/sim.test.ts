@@ -13,7 +13,7 @@ import { buildingStats, npcStats, effectiveCrit, towerStats } from "./world.ts";
 import { applyStackedDot, applyFrostbiteMeter, applyHit } from "./systems/attack.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import { createStats, recordDamage } from "./stats.ts";
-import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, SOFT_STATUS_RULES, NPC_DEFS, DOT_RULES, elementMultiplier, type RouteName, type DotKind } from "../data/types.ts";
+import { ENEMY_DEFS, CAMPFIRE_LAYOUT, FROST_RULES, SOFT_STATUS_RULES, NPC_DEFS, DOT_RULES, elementMultiplier, type Element, type RouteName, type DotKind } from "../data/types.ts";
 import { enemyWaveDefense } from "../data/scaling.ts";
 
 const DT = 1 / 60;
@@ -689,6 +689,63 @@ test("element matchup: ELEMENT_MATRIX damage + hitEffectiveness snapshot forward
     Math.abs((death?.damage ?? 0) - 139995) < EPS,
     "death damage is the post-multiplier, post-armor value (140000 − 5)"
   );
+});
+
+test("elemental variants (ElementWorlds §3): fire-world wave-3 spawn share end-to-end; matchup + snapshot forwarding; default world stays physical", () => {
+  const sim = createSim();
+  const ctx = buildContext("fire", { gold: 500, lives: 20, seed: TEST_SEED });
+  const { Enemy, Health } = sim.comps;
+  const EPS = 1e-6;
+
+  // Negative wiring case: the default world never converts.
+  assert.equal(buildContext("plain-01", { seed: TEST_SEED }).element, "default");
+
+  // Wave 3 is the first wave with variants (share 0.2); start from wave 2 so
+  // startWave() lands on wave 3.
+  ctx.waveIndex = 2;
+  startWave(ctx);
+
+  const spawned = new Map<number, Element>();
+  let fireTarget: any = null;
+  for (let frame = 0; frame < 600; frame++) {
+    sim.world.step(DT, ctx);
+    for (const e of sim.world.query(sim.comps.Enemy, sim.comps.Position)) {
+      if (spawned.has(e.id)) continue;
+      spawned.set(e.id, e.get(Enemy).element);
+      if (!fireTarget && e.get(Enemy).element === "fire") {
+        // First fire variant — hit it immediately while it is still on the path.
+        fireTarget = e;
+        const hp = e.get(Health);
+        hp.current = 100000;
+        hp.max = 100000;
+        applyHit(sim.comps, fireTarget, 100, "water", null, null, false, ctx);
+        applyHit(sim.comps, fireTarget, 100, "fire", null, null, false, ctx);
+        // Snapshot forwarding — the render layer reads e.element for tint + gem.
+        assert.equal(
+          buildSnapshot(sim, ctx).enemies.find((x) => x.id === fireTarget.id)?.element,
+          "fire"
+        );
+      }
+    }
+  }
+
+  // End-to-end share for seed 12: 7 of the 17 wave-3 spawns convert to fire.
+  const elements = [...spawned.values()];
+  assert.equal(elements.length, 17, "wave 3 spawns 17 enemies");
+  assert.equal(elements.filter((el) => el === "fire").length, 7, "7 fire variants (seed 12)");
+  assert.ok(fireTarget, "a fire variant spawned");
+
+  // Matchup on the converted enemy. Defense is wave-scaled by waveSpawner
+  // (grunt 5 → round(5 × 1.10) = 6 at wave 3) and subtracted AFTER the
+  // matrix. The matrix is directional (cycle water → fire → ice → …): water
+  // is strong vs fire (1.3×), fire resists fire (0.7×); ice vs fire is
+  // neutral. So: water → ceil(100 × 1.3 − 6) = 124, fire → ceil(100 × 0.7 − 6) = 64.
+  assert.equal(fireTarget.get(Enemy).defense, 6, "wave-3 grunt defense is wave-scaled (5 → 6)");
+  assert.ok(
+    Math.abs(fireTarget.get(Health).current - (100000 - 124 - 64)) < EPS,
+    "fire variant took 124 (water 1.3×) + 64 (fire 0.7×), each minus 6 defense"
+  );
+  assert.equal(fireTarget.get(Enemy).hitEffectiveness, -1, "last hit (fire vs fire) reads as resisted");
 });
 
 test("armor (defense): flat subtraction on every direct hit — DoT exempt, min 1, rounds up", () => {

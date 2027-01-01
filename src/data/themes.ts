@@ -22,6 +22,9 @@ export interface BiomeTheme {
   rock?: number;      // mountain color
   floraTint?: number; // multiplies tree, bush and tuft colors
   groundDetail?: boolean; // false hides grass tufts and flowers
+  // Per-world music + optional looping ambience (ElementWorlds §4; files under
+  // public/audio/music/ and public/audio/ambience/). Absent → default track.
+  audio?: { music: string; ambience?: string };
 }
 
 export const THEMES: Record<ElementId, BiomeTheme> = {

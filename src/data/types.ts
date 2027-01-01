@@ -1089,6 +1089,11 @@ export interface SnapshotEnemy {
   // Enemy.hitEffectiveness; the renderer consumes it in Step 7. Optional
   // per §3, same shape as SnapshotDeath.hitEffectiveness.
   hitEffectiveness?: -1 | 0 | 1;
+  // ElementWorlds §3: target side of ELEMENT_MATRIX for this enemy — set at
+  // spawn from the element affix (e.g. "fire" in the fire world) or from the
+  // EnemyDef. Optional like the rest of §3: fixtures may omit it, readers
+  // fall back to "physical" (same convention as Enemy.element).
+  element?: Element;
   // Retaliation-aggro (NPC combat): the NPC this enemy is bound to and
   // meleeing (null = walking free). meleeSeq increments on every landed
   // melee swing — the renderer diffs it per enemy to trigger the lunge +

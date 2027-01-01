@@ -10,6 +10,7 @@ import {
   enemyWaveStatusRes,
   enemyWaveDefense,
 } from "../../data/scaling.ts";
+import { rollAffix } from "../../data/elements.ts";
 
 export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
   const { Position, Velocity, Enemy, Health, Movable, Dead } = c;
@@ -18,16 +19,19 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
     (_entities, { dt, ctx }) => {
       if (ctx.waveActive) {
         let allSpawned = true;
+        // Stable spawn index (group offset + index in group), independent of timing.
+        let offset = 0;
         for (const group of ctx.waveGroups) {
           if (group.spawned < group.count) {
             group.timer += dt;
             while (group.timer >= group.spacing && group.spawned < group.count) {
               group.timer -= group.spacing;
-              spawnEnemy(ctx, group.defId, group.route);
+              spawnEnemy(ctx, group.defId, offset + group.spawned, group.route);
               group.spawned++;
             }
             if (group.spawned < group.count) allSpawned = false;
           }
+          offset += group.count;
         }
         if (allSpawned && enemiesRemaining() === 0) {
           endWave(ctx);
@@ -59,7 +63,7 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
     return "long";
   }
 
-  function spawnEnemy(ctx: GameContext, defId: string, route?: RouteName) {
+  function spawnEnemy(ctx: GameContext, defId: string, spawnIndex: number, route?: RouteName) {
     const def = ENEMY_DEFS[defId];
     if (!def) return;
     const w = Math.max(1, ctx.waveIndex);
@@ -67,8 +71,13 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
     // All ramps live in data/scaling.ts (single source of truth shared with
     // the DEV stats panel): gentle linear ramp early, super-linear pressure
     // only past wave 6 — before that players haven't built their upgraded core.
-    const hpMult = enemyWaveHpMult(w);
-    const speedMult = enemyWaveSpeedMult(w);
+    // Bosses and enemies with their own element are never converted.
+    const affix =
+      def.id === "boss" || (def.element ?? "physical") !== "physical"
+        ? undefined
+        : rollAffix(ctx.element, ctx.seed, ctx.worldId, w, spawnIndex);
+    const hpMult = enemyWaveHpMult(w) * (affix?.hpMul ?? 1);
+    const speedMult = enemyWaveSpeedMult(w) * (affix?.speedMul ?? 1);
     const reward = enemyWaveReward(def.reward, w);
 
     // Wave groups may pin a route; otherwise each enemy rolls its own
@@ -96,7 +105,7 @@ export function registerWaveSpawner(world: ECSWorld, c: SimComponents) {
       immuneChance: def.immuneChance,
       // Damage element (beforeScaling Step 3): target side of ELEMENT_MATRIX;
       // copied from the def, default "physical" (grunt/runner/tank/boss).
-      element: def.element ?? "physical",
+      element: affix?.element ?? def.element ?? "physical",
       // Hard per-status immunities (beforeScaling Step 3) — passthrough of
       // EnemyDef.statusImmunities; undefined for all current defs.
       statusImmunities: def.statusImmunities,

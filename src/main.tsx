@@ -14,6 +14,7 @@ import { recordGoldEarned } from "./sim/stats.ts";
 import { Game } from "./render/game.ts";
 import { AudioEngine } from "./audio/audio.ts";
 import { SOUNDS, SFX_LIMITS, MUSIC_DEFAULT } from "./data/sounds.ts";
+import { themeFor } from "./data/worlds.ts";
 import { TOWER_DEFS, BUILDING_DEFS, DOT_KINDS, type DotKind, type DotPayload } from "./data/types.ts";
 import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers, type LocalizedMessage, type DotStatRow } from "./ui/store.ts";
 import { initI18n, resolveInitialLanguage, defName } from "./i18n/index.ts";
@@ -70,7 +71,9 @@ async function init() {
   for (const [id, url] of Object.entries(SOUNDS)) {
     audio.register(id, url, SFX_LIMITS[id] ?? {});
   }
-  audio.setWorldAudio({ music: MUSIC_DEFAULT });
+  // Per-world music/ambience (ElementWorlds §4): the selected world's theme.audio,
+  // default track when a world has none. Re-applied on every world switch below.
+  audio.setWorldAudio(themeFor(useUI.getState().selectedWorldId).audio ?? { music: MUSIC_DEFAULT });
   // Capture phase: unlock before any HUD handler can swallow the gesture.
   window.addEventListener("pointerdown", () => audio.unlock(), { capture: true });
   window.addEventListener("keydown", () => audio.unlock(), { capture: true });
@@ -141,6 +144,11 @@ async function init() {
   function startRunWithWorld(worldId: string) {
     stopSim();
     activeWorldId = worldId;
+    // Per-world music/ambience (ElementWorlds §4): runs on EVERY world switch
+    // (menu select, Start Game, restart, seed apply). setWorldAudio() dedupes
+    // identical music+ambience, and AudioEngine.switchMusic() keeps a shared
+    // track running when only the ambience differs.
+    audio.setWorldAudio(themeFor(worldId).audio ?? { music: MUSIC_DEFAULT });
     sim.world.clear();
     ctx = buildContext(worldId, { gold: 200, lives: 20, seed: runSeed.seed });
     const key = `${worldId}:${runSeed.seed}`;

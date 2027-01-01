@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type { EnemyDef } from "../data/types.ts";
+import type { Element, EnemyDef } from "../data/types.ts";
+import { ELEMENT_AFFIXES, type VariantElement } from "../data/elements.ts";
 import { glowTexture } from "./vfx.ts";
 
 // ---------------------------------------------------------------------------
@@ -603,6 +604,15 @@ export class EnemyFleet {
   private batches = new Map<string, EnemyBatch>();
   private idToBatch = new Map<number, EnemyBatch>();
   private dt = 0;
+  // One shared draw call: a small gem above every elemental variant.
+  private marker = new THREE.InstancedMesh(
+    new THREE.OctahedronGeometry(0.09),
+    new THREE.MeshBasicMaterial(),
+    512
+  );
+  private markerMatrix = new THREE.Matrix4();
+  private markerColor = new THREE.Color();
+  private variantTint = new THREE.Color();
 
   constructor(defs: Record<string, EnemyDef>, capacityPerType = 1024) {
     for (const def of Object.values(defs)) {
@@ -612,11 +622,16 @@ export class EnemyFleet {
       this.meshes.push(b.mesh);
       if (b.glowMesh) this.meshes.push(b.glowMesh);
     }
+    this.marker.frustumCulled = false;
+    this.marker.setColorAt(0, this.markerColor); // allocate instance colors up front
+    this.marker.count = 0;
+    this.meshes.push(this.marker);
   }
 
   /** Call once per frame before upserting (frame delta in seconds). */
   update(dt: number) {
     this.dt = dt;
+    this.marker.count = 0; // refilled by this frame's upserts
   }
 
   /** Toggle enemy shadow casting (disable on low-end mobile). */
@@ -637,6 +652,9 @@ export class EnemyFleet {
    * @param yOff vertical offset (melee lunge hop).
    * @param frozen hard-stop (Freeze component): pauses the walk cycle and idle
    *               bob/breathing so a frozen enemy holds its pose.
+   * @param element target-side element of the snapshot (ElementWorlds §3):
+   *               differs from the def's own element → apply the affix tint
+   *               and the gem marker. Same as the def (or undefined) → plain.
    */
   upsert(
     id: number,
@@ -647,10 +665,29 @@ export class EnemyFleet {
     hit = 0,
     faceYaw: number | null = null,
     yOff = 0,
-    frozen = false
+    frozen = false,
+    element?: Element
   ) {
     const b = this.batches.get(def.id);
     if (!b) return;
+    const affix =
+      element && element !== (def.element ?? "physical")
+        ? ELEMENT_AFFIXES[element as VariantElement]
+        : undefined;
+    if (affix) {
+      const [r, g, bl] = affix.tint;
+      // Keep the incoming status tint (frost, burn) and multiply the element on top.
+      tint = this.variantTint.setRGB(tint.r * r, tint.g * g, tint.b * bl);
+      const i = this.marker.count;
+      if (i < 512) {
+        this.markerMatrix.makeTranslation(x, this.hpBarY(def.id) + 0.18 + yOff, z);
+        this.marker.setMatrixAt(i, this.markerMatrix);
+        this.marker.setColorAt(i, this.markerColor.setRGB(r / 1.6, g / 1.6, bl / 1.6));
+        this.marker.count = i + 1;
+        this.marker.instanceMatrix.needsUpdate = true;
+        this.marker.instanceColor!.needsUpdate = true;
+      }
+    }
     if (b.upsert(id, x, z, this.dt, def.speed, tint, hit, faceYaw, yOff, frozen))
       this.idToBatch.set(id, b);
   }
@@ -667,12 +704,16 @@ export class EnemyFleet {
   clear() {
     for (const b of this.batches.values()) b.clear();
     this.idToBatch.clear();
+    this.marker.count = 0;
   }
 
   dispose() {
     for (const b of this.batches.values()) b.dispose();
     this.batches.clear();
     this.idToBatch.clear();
+    this.marker.geometry.dispose();
+    (this.marker.material as THREE.Material).dispose();
+    this.marker.dispose();
     this.meshes.length = 0;
   }
 }

@@ -984,7 +984,8 @@ export class EntitySyncController {
         (this.enemyFlash.get(e.id) ?? 0) / 0.07,
         faceYaw,
         yOff,
-        e.frozen
+        e.frozen,
+        e.element
       );
 
       // Tiny hp bar floating over the head, billboarded to the camera.

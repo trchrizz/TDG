@@ -100,6 +100,8 @@ export function buildSnapshot(sim: Sim, ctx: GameContext): SimSnapshot {
     enemies.push({
       id: e.id,
       defId: en.defId,
+      // ElementWorlds §3: target side of ELEMENT_MATRIX (affix or def element).
+      element: en.element,
       x: pos.x,
       z: pos.z ?? pos.y,
       hp: health.current,

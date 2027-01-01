@@ -3,6 +3,7 @@
 
 import { MAPS, scatterFlora, type MapDef, type RouteName, type SnapshotDeath } from "../data/types.ts";
 import { wavePlan, waveClearBonusFor } from "../data/scaling.ts";
+import type { ElementId } from "../data/themes.ts";
 import { WORLDS } from "../data/worlds.ts";
 import { computeRiverCells } from "../data/river.ts";
 import { createRng, DEFAULT_SEED, type Rng } from "./rng.ts";
@@ -17,6 +18,9 @@ export const VICTORY_WAVE = 20;
 
 export interface GameContext {
   map: MapDef;
+  // World identity for elemental variants ("default" = none).
+  worldId: string;
+  element: ElementId;
   // World-space size derived from the map grid.
   width: number;
   height: number;
@@ -103,6 +107,8 @@ export function buildContext(
   }
   return {
     map,
+    worldId: mapId,
+    element: WORLDS[mapId]?.themeId ?? "default",
     width: map.width + 1,
     height: map.height + 1,
     tileCenterX,
