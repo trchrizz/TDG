@@ -70,6 +70,10 @@ export interface HUDHandlers {
   onOpenMenu: () => void;
   onResumeGame: () => void;
   onAudioChange: (audio: AudioSettings) => void;
+  // Save system (Docs/StoragePlan.md / MasterPlan M1):
+  onContinueSavedRun: () => void;
+  onExportSaveCode: () => string;
+  onImportSaveCode: (code: string) => void;
 }
 
 export interface SelectedTower {
@@ -338,6 +342,7 @@ export interface UIState {
   setPopupScale: (scale: number) => void;
   setPopupPerspective: (factor: number) => void;
   setCanResume: (v: boolean) => void;
+  setSavedRun: (run: SavedRun | null) => void;
   setSfxVolume: (volume: number) => void;
   setSfxMuted: (muted: boolean) => void;
   setMusicVolume: (volume: number) => void;
@@ -350,6 +355,9 @@ export interface UIState {
   openMenu: () => void;
   // Closes the pause menu and continues the frozen run (Docs/Audio.md).
   resumeGame: () => void;
+  continueSavedRun: () => void;
+  exportSaveCode: () => string;
+  importSaveCode: (code: string) => void;
   selectBuildTower: (defId: string) => void;
   selectBuildBuilding: (defId: string) => void;
   confirmBuild: () => void;
@@ -390,6 +398,9 @@ const noopHandlers: HUDHandlers = {
   onOpenMenu: () => {},
   onResumeGame: () => {},
   onAudioChange: () => {},
+  onContinueSavedRun: () => {},
+  onExportSaveCode: () => "",
+  onImportSaveCode: () => {},
 };
 
 // Control scheme persistence (main-menu "Controls": Default vs. Inverted).
@@ -539,6 +550,7 @@ export const useUI = createStore<UIState>((set, get) => ({
     get().handlers.onPopupPerspective(factor);
   },
   setCanResume: (v) => set({ canResume: v }),
+  setSavedRun: (savedRun) => set({ savedRun }),
 
   setSfxVolume: (volume) => {
     const v = clamp01(volume);
@@ -608,6 +620,12 @@ export const useUI = createStore<UIState>((set, get) => ({
     set({ menuOpen: false });
     get().handlers.onResumeGame();
   },
+  continueSavedRun: () => {
+    set({ menuOpen: false, canResume: true });
+    get().handlers.onContinueSavedRun();
+  },
+  exportSaveCode: () => get().handlers.onExportSaveCode(),
+  importSaveCode: (code) => get().handlers.onImportSaveCode(code),
   selectBuildTower: (defId) => get().handlers.onSelectBuildTower(defId),
   selectBuildBuilding: (defId) => get().handlers.onSelectBuildBuilding(defId),
   confirmBuild: () => get().handlers.onConfirmBuild(),

@@ -31,7 +31,7 @@
 
 | Item | Source spec |
 | --- | --- |
-| Save system `src/save/` | `StoragePlan.md` (+ its hardening section) |
+| Save system `src/save/` | `StoragePlan.md` (+ its hardening section) — **DONE (M1)** |
 | Audio engine + menu pause/resume + audio settings UI | `Audio.md` STEP 1 & STEP 2 |
 | Dynamic quality (frame-time monitor, mobile DPR cap) | `Planv2.md` |
 | Touch UX hardening + mobile locks | `Planv2.md` |
@@ -91,7 +91,7 @@ handlers; text flows through store keys + `t()` in the HUD only.
 
 ## 3. Work packages
 
-### M1 — Save system (`src/save/`) — **L** · depends on: D1–D4 · source: `StoragePlan.md`
+### M1 — Save system (`src/save/`) — **L** · ✅ DONE · depends on: D1–D4 · source: `StoragePlan.md`
 
 Port `driver.ts` + `saveManager.ts` from `StoragePlan.md`, **including every
 fix from its hardening section** (revision-stamped mirror, per-key write
@@ -101,19 +101,24 @@ whitespace strip + checksum + shape validation, SSR-safe `typeof window`
 guards, `structuredClone`-free default clone).
 
 Tasks:
-- [ ] `src/save/driver.ts` + `src/save/saveManager.ts` per spec + fixes.
-- [ ] `RunSnapshot` extended: `mapSeed`, `balanceVersion` (rules/wave-table
-      version — mismatch ⇒ discard run with one-time notice), `savedAt`.
-      Placement-order note if targeting tie-breaks depend on insertion order.
-- [ ] `meta_v1.settings` per **D1** (incl. `language`).
-- [ ] Triggers: `saveRun()` at wave end + prep-phase build/sell; flush
-      checkpoint on `visibilitychange`/`appStateChange` (**D3/D4**);
-      `clearRun()` on victory/defeat; `saveMeta()` on level end/purchase.
-- [ ] Resume flow in UI wired into the M2 menu (Resume vs. New Run, **D2**);
+- [X] `src/save/driver.ts` + `src/save/saveManager.ts` per spec + fixes.
+- [X] `RunSnapshot` extended: `mapSeed`, `balanceVersion` (rules/wave-table
+      version — mismatch ⇒ discard run with one-time notice), `savedAt`,
+      plus `buildings`, `critItems`, `stats`, and insertion-ordered `towers`
+      (`src/sim/saveState.ts`).
+- [X] `meta_v1.settings` per **D1** (incl. `language`, `highQuality`, audio).
+- [X] Triggers: `saveRun()` at wave end + prep-phase build/upgrade/sell/target/item;
+      flush checkpoint on `visibilitychange`/`appStateChange` (**D3/D4**);
+      `clearRun()` on victory/defeat/new run; `saveMeta()` on victory stars / settings.
+- [X] Resume flow in UI wired into the M2 menu (`Continue` + `savedRun` summary, **D2**);
       i18n: on load, `meta_v1.settings.language` outranks `tdg.lang` →
       `setLanguage(saved)` (closes i18n Phase 6 item).
-- [ ] Transfer codes: Copy/Import save code button in menu (UTF-8-safe
-      Base64URL, `TD1:` prefix + checksum).
+- [X] Transfer codes: Copy/Import `TD1:` save code controls in menu (UTF-8-safe
+      Base64URL, `TD1:` prefix + FNV-1a checksum + `preserveLocalSettings`).
+- [X] `capacitor.config.ts`: pinned `server.androidScheme: 'https'`.
+- [X] Unit tests in `src/save/save.test.ts` (9 tests covering driver queue/mirror/tombstone,
+      future-version guard, corrupt backup, deep-merge migration, `TD1:` round-trip,
+      and deterministic `RunSnapshot` capture/restore + `clearRun`).
 
 Gate: `typecheck`/`build`/`test` green; manual: save → reload → resume keeps
 gold/wave/rng state; save-code round-trip PC↔clipboard; corrupt raw save →

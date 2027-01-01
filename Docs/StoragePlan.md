@@ -382,3 +382,14 @@ const openDb = () => {
   return dbPromise;
 };
 (Note: in set() and remove(), store JSON.stringify({ rev: ++lastRevOrNow, value }) in both backends—using Math.max(Date.now(), lastRev + 1) so same-millisecond writes stay ordered—compare rev on get(), attach tx.onabort, and throw if both backends fail. On importMetaCode, reject parsed.version > CURRENT_VERSION, strip whitespace with code.replace(/\s+/g, ""), validate plain object shape, and deep-merge settings.)
+
+---
+
+## Implementation Status (MasterPlan M1 — Completed)
+
+- `src/save/driver.ts`: Implemented `SaveDriver` with `createSerializedDriver` (per-key promise queue), `createCapacitorDriver`, `createBrowserDriver` (IndexedDB primary + localStorage mirror via `createMirroredDriver` with monotonic `rev` stamps and `null` tombstones), IDB `onerror`/`onblocked`/`onversionchange`/`tx.onabort` recovery, SSR/Node `typeof window` guards, and error propagation when all backends fail.
+- `src/save/saveManager.ts`: Implemented `SaveManager` with `MetaSave` (`settings` incl. `language` & `highQuality`), `RunSnapshot` (`worldId`, `mapId`, `mapSeed`, `seedText`, `balanceVersion`, `towers`, `buildings`, `critItems`, `stats`, `rngState`), deep-merge migration, future-version write lock, corrupt-save backup (`*_corrupt`), `TD1:<base64url>.<checksum>` transfer codes, and `lastSafeCheckpoint` / `flushCheckpoint()` / `clearRun()`.
+- `src/sim/saveState.ts`: Implemented headless `captureRunSnapshot` and `restoreRunFromSnapshot` (preserves tower insertion order, targeting, crit bonuses, buildings, blocker registry, garrison, crit items, stats, and `rngState`).
+- `src/main.tsx`, `src/ui/store.ts`, `src/ui/hud.tsx`, `src/i18n/locales/{en,de}.ts`: Wired boot load (`meta_v1` + `active_run_v1`), `D1` settings/language sync, `D3` single `visibilitychange` + Capacitor `appStateChange` checkpoint flush, `D4` wave-boundary & prep-phase saves, `Continue` button + `TD1:` copy/import UI.
+- `capacitor.config.ts`: Pinned `server.androidScheme: 'https'`.
+- `src/save/save.test.ts`: Added 9 unit tests; `npm run typecheck`, `npm test` (87/87), and `npm run build` all pass.

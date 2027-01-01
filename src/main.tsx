@@ -18,6 +18,8 @@ import { themeFor } from "./data/worlds.ts";
 import { TOWER_DEFS, BUILDING_DEFS, DOT_KINDS, type DotKind, type DotPayload } from "./data/types.ts";
 import { useUI, parseSeedInfo, applySeedToUrl, saveLastSeed, type BuildTarget, type HUDHandlers, type LocalizedMessage, type DotStatRow } from "./ui/store.ts";
 import { initI18n, resolveInitialLanguage, defName } from "./i18n/index.ts";
+import { SaveManager, BALANCE_VERSION, type RunSnapshot } from "./save/saveManager.ts";
+import { captureRunSnapshot, restoreRunFromSnapshot } from "./sim/saveState.ts";
 import { HUD } from "./ui/hud.tsx";
 import { DebugPanel } from "./ui/DebugPanel.tsx";
 import { render } from "preact";
@@ -77,7 +79,33 @@ async function init() {
   // Capture phase: unlock before any HUD handler can swallow the gesture.
   window.addEventListener("pointerdown", () => audio.unlock(), { capture: true });
   window.addEventListener("keydown", () => audio.unlock(), { capture: true });
-  document.addEventListener("visibilitychange", () => audio.setSuspended(document.hidden));
+
+  // Save system (Docs/StoragePlan.md, MasterPlan M1/D1/D3/D4):
+  const saveManager = new SaveManager();
+  let pendingSavedRun: RunSnapshot | null = null;
+  let runClearedOnEnd = false;
+
+  // D3: Single visibilitychange hook point for audio suspend + checkpoint flush.
+  document.addEventListener("visibilitychange", () => {
+    audio.setSuspended(document.hidden);
+    if (document.hidden) {
+      void saveManager.flushCheckpoint().catch(() => {});
+    }
+  });
+  // Capacitor Android/iOS backgrounding also fires appStateChange.
+  const capApp = (window as unknown as {
+    Capacitor?: {
+      Plugins?: {
+        App?: { addListener?: (ev: string, cb: (s: { isActive: boolean }) => void) => void };
+      };
+    };
+  }).Capacitor?.Plugins?.App;
+  capApp?.addListener?.("appStateChange", (state) => {
+    if (!state.isActive) {
+      audio.setSuspended(true);
+      void saveManager.flushCheckpoint().catch(() => {});
+    }
+  });
   // UI click cue: #hud is pointer-events:none except its controls, so only
   // real (enabled) buttons/sliders bubble through this delegated listener.
   document
@@ -139,10 +167,34 @@ async function init() {
     useUI.getState().setBuildMenu(null);
   }
 
+  function persistBetweenWavesCheckpoint() {
+    // D4: never snapshot mid-wave (enemies/projectiles/DoTs are not saved).
+    if (!ctx.betweenWaves || ctx.victory || ctx.lives <= 0) return;
+    const snap = captureRunSnapshot(sim, ctx, runSeed.value, BALANCE_VERSION);
+    pendingSavedRun = snap;
+    useUI.getState().setSavedRun({
+      mapId: snap.worldId,
+      seed: snap.mapSeed,
+      waveIndex: snap.wave,
+      gold: snap.gold,
+      lives: snap.lives,
+    });
+    void saveManager.saveRun(snap).catch(() => {
+      useUI.getState().setMessage({ key: "toasts.saveFailed" });
+    });
+  }
+
+  function clearActiveRunSave() {
+    pendingSavedRun = null;
+    useUI.getState().setSavedRun(null);
+    void saveManager.clearRun().catch(() => {});
+  }
+
   // (Re)build the run for the given world + seed and (re)start the loop.
   // Used by the main menu (world switch / Start Game) and by restart().
   function startRunWithWorld(worldId: string) {
     stopSim();
+    runClearedOnEnd = false;
     activeWorldId = worldId;
     // Per-world music/ambience (ElementWorlds §4): runs on EVERY world switch
     // (menu select, Start Game, restart, seed apply). setWorldAudio() dedupes
@@ -237,6 +289,7 @@ async function init() {
       audio.play("ui.build");
       if (target.kind === "tower") lastBuildDefId = target.defId;
       closeAllPopovers();
+      persistBetweenWavesCheckpoint();
       useUI.getState().setMessage({
         key: "toasts.built",
         params: { name: defName(target.kind, target.defId) },
@@ -262,6 +315,7 @@ async function init() {
     },
     onStartGame: () => {
       pausedByMenu = false;
+      clearActiveRunSave();
       // Apply whatever sits in the seed field before starting. An EMPTY
       // field is an explicit reset to the default seed "TDG"
       // (parseSeedInfo("") falls back to DEFAULT_SEED_TEXT) — not "keep the
@@ -295,8 +349,66 @@ async function init() {
         applySpeed(useUI.getState().speed);
       }
     },
-    onAudioChange: (settings) => audio.setSettings(settings),
-    onRestart: restart,
+    onAudioChange: (settings) => {
+      audio.setSettings(settings);
+      void saveManager.updateMetaSettings(settings).catch(() => {});
+    },
+    onContinueSavedRun: () => {
+      if (!pendingSavedRun) return;
+      const snap = pendingSavedRun;
+      stopSim();
+      pausedByMenu = false;
+      runClearedOnEnd = false;
+      activeWorldId = snap.worldId;
+      runSeed = {
+        value: snap.seedText || String(snap.mapSeed),
+        source: "url",
+        seed: snap.mapSeed,
+      };
+      audio.setWorldAudio(themeFor(snap.worldId).audio ?? { music: MUSIC_DEFAULT });
+      sim.world.clear();
+      ctx = buildContext(snap.worldId, {
+        gold: snap.gold,
+        lives: snap.lives,
+        seed: snap.mapSeed,
+        rngState: snap.rngState,
+      });
+      restoreRunFromSnapshot(sim, ctx, snap);
+      const key = `${snap.worldId}:${snap.mapSeed}`;
+      if (key !== sceneKey) game.loadMap(snap.worldId, ctx);
+      else game.setContext(ctx);
+      sceneKey = key;
+      bindRunCallbacks(ctx);
+      closeAllPopovers();
+      useUI.setState({
+        selectedWorldId: snap.worldId,
+        activeSeed: runSeed.value,
+        seedDraft: runSeed.value,
+        canResume: true,
+      });
+      useUI.getState().setMessage(null);
+      useUI.getState().setStats(ctx.gold, ctx.lives, ctx.waveIndex, ctx.betweenWaves, false);
+      useUI.getState().setEnded(false, false);
+      useUI.getState().setRunStats(ctx.stats);
+      saveManager.captureCheckpoint(snap);
+      startSim(sim, ctx, () => game.renderFrame());
+      applySpeed(useUI.getState().speed);
+    },
+    onExportSaveCode: () => saveManager.exportMetaCode(),
+    onImportSaveCode: (code) => {
+      void saveManager
+        .importMetaCode(code)
+        .then(() => {
+          useUI.getState().setMessage({ key: "toasts.saveCodeImported" });
+        })
+        .catch(() => {
+          useUI.getState().setMessage({ key: "toasts.saveCodeInvalid" });
+        });
+    },
+    onRestart: () => {
+      clearActiveRunSave();
+      restart();
+    },
     onUpgrade: () => {
       if (selected) {
         const res = upgradeTower(sim, ctx, selected);
@@ -308,6 +420,7 @@ async function init() {
           refreshSelected();
           const t = selected.get(Tower);
           if (selectedTile) game.spawnLevelPop(selectedTile.col, selectedTile.row);
+          persistBetweenWavesCheckpoint();
           useUI.getState().setMessage({ key: "toasts.upgraded", params: { level: t.tier + 1 } });
         }
       }
@@ -319,6 +432,7 @@ async function init() {
         sellTower(sim, ctx, selected);
         sellRefund = false;
         closeAllPopovers();
+        persistBetweenWavesCheckpoint();
         useUI.getState().setMessage({ key: "toasts.towerSold" });
       }
     },
@@ -333,6 +447,7 @@ async function init() {
           refreshSelectedBuilding();
           const b = selectedBuilding.get(sim.comps.Building);
           if (selectedBuildingTile) game.spawnLevelPop(selectedBuildingTile.col, selectedBuildingTile.row);
+          persistBetweenWavesCheckpoint();
           useUI.getState().setMessage({ key: "toasts.upgraded", params: { level: b.tier + 1 } });
         }
       }
@@ -344,6 +459,7 @@ async function init() {
         sellBuilding(sim, ctx, selectedBuilding);
         sellRefund = false;
         closeAllPopovers();
+        persistBetweenWavesCheckpoint();
         useUI.getState().setMessage({ key: "toasts.buildingSold" });
       }
     },
@@ -351,6 +467,7 @@ async function init() {
       if (selected) {
         cycleTargeting(sim, selected);
         refreshSelected();
+        persistBetweenWavesCheckpoint();
       }
     },
     onUseCritItem: (itemId) => {
@@ -362,6 +479,7 @@ async function init() {
         return;
       }
       refreshSelected();
+      persistBetweenWavesCheckpoint();
       useUI.getState().setMessage({
         key: "toasts.critApplied",
         params: {
@@ -509,6 +627,78 @@ async function init() {
   // Boot-time cooldown sync (same mapping as onSpeed / onResumeGame).
   applySpeed(initAudio.speed);
 
+  // D1: Load meta_v1 + active_run_v1 asynchronously; localStorage already
+  // supplied fast synchronous boot values.
+  let suppressLangSync = false;
+  let lastLang = useUI.getState().language;
+  useUI.subscribe((state) => {
+    if (state.language !== lastLang) {
+      lastLang = state.language;
+      if (!suppressLangSync) {
+        void saveManager.updateMetaSettings({ language: state.language }).catch(() => {});
+      }
+    }
+  });
+
+  void (async () => {
+    const metaRes = await saveManager.loadMetaResult();
+    if (metaRes.status === "ok") {
+      const s = metaRes.meta.settings;
+      audio.setSettings({
+        sfxVolume: s.sfxVolume,
+        sfxMuted: s.sfxMuted,
+        musicVolume: s.musicVolume,
+        musicMuted: s.musicMuted,
+      });
+      useUI.setState({
+        sfxVolume: s.sfxVolume,
+        sfxMuted: s.sfxMuted,
+        musicVolume: s.musicVolume,
+        musicMuted: s.musicMuted,
+      });
+      // i18n Phase 6: saved meta_v1.settings.language outranks tdg.lang.
+      if (s.language !== useUI.getState().language) {
+        suppressLangSync = true;
+        useUI.getState().setLanguage(s.language);
+        suppressLangSync = false;
+      }
+    } else if (metaRes.status === "empty") {
+      // Seed initial meta_v1 from current boot settings.
+      const cur = useUI.getState();
+      await saveManager.updateMetaSettings({
+        sfxVolume: cur.sfxVolume,
+        sfxMuted: cur.sfxMuted,
+        musicVolume: cur.musicVolume,
+        musicMuted: cur.musicMuted,
+        language: cur.language,
+      }).catch(() => {});
+    } else if (metaRes.status === "corrupt") {
+      useUI.getState().setMessage({ key: "toasts.saveCorruptBackup" });
+    } else if (metaRes.status === "future-version") {
+      useUI.getState().setMessage({ key: "toasts.saveFutureVersion" });
+    }
+
+    const runRes = await saveManager.loadRunResult();
+    if (runRes.status === "ok" && runRes.run) {
+      pendingSavedRun = runRes.run;
+      useUI.getState().setSavedRun({
+        mapId: runRes.run.worldId,
+        seed: runRes.run.mapSeed,
+        waveIndex: runRes.run.wave,
+        gold: runRes.run.gold,
+        lives: runRes.run.lives,
+      });
+    } else if (runRes.status === "incompatible") {
+      await saveManager.clearRun().catch(() => {});
+      useUI.getState().setMessage({ key: "toasts.saveDiscardedOldVersion" });
+    } else if (runRes.status === "corrupt") {
+      await saveManager.clearRun().catch(() => {});
+      useUI.getState().setMessage({ key: "toasts.saveCorruptBackup" });
+    } else if (runRes.status === "future-version") {
+      useUI.getState().setMessage({ key: "toasts.saveFutureVersion" });
+    }
+  })();
+
   render(
     <>
       <HUD />
@@ -545,6 +735,7 @@ async function init() {
       runCtx.gold += bonus;
       runCtx.onGoldChange(runCtx.gold);
       refreshSelected();
+      persistBetweenWavesCheckpoint();
       useUI.getState().setMessage({
         key: "toasts.waveCleared",
         params: { wave: runCtx.waveIndex, bonus },
@@ -674,7 +865,22 @@ async function init() {
       ui.setEnded(ended, won);
       // Run over (defeat or victory): the sim is paused from here on, so the
       // stats are final — hand the (live) stats object to the store once.
-      if (ended) ui.setRunStats(ctx.stats);
+      if (ended) {
+        ui.setRunStats(ctx.stats);
+        if (!runClearedOnEnd) {
+          runClearedOnEnd = true;
+          clearActiveRunSave();
+          if (ctx.victory) {
+            const meta = saveManager.getMetaSnapshot();
+            const stars = ctx.lives >= 20 ? 3 : ctx.lives >= 10 ? 2 : 1;
+            const prev = meta.levelStars[activeWorldId] ?? 0;
+            if (stars > prev) {
+              meta.levelStars[activeWorldId] = stars;
+              void saveManager.saveMeta(meta).catch(() => {});
+            }
+          }
+        }
+      }
     }
     requestAnimationFrame(tick);
   };

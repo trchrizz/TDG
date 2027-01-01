@@ -190,6 +190,9 @@ export function HUD() {
   const setSfxMuted = useStore((s) => s.setSfxMuted);
   const setMusicVolume = useStore((s) => s.setMusicVolume);
   const setMusicMuted = useStore((s) => s.setMusicMuted);
+  const continueSavedRun = useStore((s) => s.continueSavedRun);
+  const exportSaveCode = useStore((s) => s.exportSaveCode);
+  const importSaveCode = useStore((s) => s.importSaveCode);
   const worldList = Object.values(WORLDS);
 
   // Seed copy-to-clipboard states: HUD row, menu box, death and victory screens.
@@ -197,6 +200,8 @@ export function HUD() {
   const hudSeedCopy = useCopyState();
   const overSeedCopy = useCopyState();
   const victorySeedCopy = useCopyState();
+  const saveCodeCopy = useCopyState();
+  const [saveCodeDraft, setSaveCodeDraft] = useState("");
 
   // Refinement 3 (Docs/Audio.md): New Run needs a second tap — one accidental
   // tap must not delete the live run. The arm state auto-disarms after 3 s and
@@ -885,7 +890,7 @@ export function HUD() {
                 </div>
               </div>
 
-              {/* 3. Save / Continue — Slot für das Save-System in src/save/ */}
+              {/* 3. Save / Continue + TD1 transfer code (src/save/) */}
               <div className="menu-section">
                 <span className="menu-label">{t("menu.savedRun")}</span>
                 <div className="menu-save-box">
@@ -898,7 +903,49 @@ export function HUD() {
                         })
                       : t("menu.noSavedGame")}
                   </span>
-                  {menu.savedRun && <button type="button" disabled>{t("menu.continue")}</button>}
+                  {menu.savedRun && (
+                    <button type="button" onClick={() => continueSavedRun()}>
+                      {t("menu.continue")}
+                    </button>
+                  )}
+                </div>
+                <div className="menu-seed-row">
+                  <input
+                    className="menu-input"
+                    type="text"
+                    spellcheck={false}
+                    autocomplete="off"
+                    placeholder={t("menu.saveCodePlaceholder")}
+                    value={saveCodeDraft}
+                    onInput={(e) => setSaveCodeDraft((e.target as HTMLInputElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && saveCodeDraft.trim()) {
+                        importSaveCode(saveCodeDraft);
+                        setSaveCodeDraft("");
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="menu-mini-btn"
+                    onClick={() => {
+                      const code = exportSaveCode();
+                      if (code) saveCodeCopy.triggerCopy(code, () => setMessage({ key: "toasts.saveCodeCopied" }));
+                    }}
+                  >
+                    {saveCodeCopy.copied ? t("menu.saveCodeCopied") : t("menu.saveCodeCopy")}
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-mini-btn"
+                    disabled={!saveCodeDraft.trim()}
+                    onClick={() => {
+                      importSaveCode(saveCodeDraft);
+                      setSaveCodeDraft("");
+                    }}
+                  >
+                    {t("menu.saveCodeImport")}
+                  </button>
                 </div>
               </div>
 
